@@ -150,6 +150,7 @@ ok('Xaridlarim edits in place (back -> home / profile)');
   assert.ok(prod.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === `pg:0:dm:${mine.id}`), 'product back keeps the chain');
   // pagination keeps it too; forged return addresses are ignored
   const nextBtn = kb2.find((b) => /^pg:1/.test(b.callback_data));
+  assert.equal(nextBtn.style, 'danger', 'page arrows are red');
   assert.equal(nextBtn.callback_data, `pg:1:dm:${mine.id}`);
   clear();
   await cbq(alice, 'pg:0:evil:payload', { message_id: 132, chat: { id: 1001 }, text: 'cat' });

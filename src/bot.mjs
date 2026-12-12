@@ -77,9 +77,9 @@ export function createBot({ db, tg, core, env }) {
       ? [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: withRet(`p:${p.id}`, ret), style: 'success' }]
       : [{ text: `⛔ ${p.name} - sotuvda yo'q`, callback_data: `na:${p.id}`, style: 'danger' }]));
     const nav = [];
-    if (page > 0) nav.push({ text: '⬅️', callback_data: withRet(`pg:${page - 1}`, ret) });
+    if (page > 0) nav.push({ text: '⬅️', callback_data: withRet(`pg:${page - 1}`, ret), style: 'danger' });
     nav.push({ text: `${page + 1}/${pages}`, callback_data: 'noop' });
-    if (page < pages - 1) nav.push({ text: '➡️', callback_data: withRet(`pg:${page + 1}`, ret) });
+    if (page < pages - 1) nav.push({ text: '➡️', callback_data: withRet(`pg:${page + 1}`, ret), style: 'danger' });
     rows.push(nav);
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: base } }]);
