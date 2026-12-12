@@ -136,7 +136,7 @@ const faqItems = () => {
   const pct = state.me.referral?.percent ?? 10;
   return [
     ['Plagin nima?', "Plagin - AI agentingizga (Claude, Codex, Antigravity va boshqalar) qo'shiladigan tayyor qo'shimcha. U agentga yangi qobiliyat beradi, masalan bitta buyruq bilan to'liq video yasash."],
-    ["Sotib olgan plaginni qanday o'rnataman?", "Sotib olgach fayl (ZIP) botga keladi. Uni oching va ichidagi INSTALL.md (yoki README.md) faylini AI agentingizga ko'rsating - u o'zi o'rnatadi."],
+    ["Sotib olgan plaginni qanday o'rnataman?", "1) Sotib olgach ZIP fayl botga keladi - uni kompyuteringizga yuklab oling. 2) ZIP arxivini chiqaring (o'ng tugma - \"Extract\" / \"Barchasini chiqarish\"), shunda oddiy papka hosil bo'ladi. 3) Shu papkadagi INSTALL.md (yoki README.md) faylini AI agentingizga ko'rsating - u o'zi o'rnatadi."],
     ['Qaysi AI agentlar bilan ishlaydi?', "Claude (Code va Desktop), Codex, Antigravity va shunga o'xshash AI agentlar bilan. Har bir plaginning o'rnatish ko'rsatmasi ZIP ichida."],
     ["To'lovni qanday qilaman?", "Uch usul bor: Telegram Stars (Telegram ichida, fayl darhol keladi), balans bilan (agar balansingiz yetsa) va karta orqali (chek yuborasiz, admin tasdiqlaydi)."],
     ["Karta bilan to'lasam fayl qachon keladi?", "Chek rasmini botga yuborganingizdan keyin admin tekshirib tasdiqlaydi, odatda bir necha daqiqa. To'lov 2 soat ichida qilinmasa, buyurtma avtomatik bekor qilinadi va botda xabar keladi."],

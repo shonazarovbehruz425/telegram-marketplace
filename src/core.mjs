@@ -187,7 +187,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     const base = httpsUrl();
     const link = base ? `${base}/dl/${token}` : '';
     const sizeMb = (p.size / 1048576).toFixed(1);
-    let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i> · ${sizeMb} MB\n🆔 To'lov ID: <code>${order.public_id}</code>\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b>\n<blockquote>1. Zipni oching\n2. Ichidagi <code>INSTALL.md</code> yoki <code>README.md</code> ni o'qing\n3. Yoki shu faylni AI agentingizga ko'rsating</blockquote>`;
+    let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i> · ${sizeMb} MB\n🆔 To'lov ID: <code>${order.public_id}</code>\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b>\n<blockquote>1. ZIP faylni kompyuteringizga yuklab oling\n2. Uni <b>arxivdan chiqaring</b> (o'ng tugma - Extract / Barchasini chiqarish)\n3. Chiqqan papkadagi <code>INSTALL.md</code> (yoki <code>README.md</code>) ni AI agentingizga ko'rsating - u o'zi o'rnatadi</blockquote>`;
     if (link) text += `\n\n⬇️ <i>Havola 7 kun amal qiladi (10 martagacha).</i>`;
     const edit = opts.edit;
     // the catalog's back button returns to this very file card (dm:<order>)
