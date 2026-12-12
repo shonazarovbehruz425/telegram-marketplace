@@ -457,3 +457,4 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 .ptabs{padding-top:2px;padding-bottom:6px;margin-bottom:-6px}
 .ptabs button{flex:1;justify-content:center}
 .pbody{display:flex;flex-direction:column;gap:20px}
+.ptabs button{white-space:nowrap;padding-left:10px;padding-right:10px;font-size:13px}

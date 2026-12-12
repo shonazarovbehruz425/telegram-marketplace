@@ -11,7 +11,7 @@ const ic = (n, c = '') => `<svg class="ic ${c}"><use href="#i-${n}"/></svg>`;
 const initData = tg?.initData || '';
 const devUser = new URLSearchParams(location.search).get('dev');
 const state = {
-  history: [], ptab: (() => { try { return localStorage.getItem('ptab') || 'acc'; } catch { return 'acc'; } })(), products: [], payments: { stars: true, card: false, balance: true }, bot: null, loaded: false,
+  history: [], ptab: 'acc', products: [], payments: { stars: true, card: false, balance: true }, bot: null, loaded: false,
   me: { balance: 0, stars: 0, phone: null, phone_verified: false, referral: {} },
   tab: 'catalog', q: '', cat: 'Hammasi', open: null,
 };
@@ -380,6 +380,7 @@ const tabScroll = {}; let navTok = 0;
 function setTab(t) {
   if (t === state.tab && $('#sheet').hidden) { window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' }); return; }
   tabScroll[state.tab] = window.scrollY;
+  if (state.tab === 'profile' && t !== 'profile') { state.ptab = 'acc'; tabScroll.profile = 0; }   // coming back to Profil always starts on Hisob
   closeSheet(); stopPreview();
   state.tab = t; renderHeader();            // the dock indicator slides right away
   const tok = ++navTok; const main = $('#main');
@@ -578,7 +579,7 @@ document.addEventListener('click', async (e) => {
   }
   if ((x = t.closest('[data-ptab]'))) {
     if (x.dataset.ptab === state.ptab) return;
-    state.ptab = x.dataset.ptab; try { localStorage.setItem('ptab', state.ptab); } catch {}
+    state.ptab = x.dataset.ptab;
     render(true); const pb = $('#pbody'); if (pb) restart(pb, 'page-in'); return;
   }
   if (t.closest('[data-histall]')) { state.histAll = !state.histAll; render(true); return; }
