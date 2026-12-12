@@ -210,6 +210,7 @@ export function createBot({ db, tg, core, env }) {
 /user &lt;id|@username&gt; - foydalanuvchi profili
 /addbalance &lt;id&gt; &lt;so'm&gt; [izoh] - balans qo'shish (minus = ayirish)
 /addstars &lt;id&gt; &lt;stars&gt; [izoh] - Stars hisobga qo'shish (minus = ayirish)
+/topupfix &lt;id&gt; &lt;stars&gt; &lt;charge_id&gt; - tushmay qolgan to'lovni qo'shish
 /setref &lt;foiz&gt; - referal bonus foizi
 /grant &lt;user_id&gt; &lt;id&gt; - qo'lda berish
 /refund &lt;order_id&gt; - Stars qaytarish
@@ -276,6 +277,16 @@ export function createBot({ db, tg, core, env }) {
         if (nb === null) return send(chat, '❌ Balans manfiy bo\'lib qolardi.');
         if (sum > 0) await send(u.telegram_id, `💰 Balansingizga <b>+${fmt(sum)} so'm</b> qo'shildi. Hozir: <b>${fmt(nb)} so'm</b>`);
         return send(chat, `✅ Balans: ${fmt(nb)} so'm`);
+      }
+      case 'topupfix': {   // credit a paid top-up that failed to land (idempotent per charge id)
+        const u = parts[0] && await db.findUser(parts[0]);
+        const n = Number(parts[1]); const ch = parts[2];
+        if (!u || !core.validTopup(n) || !ch) return send(chat, 'Format: /topupfix &lt;id&gt; &lt;stars&gt; &lt;charge_id&gt;');
+        const r = await db.topupStars(u.telegram_id, n, ch);
+        if (r.dup) return send(chat, 'ℹ️ Bu to\'lov allaqachon hisobga tushgan.');
+        if (r.error) return send(chat, '❌ Foydalanuvchi topilmadi.');
+        await send(u.telegram_id, `✅ <b>+${fmt(n)} ⭐</b> hisobingizga tushdi. Hozir: <b>${fmt(r.balance)} ⭐</b>`);
+        return send(chat, `✅ Qo'shildi. Stars hisob: ${fmt(r.balance)} ⭐`);
       }
       case 'addstars': {
         const u = parts[0] && await db.findUser(parts[0]);
@@ -354,7 +365,15 @@ export function createBot({ db, tg, core, env }) {
       if (tp) {
         const stars = Number(tp[2]);
         if (Number(tp[1]) !== uid || sp.currency !== 'XTR' || sp.total_amount !== stars) { console.error('[topup] payload mismatch', sp.invoice_payload); return core.notifyAdmins(`⚠️ Topup mos kelmadi: <code>${esc(sp.invoice_payload)}</code> · ${sp.total_amount} ${esc(sp.currency)} · <code>${esc(sp.telegram_payment_charge_id)}</code>`); }
-        const r = await db.topupStars(uid, stars, sp.telegram_payment_charge_id);
+        let r;
+        for (let i = 0; i < 3 && !r; i++) {
+          try { r = await db.topupStars(uid, stars, sp.telegram_payment_charge_id); }
+          catch (e) { console.error('[topup] credit failed', e.message); await new Promise((ok) => setTimeout(ok, 1500 * (i + 1))); }
+        }
+        if (!r || r.error) {
+          await send(chat, `⚠️ To'lovingiz qabul qilindi (${fmt(stars)} ⭐), lekin hisobga tushirishda xatolik bo'ldi. Admin tez orada qo'lda qo'shadi - xavotir olmang.`);
+          return core.notifyAdmins(`🚨 <b>Topup hisobga tushmadi!</b>\n👤 ${esc(msg.from.first_name)} (<code>${uid}</code>) · ${fmt(stars)} ⭐\nCharge: <code>${esc(sp.telegram_payment_charge_id)}</code>\nQo'shish: <code>/topupfix ${uid} ${stars} ${esc(sp.telegram_payment_charge_id)}</code>`);
+        }
         if (r.dup) return;
         await send(chat, `✅ <b>+${fmt(stars)} ⭐</b> hisobingizga tushdi.\nHozirgi Stars hisob: <b>${fmt(r.balance)} ⭐</b>\n<i>Endi plaginni "⭐ Stars hisobidan" tugmasi bilan sotib oling.</i>`, { reply_markup: { inline_keyboard: [[{ text: '🛍 Katalog', callback_data: 'pg:0' }]] } });
         return core.notifyAdmins(`⭐ <b>Hisob to'ldirildi</b> · ${fmt(stars)} ⭐\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)\nStars hisob: ${fmt(r.balance)}`);
