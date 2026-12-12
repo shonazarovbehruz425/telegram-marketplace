@@ -11,7 +11,7 @@ const ic = (n, c = '') => `<svg class="ic ${c}"><use href="#i-${n}"/></svg>`;
 const initData = tg?.initData || '';
 const devUser = new URLSearchParams(location.search).get('dev');
 const state = {
-  products: [], payments: { stars: true, card: false, balance: true }, bot: null, loaded: false,
+  history: [], products: [], payments: { stars: true, card: false, balance: true }, bot: null, loaded: false,
   me: { balance: 0, stars: 0, phone: null, phone_verified: false, referral: {} },
   tab: 'catalog', q: '', cat: 'Hammasi', open: null,
 };
@@ -142,7 +142,34 @@ function viewProfile() {
       <p class="ref-note">Do'stingiz havolangiz orqali plagin sotib olsa, balansingizga ${r.percent ?? 10}% tushadi.</p>
       <div class="ref-link"><code>${esc(String(r.link || '').replace(/^https?:\/\//, ''))}</code><button data-copy aria-label="Nusxalash">${ic('copy', 'sm')}</button></div>
       <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}Do'stlarga ulashish</button></article>
+    ${historyHtml()}
     ${faqHtml()}`;
+}
+
+// ---------- payment history (profile) ----------
+const H_STATUS = { paid: ["To'langan", 'ok'], pending: ['Kutilmoqda', 'wait'], awaiting_receipt: ['Chek kutilmoqda', 'wait'], review: ['Tekshirilmoqda', 'wait'], rejected: ['Rad etilgan', 'bad'], cancelled: ['Bekor qilingan', 'bad'], refunded: ['Qaytarilgan', 'bad'] };
+const H_METHOD = (h) => (h.sub === 'stars' ? 'Telegram Stars' : h.sub === 'card' ? 'Karta' : h.sub === 'balance' ? (h.currency === 'XTR' ? 'Stars hisob' : 'Balans') : h.sub);
+const H_TX = { topup: ["Stars bilan to'ldirish", '⭐'], referral: ['Referal bonus', '🤝'], refund: ['Qaytarildi', '↩️'], admin: ["Admin tomonidan", '🛠'] };
+const histDate = (ts) => { const d = new Date(ts * 1000); const p2 = (n) => String(n).padStart(2, '0'); return `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+const histAmt = (cur, n) => (cur === 'XTR' ? `${STAR} ${fmt(Math.abs(n))}` : `${fmt(Math.abs(n))} so'm`);
+function historyRow(h) {
+  if (h.kind === 'order') {
+    const [st, tone] = H_STATUS[h.status] || [h.status, 'wait'];
+    const minus = h.status === 'paid' && h.sub === 'balance';
+    return `<li class="hi"><span class="hi-ic">🛍</span><div class="hi-t"><b>${esc(clean(h.title))}</b><small>${histDate(h.ts)} · ${esc(H_METHOD(h))}${h.ref ? ` · ${esc(h.ref)}` : ''}</small></div>
+      <div class="hi-r"><b class="tnum ${minus ? 'neg' : ''}">${minus ? '−' : ''}${histAmt(h.currency, h.amount)}</b><span class="hi-st ${tone}">${st}</span></div></li>`;
+  }
+  const [label, em] = H_TX[h.title] || [h.title, '•'];
+  const pos = h.amount > 0;
+  return `<li class="hi"><span class="hi-ic">${em}</span><div class="hi-t"><b>${esc(label)}</b><small>${histDate(h.ts)}${h.sub && h.title === 'admin' ? ` · ${esc(h.sub)}` : ''}</small></div>
+    <div class="hi-r"><b class="tnum ${pos ? 'pos' : 'neg'}">${pos ? '+' : '−'}${histAmt(h.currency, h.amount)}</b></div></li>`;
+}
+function historyHtml() {
+  const h = state.history || [];
+  const shown = state.histAll ? h : h.slice(0, 6);
+  return `<article class="card glass hist"><div class="ref-h"><h3>To'lovlar tarixi</h3>${h.length ? `<span class="tag">${h.length}</span>` : ''}</div>
+    ${h.length ? `<ul class="hlist">${shown.map(historyRow).join('')}</ul>${h.length > 6 ? `<button class="btn-glass btn-sm btn-block" data-histall>${state.histAll ? 'Yashirish' : `Hammasini ko'rsatish (${h.length})`}</button>` : ''}`
+      : `<p class="ref-note">Hali to'lovlar yo'q. Plagin sotib olganingizda yoki hisobni to'ldirganingizda shu yerda ko'rinadi.</p>`}</article>`;
 }
 
 // ---------- FAQ (profile) ----------
@@ -377,7 +404,7 @@ async function refresh({ quiet = false } = {}) {
   const d = await api('/api/state' + (state.sig ? `?sig=${encodeURIComponent(state.sig)}` : ''));
   if (d.unchanged) return false;
   const prev = { loaded: state.loaded, balance: state.me.balance, stars: state.me.stars || 0, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)) };
-  Object.assign(state, { topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true, sig: d.sig });
+  Object.assign(state, { history: d.history || [], topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true, sig: d.sig });
   if (state.cat !== 'Hammasi' && !cats().includes(state.cat)) state.cat = 'Hammasi';
   if (quiet && prev.loaded) notifyChanges(prev);
   if (state.open) { renderHeader(); state.open = state.products.find((x) => x.id === state.open.id) || null; if (state.open) buyBar(state.open); return true; }
@@ -496,6 +523,7 @@ document.addEventListener('click', async (e) => {
     const p = state.products.find((q) => q.id === x.dataset.id); if (!p) return;
     return ({ stars: payStars, wallet: payWallet, balance: payBalance, card: payCard }[x.dataset.pay])(p, x);
   }
+  if (t.closest('[data-histall]')) { state.histAll = !state.histAll; render(true); return; }
   if (t.closest('[data-topup]')) { openTopup(); return; }
   if ((x = t.closest('[data-tp]'))) { payTopup(Number(x.dataset.tp), x); return; }
   if (t.closest('[data-payclose]') || t.id === 'pay') { closePay(); return; }

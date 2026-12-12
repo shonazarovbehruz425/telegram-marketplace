@@ -261,6 +261,19 @@ export async function createDb(conn) {
     },
     getOrder: async (id) => (await query('SELECT * FROM orders WHERE id = $1', [id]))[0] || null,
     paidOrderFor: async (u, p) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND product_id = $2 AND status = 'paid' LIMIT 1`, [u, p]))[0] || null,
+    // payments timeline for the Profile tab: orders (every status) + wallet movements (top-ups, bonuses, refunds, admin)
+    async userHistory(u, n = 40) {
+      const rows = await query(`
+        SELECT * FROM (
+          SELECT 'order' AS kind, o.id, extract(epoch from COALESCE(o.paid_at, o.created_at))::bigint AS ts, p.name AS title,
+                 o.method AS sub, o.amount::bigint AS amount, o.currency, o.status, o.public_id AS ref
+            FROM orders o JOIN products p ON p.id = o.product_id WHERE o.user_id = $1 AND o.method <> 'grant'
+          UNION ALL
+          SELECT 'tx', t.id, extract(epoch from t.created_at)::bigint, t.type, COALESCE(t.note, ''), t.delta, t.currency, 'done', NULL
+            FROM balance_tx t WHERE t.user_id = $1 AND t.type <> 'purchase'
+        ) h ORDER BY ts DESC, id DESC LIMIT $2`, [u, n]);
+      return rows.map((r) => ({ ...r, id: Number(r.id), ts: Number(r.ts), amount: Number(r.amount) }));
+    },
     userPaid: (u) => query(`SELECT * FROM orders WHERE user_id = $1 AND status = 'paid' ORDER BY paid_at DESC`, [u]),
     latestAwaiting: async (u) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND status = 'awaiting_receipt' ORDER BY id DESC LIMIT 1`, [u]))[0] || null,
     openStarsOrder: async (u, p) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND product_id = $2 AND method = 'stars' AND status = 'pending' ORDER BY id DESC LIMIT 1`, [u, p]))[0] || null,
@@ -390,7 +403,7 @@ export async function createDb(conn) {
       const qq = String(q).trim();
       if (qq) {
         const like = `%${qq.toLowerCase().replace(/^@/, '').replace(/[\\%_]/g, (m) => '\\' + m)}%`;
-        params.push(like, qq.replace(/\D/g, '') || 'x');
+        params.push(like, /^#?\d+$/.test(qq) ? qq.replace(/\D/g, '') : 'x');   // numeric id match only for purely numeric queries
         const a = params.length - 1, b = params.length;
         conds.push(`(lower(o.public_id) LIKE $${a} OR lower(coalesce(u.username,'')) LIKE $${a} OR lower(u.first_name) LIKE $${a} OR o.id::text = $${b} OR o.user_id::text = $${b})`);
       }

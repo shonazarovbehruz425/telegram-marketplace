@@ -138,7 +138,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     const route = `${req.method} ${url.pathname}`;
 
     if (route === 'GET /api/state') {
-      const [paid, prof] = await Promise.all([db.userPaid(user.id), db.profile(user.id)]);
+      const [paid, prof, history] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id)]);
       const paidMap = new Map(paid.map((o) => [o.product_id, o]));
       const state = {
         // from the verified Telegram initData: name, @username and the profile photo URL (shown on the Profile tab)
@@ -150,6 +150,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
           balance: prof?.balance_uzs || 0, stars: prof?.balance_stars || 0, phone: prof?.phone || null, phone_verified: !!prof?.phone_verified,
           referral: { code: prof?.referral_code, link: bot.me ? bot.refLink(prof?.referral_code) : '', count: prof?.referrals_count || 0, earned: prof?.referral_earned || 0, percent: core.refPercent() },
         },
+        history,
         products: core.products().map((p) => view(p, paidMap)),
       };
       // polling: when nothing changed since the client's last copy, answer with a tiny "unchanged"

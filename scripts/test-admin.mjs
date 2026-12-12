@@ -229,6 +229,11 @@ ok('dashboard and broadcast (audience, button, silent, history)');
   assert.equal(bw.status, 200);
   assert.equal(await db.starsBalance(2002), 100000 - core.product(pid).price_stars);
   assert.equal((await mini('/api/buy/wallet', { id: pid })).status, 409, 'already owned');
+  const hst = (await mini('/api/state')).body.history;
+  assert.ok(hst.some((h) => h.kind === 'order' && h.currency === 'XTR' && h.sub === 'balance' && h.status === 'paid' && h.ref), 'wallet purchase in history');
+  assert.ok(hst.some((h) => h.kind === 'tx' && h.title === 'admin' && h.currency === 'XTR'), 'wallet credit in history');
+  assert.ok(hst.every((h, i) => i === 0 || hst[i - 1].ts >= h.ts), 'newest first');
+  assert.ok(!hst.some((h) => h.kind === 'tx' && h.title === 'purchase'), 'purchase ledger rows are not duplicated');
   ok('Stars wallet: admin adjust/list/dashboard, top-up refund (once, own, unspent), Mini App topup + wallet purchase');
 }
 
