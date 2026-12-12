@@ -114,7 +114,7 @@ export function createBot({ db, tg, core, env }) {
     rows.push([{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '👤 Profil', callback_data: 'pf' }]);
     rows.push([{ text: '🧾 Xaridlarim', callback_data: 'my' }, { text: '❓ Plagin nima?', callback_data: 'about' }]);
     return {
-      text: `👋 Salom, <b>${esc(firstName)}</b>!\n\n🎬 <b>AI video plaginlar do'koni</b>\n<blockquote>Claude, Codex va Antigravity uchun <b>${core.products().length} ta</b> tayyor plagin.\nHar birining <i>namuna videosi</i> bor - ko'ring, keyin sotib oling.</blockquote>\n\n⭐ <i>Telegram Stars yoki karta bilan to'lang - fayl darhol keladi.</i>\n👥 <i>Do'st taklif qiling: u xarid qilsa, balansingizga ${core.refPercent()}% tushadi.</i>`,
+      text: `👋 Salom, <b>${esc(firstName)}</b>!\n\n🎬 <b>AI video plaginlar do'koni</b>\n<blockquote>Claude, Codex va Antigravity uchun <b>tayyor plaginlar</b> - doimiy yangilanib boradi.\nHar birining <i>namuna videosi</i> bor - ko'ring, keyin sotib oling.</blockquote>\n\n⭐ <i>Telegram Stars yoki karta bilan to'lang - fayl darhol keladi.</i>\n👥 <i>Do'st taklif qiling: u xarid qilsa, balansingizga ${core.refPercent()}% tushadi.</i>`,
       markup: { inline_keyboard: rows },
     };
   }
