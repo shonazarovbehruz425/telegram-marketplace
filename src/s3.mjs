@@ -9,9 +9,10 @@ const hmac = (k, d) => crypto.createHmac('sha256', k).update(d).digest();
 const sha = (d) => crypto.createHash('sha256').update(d).digest('hex');
 
 export function r2FromEnv(env) {
-  const { R2_ACCOUNT_ID: accountId, R2_ACCESS_KEY_ID: accessKeyId, R2_SECRET_ACCESS_KEY: secret, R2_BUCKET_NAME: bucket } = env;
+  const t = (k) => String(env[k] || '').replace(/\s+/g, '');
+  const accountId = t('R2_ACCOUNT_ID'), accessKeyId = t('R2_ACCESS_KEY_ID'), secret = t('R2_SECRET_ACCESS_KEY'), bucket = t('R2_BUCKET_NAME');
   if (!accountId || !accessKeyId || !secret || !bucket) return null;
-  return createR2({ accountId, accessKeyId, secret: secret.trim(), bucket });
+  return createR2({ accountId, accessKeyId, secret, bucket });
 }
 
 export function createR2({ accountId, accessKeyId, secret, bucket }) {
@@ -50,7 +51,7 @@ export function createR2({ accountId, accessKeyId, secret, bucket }) {
     async getBuffer(key) {
       const r = await fetch(presign('GET', key));
       if (r.status === 404) return null;
-      if (!r.ok) throw new Error(`R2 GET ${r.status}`);
+      if (!r.ok) throw new Error(`R2 GET ${r.status}${r.status === 401 || r.status === 403 ? ' - R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_ACCOUNT_ID / R2_BUCKET_NAME noto\'g\'ri yoki ruxsati yo\'q' : ''}`);
       return Buffer.from(await r.arrayBuffer());
     },
     async putFile(key, file, contentType = 'application/octet-stream') {
