@@ -135,11 +135,14 @@ function longRows(items) {
   if (items.length < 3) return `${head}<div class="mq-static">${items.map(longCard).join('')}</div>`;   // too few for a loop
   const rows = [[], []];
   items.forEach((p, i) => rows[i % 2].push(p));
+  const COPIES = 8;   // identical copies in a row: the drift can wrap silently, and a long flick still never reaches an end
   const track = (list, n) => {
     const setW = list.length * (LONG_W + LONG_GAP);
-    const k = Math.max(1, Math.ceil(560 / setW));          // one half must be wider than the screen, otherwise the loop would show a gap
-    const half = list.map(longCard).join('').repeat(k);
-    return `<div class="mq-track r${n + 1}" data-speed="${LONG_SPEED - n * 3}">${half}${half.replace(/<article /g, '<article aria-hidden="true" ')}</div>`;   // the second row is a little slower
+    const k = Math.max(1, Math.ceil(560 / setW));          // one copy must be wider than the screen
+    const one = list.map(longCard).join('').repeat(k);
+    const hidden = one.replace(/<article /g, '<article aria-hidden="true" ');
+    const all = Array.from({ length: COPIES }, (_, i) => (i ? hidden : one)).join('');
+    return `<div class="mq-row r${n + 1}" data-speed="${LONG_SPEED - n * 3}" data-copies="${COPIES}"><div class="mq-track">${all}</div></div>`;   // the second row drifts a little slower
   };
   return `${head}<div class="mq">${rows.filter((r) => r.length).map((r, n) => track(r, n)).join('')}</div>`;
 }
@@ -149,38 +152,32 @@ function listHtml(items) {
   const rest = items.filter((p) => kindOf(p) !== 'long');
   return `${longs.length ? longRows(longs) : ''}${rest.length ? `${longs.length ? `<div class="mq-h"><b>${_t('shorts_head')}</b></div>` : ''}<div class="shorts">${rest.map(shortsCard).join('')}</div>` : ''}`;
 }
-// ---- Long rows: endless drift to the left that can also be dragged / flicked by hand (both directions, the loop never ends) ----
+// ---- Long rows: they are ordinary scrollable boxes, so touch scrolling feels exactly like the rest of the page (native momentum);
+//      on top of that a slow drift to the left runs whenever nobody is touching them, and the endless loop is made by jumping a whole copy.
 const mqRows = []; let mqRaf = 0; let mqLast = 0;
-const MQ_GAIN = 1.7, MQ_FLICK = 1.9, MQ_TAU = 950;   // hand movement multiplier, flick boost, how long (ms) a flick takes to ease back to the slow drift
-const mqWrap = (x, half) => { x %= half; return x > 0 ? x - half : x; };
 function initMarquee() {
   for (let i = mqRows.length - 1; i >= 0; i--) if (!mqRows[i].el.isConnected) mqRows.splice(i, 1);
-  $$('#plist .mq-track').forEach((el, i) => {
+  $$('#plist .mq-row').forEach((el, i) => {
     if (el._mq) return;
-    const half = el.scrollWidth / 2;
-    const r = { el, half, speed: Number(el.dataset.speed) || LONG_SPEED, x: -half * (i ? 0.6 : 0.15), v: 0, drag: null, noclick: 0 };
-    r.v = -r.speed / 1000; el._mq = r; mqRows.push(r);
-    el.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      r.drag = { id: e.pointerId, sx: e.clientX, x0: r.x, moved: false, pts: [[e.timeStamp, r.x]] };
-    });
+    const copies = Number(el.dataset.copies) || 8;
+    const period = el.scrollWidth / copies;
+    const r = { el, period, speed: Number(el.dataset.speed) || LONG_SPEED, pos: period * (2 + (i ? 0.6 : 0.15)), touching: false, lastUser: 0, mouse: null, noclick: 0 };
+    el.scrollLeft = r.pos; el._mq = r; mqRows.push(r);
+    // any scroll we did not cause = the viewer: pause the drift until the (native) momentum has died down
+    el.addEventListener('scroll', () => { if (Math.abs(el.scrollLeft - r.pos) > 2) { r.lastUser = performance.now(); r.pos = el.scrollLeft; } }, { passive: true });
+    el.addEventListener('touchstart', () => { r.touching = true; r.lastUser = performance.now(); }, { passive: true });
+    for (const ev of ['touchend', 'touchcancel']) el.addEventListener(ev, () => { r.touching = false; r.lastUser = performance.now(); }, { passive: true });
+    // a mouse has no touch scrolling: drag with the button held
+    el.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse' && e.button === 0) r.mouse = { x: e.clientX, s: el.scrollLeft, moved: false }; });
     el.addEventListener('pointermove', (e) => {
-      const d = r.drag; if (!d || d.id !== e.pointerId) return;
-      const dx = e.clientX - d.sx;
-      if (!d.moved && Math.abs(dx) > 6) { d.moved = true; try { el.setPointerCapture(e.pointerId); } catch {} }
-      if (d.moved) { r.x = d.x0 + dx * MQ_GAIN; d.pts.push([e.timeStamp, r.x]); if (d.pts.length > 6) d.pts.shift(); }
+      const m = r.mouse; if (!m) return;
+      const dx = e.clientX - m.x;
+      if (!m.moved && Math.abs(dx) > 5) { m.moved = true; try { el.setPointerCapture(e.pointerId); } catch {} }
+      if (m.moved) { el.scrollLeft = m.s - dx; r.lastUser = performance.now(); }
     });
-    const end = (e) => {
-      const d = r.drag; if (!d || d.id !== e.pointerId) return;
-      r.drag = null;
-      if (d.moved) {
-        const a = d.pts[0], b = d.pts[d.pts.length - 1]; const dt = b[0] - a[0];
-        r.v = dt > 0 ? Math.max(-8, Math.min(8, ((b[1] - a[1]) / dt) * MQ_FLICK)) : 0;   // px per ms: a flick keeps flying, then eases back to the slow drift
-        r.noclick = Date.now() + 80;
-      }
-    };
-    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(ev, end);
-    el.addEventListener('click', (e) => { if (Date.now() < r.noclick) { e.stopPropagation(); e.preventDefault(); } }, true);   // a drag is not a tap on a card
+    const mend = () => { if (r.mouse?.moved) r.noclick = Date.now() + 80; r.mouse = null; };
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(ev, mend);
+    el.addEventListener('click', (e) => { if (Date.now() < r.noclick) { e.stopPropagation(); e.preventDefault(); } }, true);
   });
   if (mqRows.length && !mqRaf) { mqLast = 0; mqRaf = requestAnimationFrame(mqTick); }
 }
@@ -188,22 +185,22 @@ function mqTick(t) {
   mqRaf = 0;
   for (let i = mqRows.length - 1; i >= 0; i--) if (!mqRows[i].el.isConnected) mqRows.splice(i, 1);
   if (!mqRows.length) return;
-  const dt = Math.min(64, t - (mqLast || t)); mqLast = t;
-  if (!document.hidden && state.tab === 'catalog') {
+  const dt = Math.min(120, t - (mqLast || t)); mqLast = t;   // a slow phone drops frames: keep the real speed
+  if (!document.hidden && state.tab === 'catalog' && !reduceMotion) {
     for (const r of mqRows) {
+      if (r.touching || r.mouse || t - r.lastUser < 650) continue;   // the viewer is in charge
       const b = r.el.getBoundingClientRect();
-      if (b.bottom < 0 || b.top > innerHeight) continue;   // off screen: nothing to draw
-      if (!r.drag) {
-        r.v += ((reduceMotion ? 0 : -r.speed / 1000) - r.v) * (1 - Math.exp(-dt / MQ_TAU));
-        r.x += r.v * dt;
-      }
-      r.x = mqWrap(r.x, r.half);
-      r.el.style.transform = `translate3d(${r.x}px,0,0)`;
+      if (b.bottom < 0 || b.top > innerHeight) continue;             // off screen: nothing to draw
+      r.pos += (r.speed * dt) / 1000;
+      while (r.pos > r.period * 5) r.pos -= r.period * 3;            // the copies are identical, so the jump is invisible
+      while (r.pos < r.period * 1.5) r.pos += r.period * 3;
+      r.el.scrollLeft = r.pos;
     }
   }
   mqRaf = requestAnimationFrame(mqTick);
 }
 
+window.__mq = { rows: mqRows, tick: (t) => mqTick(t) };   // handle for automated checks (drives the drift with fake frame times)
 const viewCatalog = () => `<section class="sec"><div class="sec-h"><h2>${_t('catalog')}</h2><span class="tnum" id="cnt">${_t('plugins_n', filtered().length)}</span></div></section>${searchBar()}${chipsBar()}<div id="plist">${listHtml(filtered())}</div>`;
 function viewMine() {
   const items = owned();

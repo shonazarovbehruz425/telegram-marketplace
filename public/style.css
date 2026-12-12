@@ -480,10 +480,12 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 /* Long videos: two landscape rows that drift right -> left for ever */
 .mq-h{display:flex;align-items:center;justify-content:space-between;margin:4px 0 10px}
 .mq-h b{font:800 18px/22px var(--f-head)}.mq-h .mono{padding:2px 8px;border:2px solid var(--ink);border-radius:8px;background:#fff;font:600 11px/16px var(--f-mono,var(--f-body))}
-.mq{display:flex;flex-direction:column;gap:14px;margin:0 -16px 8px;padding:2px 0 8px;overflow:hidden;
+.mq{display:flex;flex-direction:column;gap:6px;margin:0 -16px 8px;padding:0;overflow:hidden;
   -webkit-mask-image:linear-gradient(90deg,transparent,#000 5%,#000 95%,transparent);mask-image:linear-gradient(90deg,transparent,#000 5%,#000 95%,transparent)}
-.mq-track{display:flex;width:max-content;will-change:transform;touch-action:pan-y;cursor:grab;-webkit-user-select:none;user-select:none}
-.mq-track:active{cursor:grabbing}.mq-track img{-webkit-user-drag:none;user-drag:none;pointer-events:none}
+.mq-row{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain;padding:2px 0 8px;cursor:grab}
+.mq-row::-webkit-scrollbar{display:none}
+.mq-track{display:flex;width:max-content;-webkit-user-select:none;user-select:none}
+.mq-track img{-webkit-user-drag:none;user-drag:none;pointer-events:none}
 .sh.lg{flex:none;width:236px;aspect-ratio:16/9;margin-right:12px;border-radius:18px;animation:none;content-visibility:visible;box-shadow:3px 3px 0 var(--ink)}
 .sh.lg .txt{padding:8px 10px}.sh.lg .txt b{font-size:13.5px;line-height:17px;-webkit-line-clamp:1}.sh.lg .txt span{font-size:11px;margin-top:2px}
 .mq-static{display:flex;gap:12px;margin:0 -16px 8px;padding:2px 16px 10px;overflow-x:auto;scrollbar-width:none}.mq-static::-webkit-scrollbar{display:none}.mq-static .sh.lg{margin-right:0}
