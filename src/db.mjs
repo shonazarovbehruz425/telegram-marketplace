@@ -66,8 +66,9 @@ export async function createDb(conn) {
       VALUES (p_user, p_delta, v_new, p_type, p_order, p_note, 'XTR', p_charge);
       RETURN v_new;
     END $$`);
-    // the view gains balance_stars as its LAST column (CREATE OR REPLACE cannot reorder columns)
-    await query(`CREATE OR REPLACE VIEW user_overview AS
+    // DROP + CREATE (not REPLACE): an older database may hold the view with different column types (e.g. numeric referral_earned)
+    await query('DROP VIEW IF EXISTS user_overview');
+    await query(`CREATE VIEW user_overview AS
       SELECT u.telegram_id, u.first_name, u.last_name, u.username, u.phone, u.phone_verified,
              u.balance_uzs, u.referral_code, u.referred_by, u.created_at, u.last_seen,
              (SELECT count(*) FROM referrals r WHERE r.referrer_id = u.telegram_id)                      AS referrals_count,
