@@ -30,10 +30,10 @@ export function createBot({ db, tg, core, env }) {
     const paid = await db.paidOrderFor(userId, p.id);
     if (paid) rows.push([{ text: '⬇️ Faylni qayta yuborish', callback_data: `dl:${paid.id}` }]);
     else {
-      rows.push([{ text: `⭐ Stars bilan sotib olish (${fmt(p.price_stars)})`, callback_data: `bs:${p.id}` }]);
+      rows.push([{ text: `⭐ Stars bilan sotib olish (${fmt(p.price_stars)})`, callback_data: `bs:${p.id}`, style: 'success' }]);
       const u = await db.getUser(userId);
-      if (u && u.balance_uzs >= p.price_uzs) rows.push([{ text: `💰 Balans bilan (${fmt(p.price_uzs)} so'm)`, callback_data: `bb:${p.id}` }]);
-      if (core.cardText()) rows.push([{ text: `💳 Karta orqali (${fmt(p.price_uzs)} so'm)`, callback_data: `bc:${p.id}` }]);
+      if (u && u.balance_uzs >= p.price_uzs) rows.push([{ text: `💰 Balans bilan (${fmt(p.price_uzs)} so'm)`, callback_data: `bb:${p.id}`, style: 'success' }]);
+      if (core.cardText()) rows.push([{ text: `💳 Karta orqali (${fmt(p.price_uzs)} so'm)`, callback_data: `bc:${p.id}`, style: 'success' }]);
     }
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: `${base}/?p=${encodeURIComponent(p.id)}` } }]);
@@ -55,13 +55,15 @@ export function createBot({ db, tg, core, env }) {
   }
 
   async function catalogPage(page, userId) {
-    const all = core.products();
+    const all = core.catalog.map((c) => core.product(c.id)).filter(Boolean);
     if (!all.length) return { text: '📦 Katalog hozircha bo\'sh. Tez orada yangi plaginlar qo\'shiladi.', markup: { inline_keyboard: [backRow('home')] } };
     const owned = new Set((await db.userPaid(userId)).map((o) => o.product_id));
     const pages = Math.max(1, Math.ceil(all.length / PAGE));
     page = Math.min(Math.max(0, page), pages - 1);
     const slice = all.slice(page * PAGE, page * PAGE + PAGE);
-    const rows = slice.map((p) => [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: `p:${p.id}` }]);
+    const rows = slice.map((p) => (p.available
+      ? [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: `p:${p.id}`, style: 'success' }]
+      : [{ text: `⛔ ${p.name} - sotuvda yo'q`, callback_data: `na:${p.id}`, style: 'danger' }]));
     const nav = [];
     if (page > 0) nav.push({ text: '⬅️', callback_data: `pg:${page - 1}` });
     nav.push({ text: `${page + 1}/${pages}`, callback_data: 'noop' });
@@ -70,7 +72,8 @@ export function createBot({ db, tg, core, env }) {
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: base } }]);
     rows.push(backRow('home'));
-    return { text: `📦 <b>Plaginlar katalogi</b> · ${all.length} ta\n<i>Birini tanlang - namuna video va narx chiqadi.</i>`, markup: { inline_keyboard: rows } };
+    const live = all.filter((p) => p.available).length;
+    return { text: `📦 <b>Plaginlar katalogi</b> · ${all.length} ta\n<i>🟢 sotuvda: ${live}${live < all.length ? ` · 🔴 sotuvda yo'q: ${all.length - live}` : ''}. Birini tanlang - namuna video va narx chiqadi.</i>`, markup: { inline_keyboard: rows } };
   }
 
   async function sendCatalog(chatId, userId, page = 0, editMsg = null) {
@@ -346,7 +349,7 @@ export function createBot({ db, tg, core, env }) {
       const p = core.product(order.product_id);
       await send(chat, `🕓 Chek qabul qilindi (buyurtma #${order.id}). Admin tekshirib tasdiqlaydi - odatda bir necha daqiqa.`);
       const cap = `🧾 <b>Yangi chek</b> #${order.id}\n📦 ${esc(p?.name)}\n💰 ${fmt(order.amount)} so'm\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)`;
-      const markup = { inline_keyboard: [[{ text: '✅ Tasdiqlash', callback_data: `ap:${order.id}` }, { text: '❌ Rad etish', callback_data: `rj:${order.id}` }]] };
+      const markup = { inline_keyboard: [[{ text: '✅ Tasdiqlash', callback_data: `ap:${order.id}`, style: 'success' }, { text: '❌ Rad etish', callback_data: `rj:${order.id}`, style: 'danger' }]] };
       for (const a of core.adminIds()) {
         await tgSafe(kind === 'photo' ? 'sendPhoto' : 'sendDocument', { chat_id: a, [kind]: fileId, caption: cap, parse_mode: 'HTML', reply_markup: markup });
       }
@@ -372,6 +375,7 @@ export function createBot({ db, tg, core, env }) {
     if (cb.data === 'my') { await answer(cb.id); return sendPurchases(chat, uid); }
     if (cb.data === 'ph') { await answer(cb.id); return askPhone(chat); }
 
+    if (kind === 'na') return answer(cb.id, 'Bu plagin hozir sotuvda yo\'q. Keyinroq qaytib ko\'ring.', true);
     if (kind === 'pg') {
       await answer(cb.id);
       if (m?.text) return sendCatalog(chat, uid, Number(arg), m.message_id);

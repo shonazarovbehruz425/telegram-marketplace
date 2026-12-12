@@ -91,6 +91,38 @@ assert.ok(card.params.reply_markup.inline_keyboard.flat().some((b) => b.callback
 assert.ok(!card.params.reply_markup.inline_keyboard.flat().some((b) => /^bb:/.test(b.callback_data)), 'no balance button without balance');
 ok('catalog, product card, back buttons');
 
+// 5b. green = on sale, red = not on sale
+{
+  const btns = cat.params.reply_markup.inline_keyboard.flat().filter((b) => /^p:/.test(b.callback_data));
+  assert.ok(btns.every((b) => b.style === 'success'), 'on-sale items are green');
+  await db.setActive('voxeltale', false);
+  clear();
+  await cbq(bob, 'pg:0', { message_id: 5, chat: { id: 2002 }, text: 'x' });
+  const edited = log.find((l) => l.method === 'editMessageText');
+  const flatB = edited.params.reply_markup.inline_keyboard.flat();
+  const red = flatB.find((b) => /^na:voxeltale/.test(b.callback_data));
+  assert.ok(red && red.style === 'danger' && /sotuvda yo'q/.test(red.text), 'hidden product is red');
+  assert.ok(!flatB.some((b) => b.callback_data === 'p:voxeltale'));
+  clear();
+  await cbq(bob, 'na:voxeltale');
+  assert.ok(log.some((l) => l.method === 'answerCallbackQuery' && l.params.show_alert && /sotuvda yo'q/.test(l.params.text)));
+  await db.setActive('voxeltale', true);
+  ok('catalog: green on sale, red when not on sale (alert on tap)');
+}
+
+// 5c. tg client retries without `style` if Telegram rejects it
+{
+  const { createTg } = await import('../src/tg.mjs');
+  const real = globalThis.fetch; const bodies = [];
+  globalThis.fetch = async (u, o) => { bodies.push(String(o.body)); const first = bodies.length === 1;
+    return { json: async () => (first ? { ok: false, error_code: 400, description: "Bad Request: can't parse inline keyboard button: unknown field style" } : { ok: true, result: { message_id: 1 } }) }; };
+  const r = await createTg('1:x').call('sendMessage', { chat_id: 1, text: 'hi', reply_markup: { inline_keyboard: [[{ text: 'a', callback_data: 'b', style: 'success' }]] } });
+  globalThis.fetch = real;
+  assert.equal(r.message_id, 1); assert.equal(bodies.length, 2);
+  assert.ok(/style/.test(bodies[0]) && !/style/.test(bodies[1]));
+  ok('style rejected by Telegram -> retried without style');
+}
+
 // 6. Stars purchase by bob via successful_payment -> delivered + alice gets 10% bonus
 clear();
 await cbq(bob, 'bs:stickman-studio', { message_id: 6, chat: { id: 2002 }, video: {} });

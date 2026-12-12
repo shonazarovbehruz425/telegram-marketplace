@@ -13,7 +13,10 @@ export class TgError extends Error {
 export function createTg(token) {
   const base = `https://api.telegram.org/bot${token}`;
 
+  const stripStyle = (v) => JSON.parse(JSON.stringify(v, (k, x) => (k === 'style' ? undefined : x)));
+
   async function call(method, params = {}, files = null, signal) {
+    let styled = true;
     for (let attempt = 0; attempt < 4; attempt++) {
       let res;
       if (files) {
@@ -37,6 +40,9 @@ export function createTg(token) {
       if (data?.error_code === 429 && attempt < 3) {
         await new Promise((r) => setTimeout(r, ((data.parameters?.retry_after || 1) + 0.5) * 1000));
         continue;
+      }
+      if (styled && params.reply_markup && /style|button|BUTTON/i.test(data?.description || '') && data?.error_code === 400) {
+        styled = false; params = { ...params, reply_markup: stripStyle(params.reply_markup) }; attempt--; continue;
       }
       throw new TgError(method, data);
     }

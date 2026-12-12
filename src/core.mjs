@@ -103,7 +103,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
   const invoiceLink = (order) => tg.call('createInvoiceLink', invoiceParams(order));
   const sendInvoice = (chatId, order) => tg.call('sendInvoice', {
     chat_id: chatId, ...invoiceParams(order),
-    reply_markup: { inline_keyboard: [[{ text: `⭐ ${order.amount} Stars to'lash`, pay: true }], [{ text: '⬅️ Orqaga', callback_data: `p:${order.product_id}` }]] },
+    reply_markup: { inline_keyboard: [[{ text: `⭐ ${order.amount} Stars to'lash`, pay: true, style: 'success' }], [{ text: '⬅️ Orqaga', callback_data: `p:${order.product_id}` }]] },
   });
 
   async function cardOrderFor(userId, productId) {
