@@ -59,7 +59,7 @@ function thumb(p, { small = false } = {}) {
   </div>`;
 }
 function shortsCard(p) {
-  return `<article class="sh" data-open="${esc(p.id)}" style="background-image:url('${esc(p.poster)}')">
+  return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="background-image:url('${esc(p.poster)}')">
     <span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">⭐ ${fmt(p.price_stars)}</span>`}
     <div class="txt"><b>${esc(p.name)}</b><span>${esc(p.category)} · v${esc(p.version)}</span></div></article>`;
 }
@@ -99,11 +99,13 @@ function renderHeader() {
   $$('.dock button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.tab));
 }
 function render() {
+  stopPreview();
   const views = { catalog: viewCatalog, mine: viewMine, profile: viewProfile };
   $('#main').innerHTML = state.loaded ? views[state.tab]() : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
   renderHeader(); wireDynamic();
 }
 function renderList() {
+  stopPreview();
   const items = filtered();
   $('#plist').innerHTML = listHtml(items);
   const cnt = $('#cnt'); if (cnt) cnt.textContent = `${items.length} ta plagin`;
@@ -115,6 +117,98 @@ function wireDynamic() {
     if (!tg?.requestContact) return toast('Botda /profile orqali ulang', true);
     tg.requestContact((ok) => { if (ok) { toast('Raqam yuborildi'); setTimeout(() => refresh().catch(() => {}), 1500); } });
   });
+}
+
+// ---------- touch-to-play previews in the grid (like a video feed) ----------
+let pv = null; let pvIO = null;
+function stopPreview() {
+  pvIO?.disconnect(); pvIO = null;
+  if (!pv) return;
+  const { card, video } = pv;
+  video.pause(); video.removeAttribute('src'); video.load(); video.remove();
+  card.classList.remove('playing', 'loading'); pv = null;
+}
+function startPreview(card) {
+  if (pv?.card === card || navigator.connection?.saveData) return;
+  stopPreview();
+  const v = document.createElement('video');
+  v.muted = true; v.loop = true; v.playsInline = true; v.setAttribute('webkit-playsinline', ''); v.preload = 'auto'; v.src = card.dataset.vid;
+  card.prepend(v); card.classList.add('playing', 'loading');
+  v.addEventListener('playing', () => card.classList.remove('loading'), { once: true });
+  v.play().catch(() => {});
+  pv = { card, video: v };
+  // keep playing while the finger scrolls; stop once the card has left the screen
+  pvIO = new IntersectionObserver(([e]) => { if (!e.isIntersecting || e.intersectionRatio < 0.2) stopPreview(); }, { threshold: [0, 0.2] });
+  pvIO.observe(card);
+}
+document.addEventListener('pointerdown', (e) => { const c = e.target.closest('.sh[data-vid]'); if (c) startPreview(c); }, { passive: true });
+document.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse') { const c = e.target.closest('.sh[data-vid]'); if (c) startPreview(c); } }, { passive: true });
+
+// ---------- custom video player for the Mini App ----------
+const playerHtml = (p) => `
+  <video id="vid" playsinline webkit-playsinline loop muted preload="auto" poster="${esc(p.poster)}" src="${esc(p.video)}"></video>
+  <div class="vp-gest"></div>
+  <span class="vp-hint l">${ic('left', 'sm')} 5s</span><span class="vp-hint r">5s ${ic('right', 'sm')}</span>
+  <span class="vp-big">${ic('play', 'fill')}</span>
+  <i class="vp-spin" hidden></i>
+  <button type="button" class="vp-snd">${ic('mute', 'sm')} Ovozni yoqish</button>
+  <div class="vp-ctl">
+    <button type="button" class="vp-p" aria-label="Pauza / play">${ic('pause', 'sm')}</button>
+    <div class="vp-bar" role="slider" aria-label="Video vaqti"><i class="buf"></i><i class="cur"></i><b class="knob"></b></div>
+    <span class="vp-t tnum">0:00</span>
+    <button type="button" class="vp-m" aria-label="Ovoz">${ic('mute', 'sm')}</button>
+    <button type="button" class="vp-f" aria-label="To'liq ekran">${ic('full', 'sm')}</button>
+  </div>`;
+function initPlayer(box) {
+  const v = box.querySelector('video');
+  const q = (s) => box.querySelector(s);
+  const [gest, ctl, bar, cur, buf, knob, tEl, pBtn, mBtn, fBtn, snd, spin, big] = ['.vp-gest', '.vp-ctl', '.vp-bar', '.cur', '.buf', '.knob', '.vp-t', '.vp-p', '.vp-m', '.vp-f', '.vp-snd', '.vp-spin', '.vp-big'].map(q);
+  const hap = (k = 'light') => tg?.HapticFeedback?.impactOccurred(k);
+  const t2s = (n) => `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`;
+  let hideT; let dragging = false;
+  const show = () => { box.classList.add('show'); clearTimeout(hideT); if (!v.paused) hideT = setTimeout(() => box.classList.remove('show'), 2600); };
+  const sync = () => {
+    const d = v.duration || 0; const pct = d ? (v.currentTime / d) * 100 : 0;
+    cur.style.width = pct + '%'; knob.style.left = pct + '%'; tEl.textContent = `${t2s(v.currentTime)} / ${t2s(d)}`;
+  };
+  const icons = () => {
+    pBtn.innerHTML = ic(v.paused ? 'play' : 'pause', 'sm' + (v.paused ? ' fill' : ''));
+    mBtn.innerHTML = ic(v.muted ? 'mute' : 'vol', 'sm'); snd.hidden = !v.muted;
+    box.classList.toggle('paused', v.paused);
+  };
+  const flash = (name) => { big.innerHTML = ic(name, 'fill'); big.classList.remove('go'); void big.offsetWidth; big.classList.add('go'); };
+  const toggle = () => { if (v.paused) { v.play().catch(() => {}); flash('play'); } else { v.pause(); flash('pause'); } hap(); show(); };
+  const seekBy = (d) => { if (v.duration) v.currentTime = Math.max(0, Math.min(v.duration - 0.05, v.currentTime + d)); hap(); show(); };
+  v.addEventListener('timeupdate', sync); v.addEventListener('durationchange', sync); v.addEventListener('loadedmetadata', sync);
+  v.addEventListener('progress', () => { try { const b = v.buffered; if (b.length && v.duration) buf.style.width = (b.end(b.length - 1) / v.duration) * 100 + '%'; } catch {} });
+  v.addEventListener('play', icons); v.addEventListener('pause', () => { icons(); show(); }); v.addEventListener('volumechange', icons);
+  v.addEventListener('waiting', () => { spin.hidden = false; }); for (const ev of ['playing', 'canplay', 'seeked']) v.addEventListener(ev, () => { spin.hidden = true; });
+  // tap = play/pause, double tap on the left / right side = -5s / +5s
+  let lastTap = 0; let tapTimer;
+  gest.addEventListener('click', (e) => {
+    const r = gest.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width; const now = Date.now();
+    if (now - lastTap < 300 && (x < 0.38 || x > 0.62)) {
+      clearTimeout(tapTimer); lastTap = 0; seekBy(x < 0.5 ? -5 : 5);
+      const h = q(x < 0.5 ? '.vp-hint.l' : '.vp-hint.r'); h.classList.remove('go'); void h.offsetWidth; h.classList.add('go'); return;
+    }
+    lastTap = now; clearTimeout(tapTimer); tapTimer = setTimeout(toggle, 220);
+  });
+  pBtn.addEventListener('click', toggle);
+  const toggleMute = () => { v.muted = !v.muted; if (!v.muted && v.paused) v.play().catch(() => {}); hap(); };
+  mBtn.addEventListener('click', toggleMute); snd.addEventListener('click', toggleMute);
+  fBtn.addEventListener('click', () => {
+    if (document.fullscreenElement) return document.exitFullscreen();
+    (box.requestFullscreen?.() || v.webkitEnterFullscreen?.());
+  });
+  // scrubbing
+  const at = (e) => { const r = bar.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+  bar.addEventListener('pointerdown', (e) => { dragging = true; try { bar.setPointerCapture(e.pointerId); } catch {} if (v.duration) v.currentTime = at(e) * v.duration; show(); clearTimeout(hideT); });
+  bar.addEventListener('pointermove', (e) => { if (dragging && v.duration) v.currentTime = at(e) * v.duration; });
+  const end = () => { if (dragging) { dragging = false; show(); } };
+  bar.addEventListener('pointerup', end); bar.addEventListener('pointercancel', end);
+  ctl.addEventListener('click', show); box.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') show(); });
+  icons(); sync(); show();
+  v.play().catch(() => {});
 }
 
 function setTab(t) {
@@ -133,12 +227,12 @@ function buyBar(p) {
 }
 function openProduct(id) {
   const p = state.products.find((x) => x.id === id); if (!p) return;
-  state.open = p;
+  stopPreview(); state.open = p;
   const rel = state.products.filter((x) => x.id !== p.id && (x.category === p.category || true)).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
   const desc = [p.description, ...(p.features?.length ? ['', ...p.features.map((f) => '✓ ' + f)] : [])].filter((x) => x !== undefined).join('\n');
   const ar = clampAr(p.aspect);
   $('#sBody').innerHTML = `<div class="watch">
-    <div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player" id="pbox" style="--ar:${ar}"><video id="vid" playsinline loop muted controls preload="metadata" poster="${esc(p.poster)}" src="${esc(p.video)}"></video></div></div>
+    <div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player vp" id="pbox" style="--ar:${ar}">${playerHtml(p)}</div></div>
     <div class="pad">
       <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${esc(p.category)} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ' · <b>✓ Sizniki</b>' : ''}</p>
         <p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p></div>
@@ -153,7 +247,7 @@ function openProduct(id) {
     </div></div>`;
   buyBar(p);
   $('#sheet').hidden = false; $('#sBody').scrollTop = 0;
-  const v = $('#vid'); v.muted = true; v.play().catch(() => {});
+  const v = $('#vid'); initPlayer($('#pbox'));
   // the file itself is the source of truth for its shape: correct the layout once its size is known
   v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) { const a = clampAr(v.videoWidth / v.videoHeight); $('#pbox').style.setProperty('--ar', a); $('#pwrap').classList.toggle('vert', a < 1); } });
   tg?.BackButton?.show(); tg?.HapticFeedback?.impactOccurred('light');
@@ -161,6 +255,7 @@ function openProduct(id) {
 function closeSheet() {
   if ($('#sheet').hidden) return;
   const v = $('#vid'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
+  if (document.fullscreenElement) document.exitFullscreen?.();
   $('#sheet').hidden = true; state.open = null; $('#pay').hidden = true; tg?.BackButton?.hide();
 }
 
