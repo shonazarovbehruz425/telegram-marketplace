@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Admin panel</title>
+<link rel="stylesheet" href="/telegram-plugin/assets/admin.css">
+</head>
+<body>
+<div id="login" class="login" hidden>
+  <form id="loginForm" class="login-card" autocomplete="on">
+    <div class="logo">🎬</div>
+    <h1>Admin panel</h1>
+    <p class="muted">Plugin Marketplace</p>
+    <label>Login<input id="lg" name="username" autocomplete="username" required autofocus></label>
+    <label>Parol<input id="pw" name="password" type="password" autocomplete="current-password" required></label>
+    <div id="lerr" class="err" hidden></div>
+    <button class="btn primary" type="submit">Kirish</button>
+  </form>
+</div>
+
+<div id="shell" class="shell" hidden>
+  <aside class="side">
+    <div class="brand"><span class="logo sm">🎬</span><b>Marketplace</b></div>
+    <nav id="nav">
+      <button data-v="dash" class="on">📊 Dashboard</button>
+      <button data-v="users">👥 Foydalanuvchilar</button>
+      <button data-v="orders">🧾 Buyurtmalar <span id="badge" class="badge" hidden></span></button>
+      <button data-v="products">📦 Mahsulotlar</button>
+      <button data-v="settings">⚙️ Sozlamalar</button>
+      <button data-v="broadcast">📣 Xabar yuborish</button>
+    </nav>
+    <button id="logout" class="btn ghost">Chiqish</button>
+  </aside>
+  <main id="view" class="main"></main>
+</div>
+
+<div id="modal" class="modal" hidden><div class="modal-card"><button id="mclose" class="x" aria-label="Yopish">×</button><div id="mbody"></div></div></div>
+<div id="toast" class="toast" hidden></div>
+<script src="/telegram-plugin/assets/admin.js"></script>
+</body>
+</html>

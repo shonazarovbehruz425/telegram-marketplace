@@ -20,3 +20,7 @@ Card payments: `/setcard Karta: 8600 .... \n Egasi: ...` (turns the button on). 
 Run `db/schema.sql` once in the Neon SQL editor, then set `DATABASE_URL` (Neon connection string) in `.env` / Render.
 Local development without Neon: `DATABASE_URL=pglite:./data/pg`. Tests (embedded Postgres): `npm test`.
 Profile (phone, balance, purchases) and referral program live in the DB; referral bonus % is `settings.referral_percent` (`/setref` in the bot).
+
+## Admin panel
+`https://<host>/telegram-plugin` - login with `ADMIN_LOGIN` / `ADMIN_PASSWORD` (env, 10+ char password; without them the panel is disabled and returns 404).
+Dashboard, users (search, balance, grant, block), orders (receipt review, refund, resend), products (prices, visibility), settings (card text, referral %), broadcast.

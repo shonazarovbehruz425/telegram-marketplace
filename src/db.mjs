@@ -161,6 +161,59 @@ export async function createDb(conn) {
       await query('INSERT INTO file_cache (k, file_id) VALUES ($1,$2) ON CONFLICT (k) DO UPDATE SET file_id = EXCLUDED.file_id', [k, v]).catch((e) => console.error('[cache]', e.message));
     },
 
+    // ---------- admin panel queries ----------
+    async adminDashboard() {
+      const stats = await api.stats();
+      const sales = await query(`SELECT to_char(date_trunc('day', paid_at), 'YYYY-MM-DD') AS d, count(*) AS n,
+        COALESCE(sum(CASE WHEN currency = 'UZS' THEN amount ELSE 0 END), 0)::bigint AS uzs,
+        COALESCE(sum(CASE WHEN currency = 'XTR' THEN amount ELSE 0 END), 0)::bigint AS stars
+        FROM orders WHERE status = 'paid' AND paid_at > now() - interval '14 days' GROUP BY 1 ORDER BY 1`);
+      const pending = await api.adminOrders({ status: 'review', limit: 20, offset: 0 });
+      return { stats, sales, pending: pending.rows };
+    },
+    async adminUsers({ q = '', limit = 25, offset = 0 }) {
+      const s = String(q).trim();
+      let where = 'TRUE';
+      const params = [];
+      if (s) {
+        const like = `%${s.toLowerCase().replace(/^@/, '').replace(/[\\%_]/g, (m) => '\\' + m)}%`;
+        params.push(like, s.replace(/\D/g, '') || 'x');
+        where = `(lower(coalesce(o.username,'')) LIKE $1 OR lower(o.first_name) LIKE $1 OR lower(coalesce(o.last_name,'')) LIKE $1 OR coalesce(o.phone,'') LIKE '%' || $2 || '%' OR o.telegram_id::text = $2)`;
+      }
+      const base = `FROM user_overview o JOIN users u ON u.telegram_id = o.telegram_id WHERE ${where}`;
+      const total = Number((await query(`SELECT count(*) AS c ${base}`, params))[0].c);
+      const rows = await query(
+        `SELECT o.*, u.is_blocked, u.is_admin ${base} ORDER BY o.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset]);
+      for (const r of rows) {
+        for (const k of ['referrals_count', 'referral_earned', 'purchases_count', 'balance_uzs']) r[k] = Number(r[k]) || 0;
+        r.created_at = Math.floor(new Date(r.created_at).getTime() / 1000);
+      }
+      return { rows, total };
+    },
+    async adminUserDetail(id) {
+      const profile = await api.profile(id);
+      if (!profile) return null;
+      const user = await api.getUser(id);
+      const orders = await query(`SELECT o.id, o.product_id, p.name AS product_name, o.method, o.amount, o.currency, o.status, o.delivered,
+        extract(epoch from o.created_at)::bigint AS created_at FROM orders o JOIN products p ON p.id = o.product_id WHERE o.user_id = $1 ORDER BY o.id DESC LIMIT 50`, [id]);
+      const tx = await query(`SELECT delta, balance_after, type, note, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 30`, [id]);
+      const refs = await query(`SELECT u.telegram_id, u.first_name, u.username, r.total_bonus FROM referrals r JOIN users u ON u.telegram_id = r.referred_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 50`, [id]);
+      return { profile, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by }, orders, tx, refs };
+    },
+    async adminOrders({ status = null, limit = 25, offset = 0 }) {
+      const where = status ? 'WHERE o.status = $1' : '';
+      const params = status ? [status] : [];
+      const total = Number((await query(`SELECT count(*) AS c FROM orders o ${where}`, params))[0].c);
+      const rows = await query(
+        `SELECT o.id, o.user_id, u.first_name, u.username, o.product_id, p.name AS product_name, o.method, o.amount, o.currency, o.status, o.delivered,
+           (o.receipt_file_id IS NOT NULL) AS has_receipt, extract(epoch from o.created_at)::bigint AS created_at, extract(epoch from o.paid_at)::bigint AS paid_at
+         FROM orders o JOIN users u ON u.telegram_id = o.user_id JOIN products p ON p.id = o.product_id ${where}
+         ORDER BY o.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, limit, offset]);
+      return { rows, total };
+    },
+    getReceipt: async (orderId) => (await query('SELECT receipt_file_id, receipt_kind FROM orders WHERE id = $1', [orderId]))[0] || null,
+
     // ---------- stats ----------
     async stats() {
       const s = (await query(`SELECT

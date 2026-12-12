@@ -9,6 +9,7 @@ import { createCore } from './core.mjs';
 import { createBot } from './bot.mjs';
 import { createHttp } from './http.mjs';
 import { r2FromEnv } from './s3.mjs';
+import { createAdmin } from './admin.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -22,7 +23,7 @@ function loadEnv(file) {
   return out;
 }
 
-const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME'].includes(k))) };
+const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME'].includes(k))) };
 if (!/^\d+:[\w-]{30,}$/.test(env.BOT_TOKEN || '')) { console.error('BOT_TOKEN missing/invalid in .env'); process.exit(1); }
 
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
@@ -45,7 +46,8 @@ if (setup && !core.adminIds().length) {
   console.log(`[admin] No admin yet. Send this to your bot to become admin:  /claim ${setup}`);
 }
 
-const server = createHttp({ db, core, bot, env, root });
+const admin = createAdmin({ db, core, tg, env, root });
+const server = createHttp({ db, core, bot, env, root, admin });
 const port = Number(env.PORT || 8787);
 server.listen(port, '0.0.0.0', () => console.log(`[http] listening on :${port}  products: ${core.products().length}`));
 (env.NO_BOT === '1' ? bot.init() : bot.start({ webhook: !!env.RENDER || env.WEBHOOK === '1' })).catch((e) => { console.error('[bot] fatal', e); process.exit(1); });

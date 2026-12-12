@@ -61,7 +61,7 @@ async function readJson(req, limit = 65536) {
   try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; }
 }
 
-export function createHttp({ db, core, bot, env, root }) {
+export function createHttp({ db, core, bot, env, root, admin }) {
   const pub = path.join(root, 'public');
   const buckets = new Map();
   const limited = (key, max = 120, windowMs = 60000) => {
@@ -163,6 +163,7 @@ export function createHttp({ db, core, bot, env, root }) {
     try {
       const url = new URL(req.url, 'http://x');
       if (url.pathname === '/healthz') return json(res, 200, { ok: true });
+      if (admin && (url.pathname === '/telegram-plugin' || url.pathname.startsWith('/telegram-plugin/'))) return await admin.handle(req, res, url);
       if (req.method === 'POST' && url.pathname === '/tg/hook') {
         const sec = req.headers['x-telegram-bot-api-secret-token'];
         if (!bot.webhookSecret || sec !== bot.webhookSecret) return res.writeHead(403).end();
