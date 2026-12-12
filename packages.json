@@ -1,0 +1,122 @@
+{
+  "stickman-studio": {
+    "key": "pkg/2ddc2812ec60864d924bac45927b7170/stickman-studio-1.5.0.zip",
+    "size": 179853,
+    "sha256": "4df53aec6f36154b9c9094a712b61fc08c72746545d679d922192572dec3ecfa",
+    "fileName": "stickman-studio-1.5.0.zip"
+  },
+  "toonreel-video": {
+    "key": "pkg/9d11ce152b1902cb9cb154dc931746ff/toonreel-video-3.1.0-buyer.zip",
+    "size": 20066897,
+    "sha256": "0b12e1872ed43be13ba194dc198a73aa402656d1f69fc38db328e3af98e886cd",
+    "fileName": "toonreel-video-3.1.0-buyer.zip"
+  },
+  "toonworld-shorts": {
+    "key": "pkg/7816c56c0f21697172eaabd0a2ee236b/toonworld-shorts-4.4.0.zip",
+    "size": 10743575,
+    "sha256": "46905029eb812faaa0d1614656c201b9839c91a028444fbef4f8322b437c24f2",
+    "fileName": "toonworld-shorts-4.4.0.zip"
+  },
+  "reelforge": {
+    "key": "pkg/8c89acdc5123fb6cffb3d98532b56626/reelforge-1.2.0.zip",
+    "size": 32967152,
+    "sha256": "bacd6fd1ef02155678b1f98526e927f1bc355ea05e8c89eea4b2b12a9112042f",
+    "fileName": "reelforge-1.2.0.zip"
+  },
+  "roblox-story-studio": {
+    "key": "pkg/064943aa69956ef5be3b1741a78b654a/roblox-story-studio-1.9.0.zip",
+    "size": 12235735,
+    "sha256": "7359b1f5702a6900691f2f980a5027e3a438a21b8250a488d221be39b5020289",
+    "fileName": "roblox-story-studio-1.9.0.zip"
+  },
+  "polystory": {
+    "key": "pkg/b498432dd191072a86f6e2e519530447/PolyStory-v1.10.1.zip",
+    "size": 8454212,
+    "sha256": "c455cc9a3e388ded0871064cb8f7b2d09a14e95ee125f840cc2c487537d155fb",
+    "fileName": "PolyStory-v1.10.1.zip"
+  },
+  "lowpoly-studio": {
+    "key": "pkg/f5092bb9d8e731b040db9d1c56d49e0c/LowPoly-Studio-1.6.0.zip",
+    "size": 472763474,
+    "sha256": "6e8bea5541a2bf30a4a8c3686241f0e279791e266ed7c806aa1eb408876dc1c0",
+    "fileName": "LowPoly-Studio-1.6.0.zip"
+  },
+  "voxeltale": {
+    "key": "pkg/eef6d7604041db77aa4085b83445bcc4/voxeltale_plugin.zip",
+    "size": 575887,
+    "sha256": "c20b75e99e7aeb13f4066773b0bdfb0f6dfd7845e0318cc8cde36fb0c2104744",
+    "fileName": "voxeltale_plugin.zip"
+  },
+  "vox-animation": {
+    "key": "pkg/8b9dc01211d33c58ca03ccf6837661f1/vox-animation-1.2.0.zip",
+    "size": 192207,
+    "sha256": "819e235f1759cd944abdf86be35e7793a2d3180f0b997db76360e00311490282",
+    "fileName": "vox-animation-1.2.0.zip"
+  },
+  "ballmap-video": {
+    "key": "pkg/ca196a9a9afe069bb8d9cc12d8444f80/ballmap-video-1.4.0.zip",
+    "size": 20622887,
+    "sha256": "a90dca9d1aff819197aae727c4774eec92e8644dd01fc334e8da82d9f602885d",
+    "fileName": "ballmap-video-1.4.0.zip"
+  },
+  "geomap-video": {
+    "key": "pkg/33e2e3a92bae3a12e25b8251b716d14a/geomap-video-1.1.0.zip",
+    "size": 27233083,
+    "sha256": "699bd5e8384adc5dbb1321d25ab9b4d4c728dd1d61d88be7075d5503141f7639",
+    "fileName": "geomap-video-1.1.0.zip"
+  },
+  "geoglobe": {
+    "key": "pkg/de1bb1b3a1472b35fb5bd0390e577d98/geoglobe-1.1.0.zip",
+    "size": 203063885,
+    "sha256": "6985a40567c3e068e5169e2298864d5ee10db8cac1186486ff94227107073944",
+    "fileName": "geoglobe-1.1.0.zip"
+  },
+  "mathbattle-studio": {
+    "key": "pkg/0baf8d8d626062446f320cff60ceda33/MathBattleStudio-1.1.0.zip",
+    "size": 1062330,
+    "sha256": "8ab9e55a9f7729355ee50cb77508b26c07cf5eab9cdb535c8c28fb257b510ee0",
+    "fileName": "MathBattleStudio-1.1.0.zip"
+  },
+  "casefile-video": {
+    "key": "pkg/489a8302b5ff442a31fe68b208d4e2b8/casefile-video-1.2.0.zip",
+    "size": 138170,
+    "sha256": "cb7a63f22a427d68e529254e8ce10f1667e4a5550f019fac67f79971f0fcba53",
+    "fileName": "casefile-video-1.2.0.zip"
+  },
+  "inkstory-video": {
+    "key": "pkg/7a6312a5c2e51077cd32975981908e03/inkstory-video-0.2.0.zip",
+    "size": 9706350,
+    "sha256": "6f513bcf7565288420ffb63461c65f062d7fd94c1997f46568c815ff66836d78",
+    "fileName": "inkstory-video-0.2.0.zip"
+  },
+  "chronicle-video": {
+    "key": "pkg/7067692720c4d22185173e26f809b3bf/chronicle-video-1.0.0.zip",
+    "size": 3906747,
+    "sha256": "9c8e1b41e31ffa485626e17445819e8118f7c1661e3c28182fd2d289397262f1",
+    "fileName": "chronicle-video-1.0.0.zip"
+  },
+  "paperlore-studio": {
+    "key": "pkg/05e7d7f6459f834084c09eec32bdd800/paperlore-studio-v7.0.0.zip",
+    "size": 214665,
+    "sha256": "5ceb533aae4e4e28f4acf129a75dab80ca4bac5531cb770e3136cd9aab86958f",
+    "fileName": "paperlore-studio-v7.0.0.zip"
+  },
+  "blender-object-bundle": {
+    "key": "pkg/cf870462e2a78f45409d573c4d8dd2fc/blender-object-bundle-1.1.0.zip",
+    "size": 14148764,
+    "sha256": "886521a8389f2867923afde2d6979977085e68911e1e0d67c2caf0e467545d3a",
+    "fileName": "blender-object-bundle-1.1.0.zip"
+  },
+  "google-flow": {
+    "key": "pkg/84e0c8dc1c34ed758d416c95030cd0df/google-flow-1.3.3.zip",
+    "size": 881800,
+    "sha256": "29d6ae816304aa1f5fc351859f367b0fb30cf990f8df138a36473e82df7d5017",
+    "fileName": "google-flow-1.3.3.zip"
+  },
+  "flow-studio": {
+    "key": "pkg/5da84437a0755ae49a89edc7a148ce89/AI-Flow-Studio_v1.2.0_ext+plugin+namuna.zip",
+    "size": 105678643,
+    "sha256": "c640028b3bfe6cd7f3549f36ed3a0dc878bb0376fa19c985d8cfb5fc21456082",
+    "fileName": "AI-Flow-Studio_v1.2.0_ext+plugin+namuna.zip"
+  }
+}
