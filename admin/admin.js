@@ -35,7 +35,7 @@ const who = (r) => `<div class="who">${avatar({ ...r, telegram_id: r.telegram_id
 
 const TITLES = {
   dash: ['Dashboard', "Do'kon holati bir qarashda"], users: ['Mijozlar', 'Qidiring, balans bering, plagin sovg\'a qiling'],
-  orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Narx va ko\'rinishni boshqaring'],
+  orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], promos: ['Promokodlar', "Stars yoki so'm sovg'a qiluvchi kodlar"], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Narx va ko\'rinishni boshqaring'],
   broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', 'Karta rekvizitlari va referal dasturi'],
 };
 let view = 'dash';
@@ -96,7 +96,7 @@ $('#nav').addEventListener('click', (e) => { const b = e.target.closest('button'
 $('#gs').addEventListener('keydown', (e) => { if (e.key === 'Enter') { st.users = { q: e.target.value.trim(), page: 1 }; show('users'); } });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !$('#app').hidden) { e.preventDefault(); $('#gs').focus(); }
-  if (e.key === 'Escape') { if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
+  if (e.key === 'Escape') { if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#pmodal').hidden) { $('#pmodal').hidden = true; return; } if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
 });
 async function pollBadge() {
   if ($('#app').hidden) return;
@@ -111,7 +111,7 @@ async function show(v) {
   $('#title').textContent = TITLES[v][0]; $('#subtitle').textContent = TITLES[v][1];
   const el = $('#view');
   el.innerHTML = skeleton(110, 3);
-  try { await ({ dash, users, orders, payments, products, settings, broadcast }[v])(el); }
+  try { await ({ dash, users, orders, payments, promos, products, settings, broadcast }[v])(el); }
   catch (e) { if (e.message !== 'Sessiya tugadi') el.innerHTML = `<div class="card empty">${ic('x')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`; }
   el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
 }
@@ -256,7 +256,7 @@ function renderDrawer() {
     const tm = (t) => (t.currency === 'XTR' ? `⭐ ${fmt(Math.abs(t.delta))}` : `${fmt(Math.abs(t.delta))} so'm`);
     body = `<div class="list-i" style="background:var(--acc-bg)"><div class="l"><b>Balans</b><span>so'm hisob</span></div><div class="r" style="font-size:18px">${fmt(p.balance_uzs)} so'm</div></div>
       <div class="list-i" style="background:var(--warn-bg)"><div class="l"><b>Stars hisob</b><span>Telegram Stars bilan to'ldirilgan</span></div><div class="r" style="font-size:18px">⭐ ${fmt(p.balance_stars)}</div></div>`
-      + (d.tx.length ? d.tx.map((t) => `<div class="list-i"><div class="l"><b>${t.currency === 'XTR' ? '⭐ ' : ''}${esc({ topup: "To'ldirish", referral: 'Referal bonus', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin' }[t.type] || t.type)}</b><span>${esc(t.note || '')} · ${dt(t.created_at)}</span>${t.type === 'topup' && t.has_charge ? `<button class="btn sm" style="margin-top:6px" data-rtopup="${t.id}">↩ Telegram orqali qaytarish</button>` : ''}</div><div class="r ${t.delta > 0 ? 'ok' : 'bad'}">${t.delta > 0 ? '+' : '-'}${tm(t)}<small>qoldiq ${fmt(t.balance_after)}${t.currency === 'XTR' ? ' ⭐' : ''}</small></div></div>`).join('') : emptyState("Harakat yo'q"));
+      + (d.tx.length ? d.tx.map((t) => `<div class="list-i"><div class="l"><b>${t.currency === 'XTR' ? '⭐ ' : ''}${esc({ topup: "To'ldirish", referral: 'Referal bonus', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin', promo: 'Promokod' }[t.type] || t.type)}</b><span>${esc(t.note || '')} · ${dt(t.created_at)}</span>${t.type === 'topup' && t.has_charge ? `<button class="btn sm" style="margin-top:6px" data-rtopup="${t.id}">↩ Telegram orqali qaytarish</button>` : ''}</div><div class="r ${t.delta > 0 ? 'ok' : 'bad'}">${t.delta > 0 ? '+' : '-'}${tm(t)}<small>qoldiq ${fmt(t.balance_after)}${t.currency === 'XTR' ? ' ⭐' : ''}</small></div></div>`).join('') : emptyState("Harakat yo'q"));
   } else {
     body = `<div class="list-i" style="background:var(--acc-bg)"><div class="l"><b>Jami daromad</b><span>${p.referrals_count} ta taklif</span></div><div class="r">${fmt(p.referral_earned)} so'm</div></div>`
       + (d.refs.length ? d.refs.map((r) => `<div class="list-i" data-open-user="${r.telegram_id}" style="cursor:pointer"><div class="l">${who(r)}</div><div class="r">${fmt(r.total_bonus)} so'm</div></div>`).join('') : emptyState("Hali hech kimni taklif qilmagan"));
@@ -287,8 +287,8 @@ async function orders(el) {
 }
 
 // ---------- payments history ----------
-const PAY_TYPES = [['', 'Hammasi'], ['order', 'Xaridlar'], ['topup', "Stars to'ldirish"], ['bonus', 'Referal bonus'], ['refund', 'Qaytarishlar'], ['admin', 'Admin']];
-const TX_LABEL = { topup: ["⭐ Stars to'ldirish", 'ok'], referral: ['🤝 Referal bonus', 'info'], refund: ['↩ Qaytarish', 'bad'], admin: ['🛠 Admin', 'acc'] };
+const PAY_TYPES = [['', 'Hammasi'], ['order', 'Xaridlar'], ['topup', "Stars to'ldirish"], ['bonus', 'Referal bonus'], ['promo', 'Promokod'], ['refund', 'Qaytarishlar'], ['admin', 'Admin']];
+const TX_LABEL = { topup: ["⭐ Stars to'ldirish", 'ok'], referral: ['🤝 Referal bonus', 'info'], refund: ['↩ Qaytarish', 'bad'], admin: ['🛠 Admin', 'acc'], promo: ['🎁 Promokod', 'warn'] };
 function payRow(r) {
   const isOrder = r.kind === 'order';
   const [lbl, tone] = isOrder ? ['🛍 Xarid', 'ok'] : (TX_LABEL[r.title] || [r.title, 'acc']);
@@ -311,6 +311,63 @@ async function payments(el) {
     ${d.rows.map(payRow).join('') || `<tr><td colspan="6">${emptyState("To'lov topilmadi", "Filtrni o'zgartiring")}</td></tr>`}</tbody></table></div></div>${pager(d.page, d.total, d.per, 'payments')}`;
   const inp = $('#pq');
   inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.payments = { ...st.payments, q: inp.value.trim(), page: 1 }; show('payments').then(() => { const n = $('#pq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });
+}
+
+// ---------- promo codes ----------
+let promoCache = [];
+const AUD = { all: 'Hamma mijozlar', new: 'Yangi mijozlar (xarid qilmaganlar)', buyers: 'Xaridorlar', ids: 'Tanlangan mijozlar' };
+const promoState = (p) => {
+  const now = Date.now() / 1000;
+  if (!p.active) return ['off', "O'chirilgan"];
+  if (p.starts_at && p.starts_at > now) return ['wait', 'Boshlanmagan'];
+  if (p.expires_at && p.expires_at <= now) return ['bad', 'Muddati tugagan'];
+  if (p.max_uses && p.used_count >= p.max_uses) return ['bad', 'Limit tugagan'];
+  return ['ok', 'Faol'];
+};
+const promoReward = (p) => [p.stars > 0 ? `⭐ ${fmt(p.stars)}` : '', p.uzs > 0 ? `${fmt(p.uzs)} so'm` : ''].filter(Boolean).join(' + ');
+const localDt = (s) => { if (!s) return ''; const d = new Date(s * 1000); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
+async function promos(el) {
+  promoCache = (await api('/promos')).promos;
+  const act = promoCache.filter((p) => promoState(p)[0] === 'ok').length;
+  el.innerHTML = `<div class="toolbar"><span class="muted">${promoCache.length} ta promokod · ${act} ta faol</span><button class="btn primary" style="margin-left:auto" data-pnew-promo>${ic('plus')}Yangi promokod</button></div>
+    <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Kod</th><th>Mukofot</th><th>Kimlar uchun</th><th>Ishlatilgan</th><th>Muddat</th><th>Holat</th><th></th></tr></thead><tbody>
+    ${promoCache.map((p) => { const [tone, lbl] = promoState(p); const pct = p.max_uses ? Math.min(100, Math.round((p.used_count / p.max_uses) * 100)) : 0;
+      return `<tr><td><code class="pid" data-copy="${esc(p.code)}" title="Nusxalash">${esc(p.code)}</code>${p.note ? `<div class="muted" style="font-size:12px;margin-top:3px">${esc(p.note)}</div>` : ''}</td>
+        <td><b>${promoReward(p)}</b></td><td>${esc(AUD[p.audience])}${p.audience === 'ids' ? ` <span class="muted">(${p.allowed_ids.length})</span>` : ''}</td>
+        <td><b>${fmt(p.used_count)}</b>${p.max_uses ? ` / ${fmt(p.max_uses)}<div class="mini-bar"><i style="width:${pct}%"></i></div>` : ' <span class="muted">/ cheksiz</span>'}</td>
+        <td class="muted">${p.starts_at ? dt(p.starts_at) : 'hozirdan'}<br>${p.expires_at ? '→ ' + dt(p.expires_at) : '→ muddatsiz'}</td>
+        <td><span class="pill ${tone === 'ok' ? 'paid' : tone === 'wait' ? 'pending' : tone === 'bad' ? 'cancelled' : 'rejected'}">${lbl}</span></td>
+        <td class="num" style="white-space:nowrap"><button class="btn sm" data-promo-users="${p.id}">${ic('users')}</button> <button class="btn sm" data-promo-edit="${p.id}">${ic('edit')}Tahrirlash</button></td></tr>`; }).join('')
+      || `<tr><td colspan="7">${emptyState("Promokod yo'q", "«Yangi promokod» tugmasi bilan yarating")}</td></tr>`}</tbody></table></div></div>`;
+}
+const randCode = () => { const c = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 8; i++) s += c[Math.floor(Math.random() * c.length)]; return s; };
+function openPromo(id) {
+  const p = id ? promoCache.find((x) => x.id === id) : null;
+  const v = p || { code: randCode(), stars: 50, uzs: 0, max_uses: 100, audience: 'all', allowed_ids: [], starts_at: null, expires_at: null, active: true, note: '' };
+  $('#pmcard').innerHTML = `<form id="promoform" data-id="${p ? p.id : ''}"><h3>${p ? 'Promokodni tahrirlash' : 'Yangi promokod'}</h3>
+    <div class="pm-grid">
+      <label class="field full"><span>Kod *</span><div class="inline-form"><input name="code" value="${esc(v.code)}" maxlength="32" required style="text-transform:uppercase;letter-spacing:.08em;font-weight:700"><button type="button" class="btn sm" data-pm-rand>${ic('refresh')}Tasodifiy</button></div></label>
+      <label class="field"><span>⭐ Stars</span><input name="stars" type="number" min="0" step="1" value="${v.stars}"></label>
+      <label class="field"><span>So'm</span><input name="uzs" type="number" min="0" step="1000" value="${v.uzs}"></label>
+      <label class="field"><span>Necha kishi ishlata oladi <em class="muted">(bo'sh = cheksiz)</em></span><input name="max_uses" type="number" min="1" step="1" value="${v.max_uses ?? ''}" placeholder="cheksiz"></label>
+      <label class="field"><span>Kimlar uchun</span><select name="audience" id="pmAud">${Object.entries(AUD).map(([k, l]) => `<option value="${k}" ${v.audience === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field full" id="pmIdsF" ${v.audience === 'ids' ? '' : 'hidden'}><span>Foydalanuvchi ID lari <em class="muted">(bo'sh joy yoki vergul bilan)</em></span><textarea name="ids" style="min-height:70px" placeholder="7000000000, 7000000137">${esc(v.allowed_ids.join(', '))}</textarea></label>
+      <label class="field"><span>Boshlanishi <em class="muted">(ixtiyoriy)</em></span><input name="starts_at" type="datetime-local" value="${localDt(v.starts_at)}"></label>
+      <label class="field"><span>Tugashi <em class="muted">(ixtiyoriy)</em></span><input name="expires_at" type="datetime-local" value="${localDt(v.expires_at)}"></label>
+      <label class="field full"><span>Izoh <em class="muted">(faqat admin ko'radi)</em></span><input name="note" value="${esc(v.note)}" maxlength="200" placeholder="Masalan: Instagram aksiyasi"></label>
+      <label class="bc-silent full"><input type="checkbox" name="active" ${v.active ? 'checked' : ''}> Faol <em class="muted">(o'chirilsa, mijozlar ishlata olmaydi)</em></label>
+    </div>
+    <div id="pm-err" class="form-err" hidden></div>
+    <div class="dlg-act" style="margin-top:16px">${p ? `<button type="button" class="btn danger" data-pm-del="${p.id}" style="margin-right:auto">${ic('x')}O'chirish</button>` : ''}<button type="button" class="btn" data-pm-close>Bekor qilish</button><button class="btn primary">${ic('check')}Saqlash</button></div></form>`;
+  $('#pmodal').hidden = false;
+  $('#pmAud').addEventListener('change', (e) => { $('#pmIdsF').hidden = e.target.value !== 'ids'; });
+}
+async function openPromoUsers(id) {
+  const p = promoCache.find((x) => x.id === id); const d = await api(`/promos/${id}/redemptions`);
+  $('#pmcard').innerHTML = `<h3>${esc(p.code)} · ishlatganlar</h3><div class="muted" style="margin-bottom:12px">${fmt(d.rows.length)} ta · ${promoReward(p)} dan</div>
+    <div class="pm-list">${d.rows.length ? d.rows.map((r) => `<div class="list-i" data-open-user="${r.user_id}" style="cursor:pointer"><div class="l">${who(r)}</div><div class="r">${dt(r.created_at)}</div></div>`).join('') : emptyState('Hali hech kim ishlatmagan')}</div>
+    <div class="dlg-act" style="margin-top:14px"><button class="btn" data-pm-close>Yopish</button></div>`;
+  $('#pmodal').hidden = false;
 }
 
 // ---------- products ----------
@@ -650,6 +707,20 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-pg]'))) { const [k, p] = x.dataset.pg.split(':'); st[k].page = Math.max(1, Number(p)); return show(view); }
   if ((x = t.closest('[data-go]'))) return show(x.dataset.go);
   if ((x = t.closest('[data-seg]'))) { chartState.metric = x.dataset.seg; return renderChart(); }
+  if (t.closest('[data-pnew-promo]')) return openPromo(null);
+  if ((x = t.closest('[data-promo-edit]'))) return openPromo(Number(x.dataset.promoEdit));
+  if ((x = t.closest('[data-promo-users]'))) return void act(() => openPromoUsers(Number(x.dataset.promoUsers)));
+  if (t.closest('[data-pm-rand]')) { $('#promoform').code.value = randCode(); return; }
+  if (t.closest('[data-pm-close]') || t.id === 'pmodal') { $('#pmodal').hidden = true; return; }
+  if ((x = t.closest('[data-pm-del]'))) {
+    const p = promoCache.find((q) => q.id === Number(x.dataset.pmDel));
+    $('#pmodal').hidden = true;
+    if (await confirmDlg("Promokod o'chirilsinmi?", `${p.code} va uning ishlatilish tarixi o'chadi (mijozlarga tushgan Stars/so'm qoladi). Faqat vaqtincha to'xtatish uchun "Faol" belgisini oling.`, "O'chirish", true)) {
+      if (await act(() => api(`/promos/${p.id}/delete`, {}), "O'chirildi")) show('promos');
+    } else $('#pmodal').hidden = false;
+    return;
+  }
+  if ((x = t.closest('[data-open-user]')) && !$('#pmodal').hidden) $('#pmodal').hidden = true;
   if ((x = t.closest('[data-ptype]'))) { st.payments = { ...st.payments, type: x.dataset.ptype, page: 1 }; return show('payments'); }
   if ((x = t.closest('[data-pcur]'))) { st.payments = { ...st.payments, cur: x.dataset.pcur, page: 1 }; return show('payments'); }
   if ((x = t.closest('[data-ost]'))) { st.orders = { ...st.orders, status: x.dataset.ost, page: 1 }; return show('orders'); }
@@ -734,6 +805,14 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault();
   const fd = Object.fromEntries(new FormData(f));
   if (f.id === 'pform') { await saveEditor(f); return; }
+  if (f.id === 'promoform') {
+    const err = $('#pm-err'); err.hidden = true;
+    const body = { id: f.dataset.id || null, code: fd.code, stars: fd.stars, uzs: fd.uzs, max_uses: fd.max_uses, audience: fd.audience, ids: fd.ids || '',
+      starts_at: fd.starts_at ? new Date(fd.starts_at).toISOString() : '', expires_at: fd.expires_at ? new Date(fd.expires_at).toISOString() : '', note: fd.note, active: !!f.active.checked };
+    try { await api('/promos', body); $('#pmodal').hidden = true; toast('Promokod saqlandi'); if (view === 'promos') show('promos'); }
+    catch (e2) { if (e2.message !== 'Sessiya tugadi') { err.textContent = e2.message; err.hidden = false; } }
+    return;
+  }
   if (f.id === 'balform') {
     const r = await act(() => api(`/users/${f.dataset.uid}/balance`, { delta: fd.delta, note: fd.note, cur: fd.cur }), 'Balans yangilandi');
     if (r) openUser(f.dataset.uid, 'info');

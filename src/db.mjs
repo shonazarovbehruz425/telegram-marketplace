@@ -2,6 +2,13 @@ import crypto from 'node:crypto';
 
 // Postgres data layer. Hot read-mostly tables (products, settings, file cache, admin ids) are mirrored in memory
 // (write-through) so the sync helpers used while building keyboards stay cheap. Everything else is async.
+const promoRow = (r) => ({
+  id: Number(r.id), code: r.code, stars: Number(r.stars), uzs: Number(r.uzs), max_uses: r.max_uses === null ? null : Number(r.max_uses),
+  used_count: Number(r.used_count), audience: r.audience, allowed_ids: (r.allowed_ids || []).map(Number),
+  starts_at: r.starts === null || r.starts === undefined ? null : Number(r.starts), expires_at: r.expires === null || r.expires === undefined ? null : Number(r.expires),
+  active: !!r.active, note: r.note || '', created_at: Number(r.created),
+});
+
 export async function createDb(conn) {
   const { query, tx } = conn;
   const now = () => Math.floor(Date.now() / 1000);
@@ -66,6 +73,39 @@ export async function createDb(conn) {
       VALUES (p_user, p_delta, v_new, p_type, p_order, p_note, 'XTR', p_charge);
       RETURN v_new;
     END $$`);
+    // ---- promo codes ----
+    await query(`DO $$ DECLARE c RECORD; BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'balance_tx'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%promo%') THEN
+        FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = 'balance_tx'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%referral%'
+        LOOP EXECUTE format('ALTER TABLE balance_tx DROP CONSTRAINT %I', c.conname); END LOOP;
+        ALTER TABLE balance_tx ADD CONSTRAINT balance_tx_type_check CHECK (type IN ('topup','referral','purchase','refund','admin','promo'));
+      END IF; END $$`);
+    await query(`CREATE TABLE IF NOT EXISTS promo_codes (
+      id BIGSERIAL PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE CHECK (code ~ '^[A-Z0-9_-]{3,32}$'),
+      stars BIGINT NOT NULL DEFAULT 0 CHECK (stars >= 0),
+      uzs BIGINT NOT NULL DEFAULT 0 CHECK (uzs >= 0),
+      max_uses INTEGER CHECK (max_uses IS NULL OR max_uses > 0),
+      used_count INTEGER NOT NULL DEFAULT 0,
+      audience TEXT NOT NULL DEFAULT 'all' CHECK (audience IN ('all','new','buyers','ids')),
+      allowed_ids BIGINT[],
+      starts_at TIMESTAMPTZ,
+      expires_at TIMESTAMPTZ,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      note TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CHECK (stars > 0 OR uzs > 0)
+    )`);
+    await query(`CREATE TABLE IF NOT EXISTS promo_redemptions (
+      id BIGSERIAL PRIMARY KEY,
+      promo_id BIGINT NOT NULL REFERENCES promo_codes(id) ON DELETE CASCADE,
+      user_id BIGINT NOT NULL REFERENCES users(telegram_id),
+      stars BIGINT NOT NULL,
+      uzs BIGINT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (promo_id, user_id)
+    )`);
+    await query('CREATE INDEX IF NOT EXISTS promo_red_user_idx ON promo_redemptions (user_id)');
     // DROP + CREATE (not REPLACE): an older database may hold the view with different column types (e.g. numeric referral_earned)
     await query('DROP VIEW IF EXISTS user_overview');
     await query(`CREATE VIEW user_overview AS
@@ -373,6 +413,7 @@ export async function createDb(conn) {
       else if (type === 'topup') conds.push(`kind = 'tx' AND title = 'topup'`);
       else if (type === 'bonus') conds.push(`kind = 'tx' AND title = 'referral'`);
       else if (type === 'admin') conds.push(`kind = 'tx' AND title = 'admin'`);
+      else if (type === 'promo') conds.push(`kind = 'tx' AND title = 'promo'`);
       else if (type === 'refund') conds.push(`((kind = 'tx' AND title = 'refund') OR (kind = 'order' AND status = 'refunded'))`);
       if (cur === 'XTR' || cur === 'UZS') { params.push(cur); conds.push(`currency = $${params.length}`); }
       const qq = String(q).trim();
@@ -398,6 +439,56 @@ export async function createDb(conn) {
       const rows = await query(`${base} SELECT * FROM h ${where} ORDER BY ts DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, limit, offset]);
       for (const r of rows) { r.id = Number(r.id); r.ts = Number(r.ts); r.amount = Number(r.amount); }
       return { rows, total: Number(sum.total), sum: { uzs_sales: Number(sum.uzs_sales), stars_sales: Number(sum.stars_sales), topups: Number(sum.topups) } };
+    },
+    // ---------- promo codes ----------
+    promoNormalize: (c) => String(c ?? '').toUpperCase().replace(/\s+/g, ''),
+    async listPromos() {
+      return (await query(`SELECT *, extract(epoch from starts_at)::bigint AS starts, extract(epoch from expires_at)::bigint AS expires,
+        extract(epoch from created_at)::bigint AS created FROM promo_codes ORDER BY id DESC`)).map(promoRow);
+    },
+    async getPromo(id) { const r = (await query('SELECT *, extract(epoch from starts_at)::bigint AS starts, extract(epoch from expires_at)::bigint AS expires, extract(epoch from created_at)::bigint AS created FROM promo_codes WHERE id = $1', [id]))[0]; return r ? promoRow(r) : null; },
+    async savePromo(id, f) {   // id = null -> create. Returns { promo } | { error: 'exists' }
+      const vals = [f.code, f.stars, f.uzs, f.max_uses, f.audience, f.audience === 'ids' ? f.allowed_ids : null, f.starts_at, f.expires_at, f.active, f.note];
+      try {
+        const r = id
+          ? await query(`UPDATE promo_codes SET code=$1, stars=$2, uzs=$3, max_uses=$4, audience=$5, allowed_ids=$6, starts_at=$7, expires_at=$8, active=$9, note=$10 WHERE id=$11 RETURNING id`, [...vals, id])
+          : await query(`INSERT INTO promo_codes (code, stars, uzs, max_uses, audience, allowed_ids, starts_at, expires_at, active, note) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, vals);
+        return r.length ? { promo: await api.getPromo(r[0].id) } : { error: 'notfound' };
+      } catch (e) { if (e.code === '23505') return { error: 'exists' }; throw e; }
+    },
+    async deletePromo(id) { return (await query('DELETE FROM promo_codes WHERE id = $1 RETURNING id', [id])).length > 0; },
+    promoRedemptions: (id) => query(`SELECT r.user_id, r.stars, r.uzs, extract(epoch from r.created_at)::bigint AS created_at, u.first_name, u.last_name, u.username
+      FROM promo_redemptions r JOIN users u ON u.telegram_id = r.user_id WHERE r.promo_id = $1 ORDER BY r.id DESC LIMIT 200`, [id]),
+    // Atomic redeem. Returns { stars, uzs, code } or { error: notfound|inactive|notstarted|expired|exhausted|used|audience|blocked }
+    async redeemPromo(userId, rawCode) {
+      const code = api.promoNormalize(rawCode);
+      if (!/^[A-Z0-9_-]{3,32}$/.test(code)) return { error: 'notfound' };
+      try {
+        return await tx(async (q) => {
+          const p = (await q('SELECT * FROM promo_codes WHERE code = $1 FOR UPDATE', [code]))[0];
+          if (!p) return { error: 'notfound' };
+          const u = (await q('SELECT is_blocked FROM users WHERE telegram_id = $1', [userId]))[0];
+          if (!u || u.is_blocked) return { error: 'blocked' };
+          if (!p.active) return { error: 'inactive' };
+          const nowMs = Date.now();
+          if (p.starts_at && new Date(p.starts_at).getTime() > nowMs) return { error: 'notstarted' };
+          if (p.expires_at && new Date(p.expires_at).getTime() <= nowMs) return { error: 'expired' };
+          if ((await q('SELECT 1 FROM promo_redemptions WHERE promo_id = $1 AND user_id = $2', [p.id, userId])).length) return { error: 'used' };
+          if (p.max_uses && p.used_count >= p.max_uses) return { error: 'exhausted' };
+          if (p.audience === 'ids' && !(p.allowed_ids || []).map(Number).includes(Number(userId))) return { error: 'audience' };
+          if (p.audience === 'new' || p.audience === 'buyers') {
+            const has = (await q(`SELECT 1 FROM orders WHERE user_id = $1 AND status = 'paid' AND method <> 'grant' LIMIT 1`, [userId])).length > 0;
+            if ((p.audience === 'new' && has) || (p.audience === 'buyers' && !has)) return { error: 'audience' };
+          }
+          await q('INSERT INTO promo_redemptions (promo_id, user_id, stars, uzs) VALUES ($1,$2,$3,$4)', [p.id, userId, p.stars, p.uzs]);
+          await q('UPDATE promo_codes SET used_count = used_count + 1 WHERE id = $1', [p.id]);
+          const note = `Promokod: ${p.code}`;
+          let balance = null, stars = null;
+          if (Number(p.uzs) > 0) balance = Number((await q(`SELECT credit_balance($1, $2, 'promo', NULL, $3) AS b`, [userId, Number(p.uzs), note]))[0].b);
+          if (Number(p.stars) > 0) stars = Number((await q(`SELECT credit_stars($1, $2, 'promo', NULL, $3) AS b`, [userId, Number(p.stars), note]))[0].b);
+          return { code: p.code, stars: Number(p.stars), uzs: Number(p.uzs), balance, starsBalance: stars };
+        });
+      } catch (e) { if (e.code === '23505') return { error: 'used' }; throw e; }
     },
     async adminUsers({ q = '', limit = 25, offset = 0 }) {
       const s = String(q).trim();

@@ -445,3 +445,10 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 .hi-st.ok{background:var(--mint)}.hi-st.wait{background:var(--yellow)}.hi-st.bad{background:#ffd5cf}
 .pay-opt small b.need{display:inline;font:800 12px var(--f-body);color:#c4321d}
 .tp-err{margin:0;padding:10px 12px;border:2px solid var(--ink);border-radius:14px;background:#ffd5cf;font:700 13px/18px var(--f-body)}.tp-err[hidden]{display:none}
+
+/* promo */
+.promo{gap:10px}.promo-f{display:flex;gap:10px}
+.promo-f input{flex:1;min-width:0;padding:12px 14px;border:2px solid var(--ink);border-radius:16px;background:#fff;font:700 15px var(--f-mono,var(--f-body));letter-spacing:.08em;text-transform:uppercase;outline:none}
+.promo-f input::placeholder{letter-spacing:.08em;color:rgba(13,13,13,.35)}.promo-f input:focus{box-shadow:0 0 0 3px rgba(13,13,13,.18)}
+.promo-f .btn-ink{padding:0 18px}
+.promo-msg{margin:0;padding:10px 12px;border:2px solid var(--ink);border-radius:14px;font:700 13px/18px var(--f-body)}.promo-msg.ok{background:var(--mint)}.promo-msg.bad{background:#ffd5cf}.promo-msg[hidden]{display:none}

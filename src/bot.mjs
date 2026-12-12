@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { esc, fmt } from './core.mjs';
+import { esc, fmt, PROMO_ERR, promoReward } from './core.mjs';
 import { FORMAT_LABEL, aspectLabel } from './format.mjs';
 
 const PAGE = 8;
@@ -145,13 +145,22 @@ export function createBot({ db, tg, core, env }) {
       + `<blockquote><code>${link}</code></blockquote>\n`
       + `<i>Do'stingiz shu havola orqali plagin sotib olsa, siz ${core.refPercent()}% bonus olasiz.</i>`;
     const rows = [
-      [{ text: '⭐ Stars bilan hisobni to\'ldirish', callback_data: 'tu', style: 'success' }],
+      [{ text: '⭐ Stars bilan hisobni to\'ldirish', callback_data: 'tu', style: 'success' }, { text: '🎁 Promokod', callback_data: 'pm' }],
       [{ text: p.phone ? '📱 Raqamni yangilash' : '📱 Raqamni ulashish', callback_data: 'ph' }],
       [{ text: '🔗 Do\'stlarga yuborish', url: `https://t.me/share/url?url=${enc(link)}&text=${enc('AI video plaginlar do\'koni 🎬 - namuna videolarni ko\'ring:')}` }],
       [{ text: '🧾 Xaridlarim', callback_data: 'my:pf' }, { text: '👥 Referallar / tarix', callback_data: 'refs' }],
       backRow('home'),
     ];
     return { text, markup: { inline_keyboard: rows } };
+  }
+
+  // ---- promo codes ----
+  const promoWait = new Map();   // userId -> expiry; the next plain text message from that user is read as a code
+  async function applyPromo(chat, userId, code) {
+    const r = await core.redeemPromo(userId, code);
+    if (r.error) return send(chat, `❌ ${PROMO_ERR[r.error] || 'Xatolik'}`);
+    const bal = [r.balance !== null ? `💰 Balans: <b>${fmt(r.balance)} so'm</b>` : '', r.starsBalance !== null ? `⭐ Stars hisob: <b>${fmt(r.starsBalance)} ⭐</b>` : ''].filter(Boolean).join('\n');
+    return send(chat, `🎁 <b>Promokod qabul qilindi!</b>\n<blockquote>+ ${promoReward(r)}</blockquote>\n${bal}`, { reply_markup: { inline_keyboard: [[{ text: '🛍 Katalog', callback_data: 'pg:0' }, { text: '👤 Profil', callback_data: 'pf' }]] } });
   }
 
   async function topupView(userId) {
@@ -178,7 +187,7 @@ export function createBot({ db, tg, core, env }) {
     const names = list.length
       ? list.map((r) => `• ${esc(r.first_name || 'Foydalanuvchi')}${r.username ? ' @' + esc(r.username) : ''} - <b>${fmt(r.total_bonus)}</b> so'm`).join('\n')
       : '<i>Hali hech kim yo\'q</i>';
-    const types = { topup: 'To\'ldirish', referral: 'Referal', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin' };
+    const types = { topup: 'To\'ldirish', referral: 'Referal', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin', promo: 'Promokod' };
     const h = hist.length ? hist.map((t) => `${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} - ${types[t.type] || t.type}`).join('\n') : '<i>Harakatlar yo\'q</i>';
     return {
       text: `👥 <b>Referallar</b>: ${p.referrals_count} ta · jami <b>${fmt(p.referral_earned)} so'm</b>\n<blockquote>${names}</blockquote>\n\n🧮 <b>Balans tarixi</b>\n<blockquote>${h}</blockquote>\n\n💰 <b>Hozirgi balans: ${fmt(p.balance_uzs)} so'm</b>`,
@@ -412,10 +421,12 @@ export function createBot({ db, tg, core, env }) {
           const inviter = await db.registerReferral(uid, payload.slice(4));
           if (inviter) await send(inviter, `🎉 Yangi do'st qo'shildi: <b>${esc(msg.from.first_name)}</b>. U xarid qilsa, balansingizga ${core.refPercent()}% bonus tushadi.`);
         }
+        if (payload.startsWith('promo_')) { await sendStart(msg); return applyPromo(chat, uid, payload.slice(6)); }
         if (payload.startsWith('p_') && core.product(payload.slice(2))?.available) return showProduct(chat, uid, payload.slice(2));
         await sendStart(msg);
         return; // telefon raqam avtomatik so'ralmaydi (faqat profildagi tugma orqali ixtiyoriy)
       }
+      if (cmd === 'promo') { promoWait.delete(uid); if (!arg.trim()) { promoWait.set(uid, Date.now() + 300000); return send(chat, '🎁 Promokodni yozib yuboring yoki: <code>/promo KOD</code>'); } return applyPromo(chat, uid, arg); }
       if (cmd === 'topup') { const n = Number(String(arg).trim()); if (!arg.trim()) { const v = await topupView(uid); return send(chat, v.text, { reply_markup: v.markup }); } return startTopup(chat, uid, n); }
       if (cmd === 'catalog' || cmd === 'shop') return sendCatalog(chat, uid, 0);
       if (cmd === 'about') { const v = aboutView(); return send(chat, v.text, { reply_markup: v.markup }); }
@@ -436,6 +447,10 @@ export function createBot({ db, tg, core, env }) {
     }
 
     // payment receipt (photo / image document)
+    if (text && promoWait.has(uid)) {
+      const until = promoWait.get(uid); promoWait.delete(uid);
+      if (until > Date.now() && text.length <= 64) return applyPromo(chat, uid, text);
+    }
     const photo = msg.photo?.at(-1);
     const doc = msg.document && /^(image\/|application\/pdf)/.test(msg.document.mime_type || '') ? msg.document : null;
     if (photo || doc) {
@@ -481,6 +496,12 @@ export function createBot({ db, tg, core, env }) {
     if (cb.data === 'refs') { await answer(cb.id); return editOrSend(cb, await refsView(uid)); }
     // "Xaridlarim": edit the current message in place (from the profile it goes back to the profile)
     if (cb.data === 'my' || cb.data === 'my:pf') { await answer(cb.id); return editOrSend(cb, await purchasesView(uid, cb.data === 'my:pf' ? 'pf' : 'home')); }
+    if (cb.data === 'pm') {
+      await answer(cb.id);
+      promoWait.set(uid, Date.now() + 300000);
+      return send(chat, '🎁 <b>Promokod</b>\n\nPromokodni shu chatga yozib yuboring.\n<i>Yoki: <code>/promo KOD</code></i>', { reply_markup: { inline_keyboard: [[{ text: '⬅️ Bekor qilish', callback_data: 'pmx' }]] } });
+    }
+    if (cb.data === 'pmx') { promoWait.delete(uid); await answer(cb.id, 'Bekor qilindi'); return tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id }); }
     if (cb.data === 'tu') {
       await answer(cb.id);
       const v = await topupView(uid);

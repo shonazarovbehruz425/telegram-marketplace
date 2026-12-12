@@ -430,6 +430,28 @@ ok(`all ${allHtml.length} HTML messages have valid, balanced tags`);
   ok('Stars wallet: top-up invoice, validation, idempotent credit, pay from wallet, refund, /addstars');
 }
 
+// ---------- promo codes in the bot ----------
+{
+  const pat = U(6006, 'Pat', 'pat');
+  await msg(pat, '/start');
+  await conn.query(`INSERT INTO promo_codes (code, stars, uzs, max_uses) VALUES ('BOTPROMO', 30, 5000, 1)`);
+  clear(); await msg(pat, '/promo nonsense1');
+  assert.ok(sent(6006, /topilmadi/), 'unknown code');
+  clear(); await cbq(pat, 'pm');
+  assert.ok(sent(6006, /Promokodni shu chatga yozib/), 'prompt shown');
+  clear(); await msg(pat, 'botpromo');   // plain text right after the button
+  assert.ok(sent(6006, /Promokod qabul qilindi/) && sent(6006, /30 ⭐ \+ 5 000 so'm/));
+  assert.equal(await db.starsBalance(6006), 30); assert.equal((await db.getUser(6006)).balance_uzs, 5000);
+  clear(); await msg(pat, '/promo BOTPROMO');
+  assert.ok(sent(6006, /allaqachon ishlatgansiz/));
+  const pam = U(6007, 'Pam', 'pam'); await msg(pam, '/start'); clear();
+  await msg(pam, '/start promo_BOTPROMO');
+  assert.ok(sent(6007, /limiti tugagan/), 'deep link + exhausted');
+  clear(); await msg(pam, 'just chatting');   // not waiting for a code -> normal text, no promo attempt
+  assert.ok(!sent(6007, /Promokod/));
+  ok('promo codes in the bot: /promo, button + text, deep link, errors');
+}
+
 console.log(`\nALL ${n} BOT FLOWS PASSED`);
 await db.close();
 process.exit(0);

@@ -142,14 +142,38 @@ function viewProfile() {
       <p class="ref-note">Do'stingiz havolangiz orqali plagin sotib olsa, balansingizga ${r.percent ?? 10}% tushadi.</p>
       <div class="ref-link"><code>${esc(String(r.link || '').replace(/^https?:\/\//, ''))}</code><button data-copy aria-label="Nusxalash">${ic('copy', 'sm')}</button></div>
       <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}Do'stlarga ulashish</button></article>
+    ${promoHtml()}
     ${historyHtml()}
     ${faqHtml()}`;
+}
+
+// ---------- promo code (profile) ----------
+function promoHtml() {
+  return `<article class="card glass promo"><div class="ref-h"><h3>🎁 Promokod</h3></div>
+    <p class="ref-note">Promokodingiz bormi? Kiriting va Stars yoki so'm hisobingizga tushadi.</p>
+    <form class="promo-f" id="promoForm" autocomplete="off"><input id="promoIn" type="text" inputmode="text" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="32" placeholder="PROMOKOD" aria-label="Promokod"><button class="btn-ink" type="submit">Qo'llash</button></form>
+    <p class="promo-msg ${state.promoNote?.ok ? 'ok' : 'bad'}" id="promoMsg" role="status" ${state.promoNote ? '' : 'hidden'}>${esc(state.promoNote?.t || '')}</p></article>`;
+}
+async function redeemPromo(form) {
+  const inp = $('#promoIn'); const msg = $('#promoMsg'); const btn = form.querySelector('button');
+  const code = inp.value.trim();
+  const show = (t, ok) => { state.promoNote = { t, ok }; msg.textContent = t; msg.className = 'promo-msg ' + (ok ? 'ok' : 'bad'); msg.hidden = false; };
+  if (!code) return show('Promokodni kiriting', false);
+  btn.disabled = true;
+  try {
+    const r = await api('/api/promo/redeem', { code });
+    const parts = [r.stars > 0 ? `${fmt(r.stars)} ⭐` : '', r.uzs > 0 ? `${fmt(r.uzs)} so'm` : ''].filter(Boolean).join(' + ');
+    inp.value = ''; show(`✅ Qabul qilindi: +${parts}`, true); toast(`🎁 Promokod: +${parts}`);
+    tg?.HapticFeedback?.notificationOccurred('success');
+    refresh().catch(() => {});
+  } catch (e) { show(e.message, false); tg?.HapticFeedback?.notificationOccurred('error'); }
+  btn.disabled = false;
 }
 
 // ---------- payment history (profile) ----------
 const H_STATUS = { paid: ["To'langan", 'ok'], pending: ['Kutilmoqda', 'wait'], awaiting_receipt: ['Chek kutilmoqda', 'wait'], review: ['Tekshirilmoqda', 'wait'], rejected: ['Rad etilgan', 'bad'], cancelled: ['Bekor qilingan', 'bad'], refunded: ['Qaytarilgan', 'bad'] };
 const H_METHOD = (h) => (h.sub === 'stars' ? 'Telegram Stars' : h.sub === 'card' ? 'Karta' : h.sub === 'balance' ? (h.currency === 'XTR' ? 'Stars hisob' : 'Balans') : h.sub);
-const H_TX = { topup: ["Stars bilan to'ldirish", '⭐'], referral: ['Referal bonus', '🤝'], refund: ['Qaytarildi', '↩️'], admin: ["Admin tomonidan", '🛠'] };
+const H_TX = { topup: ["Stars bilan to'ldirish", '⭐'], referral: ['Referal bonus', '🤝'], refund: ['Qaytarildi', '↩️'], admin: ["Admin tomonidan", '🛠'], promo: ['Promokod', '🎁'] };
 const histDate = (ts) => { const d = new Date(ts * 1000); const p2 = (n) => String(n).padStart(2, '0'); return `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
 const histAmt = (cur, n) => (cur === 'XTR' ? `${STAR} ${fmt(Math.abs(n))}` : `${fmt(Math.abs(n))} so'm`);
 function historyRow(h) {
@@ -161,7 +185,7 @@ function historyRow(h) {
   }
   const [label, em] = H_TX[h.title] || [h.title, '•'];
   const pos = h.amount > 0;
-  return `<li class="hi"><span class="hi-ic">${em}</span><div class="hi-t"><b>${esc(label)}</b><small>${histDate(h.ts)}${h.sub && h.title === 'admin' ? ` · ${esc(h.sub)}` : ''}</small></div>
+  return `<li class="hi"><span class="hi-ic">${em}</span><div class="hi-t"><b>${esc(label)}</b><small>${histDate(h.ts)}${h.sub && (h.title === 'admin' || h.title === 'promo') ? ` · ${esc(h.sub)}` : ''}</small></div>
     <div class="hi-r"><b class="tnum ${pos ? 'pos' : 'neg'}">${pos ? '+' : '−'}${histAmt(h.currency, h.amount)}</b></div></li>`;
 }
 function historyHtml() {
@@ -522,7 +546,7 @@ async function download(orderId) {
 }
 
 // ---------- events ----------
-document.addEventListener('submit', (e) => { if (e.target.id === 'tpForm') { e.preventDefault(); payTopup(Number($('#tpIn').value), e.target.querySelector('button')); } });
+document.addEventListener('submit', (e) => { if (e.target.id === 'promoForm') { e.preventDefault(); redeemPromo(e.target); return; } if (e.target.id === 'tpForm') { e.preventDefault(); payTopup(Number($('#tpIn').value), e.target.querySelector('button')); } });
 document.addEventListener('click', async (e) => {
   const t = e.target; let x;
   if ((x = t.closest('[data-pay]'))) {

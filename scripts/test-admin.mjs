@@ -252,6 +252,58 @@ ok('dashboard and broadcast (audience, button, silent, history)');
   ok('payments history: orders + wallet events, filters, search, totals');
 }
 
+// ---------- promo codes ----------
+{
+  const save = (b) => call('/promos', b);
+  assert.equal((await save({ code: 'x', stars: 5 })).status, 400, 'bad code');
+  assert.equal((await save({ code: 'EMPTY1', stars: 0, uzs: 0 })).status, 400, 'needs a reward');
+  assert.equal((await save({ code: 'BADDATE', stars: 5, expires_at: 'nope' })).status, 400);
+  assert.equal((await save({ code: 'IDS1', stars: 5, audience: 'ids', ids: '' })).status, 400, 'ids required');
+  const c1 = await save({ code: ' welcome 50 ', stars: 50, uzs: 20000, max_uses: 2, note: 'test' });
+  assert.equal(c1.status, 200); assert.equal(c1.body.promo.code, 'WELCOME50'); assert.equal(c1.body.promo.stars, 50);
+  assert.equal((await save({ code: 'welcome50', stars: 1 })).status, 409, 'duplicate code');
+  const mini = async (p, body, who = 2002) => { const r = await fetch(`${url}${p}`, { method: body ? 'POST' : 'GET', headers: { 'x-dev-user': String(who), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const star0 = await db.starsBalance(2002), uzs0 = (await db.getUser(2002)).balance_uzs;
+  const r1 = await mini('/api/promo/redeem', { code: 'welcome50' });
+  assert.equal(r1.status, 200); assert.equal(r1.body.stars, 50); assert.equal(r1.body.uzs, 20000);
+  assert.equal(await db.starsBalance(2002), star0 + 50); assert.equal((await db.getUser(2002)).balance_uzs, uzs0 + 20000);
+  assert.equal((await mini('/api/promo/redeem', { code: 'WELCOME50' })).body.code, 'used', 'one use per customer');
+  assert.equal((await mini('/api/promo/redeem', { code: 'NOPE1234' })).status, 404);
+  assert.equal((await mini('/api/promo/redeem', { code: 'WELCOME50' }, 1001)).status, 200);
+  await db.touchUser({ id: 3003, first_name: 'Third' });
+  assert.equal((await mini('/api/promo/redeem', { code: 'WELCOME50' }, 3003)).body.code, 'exhausted', 'max_uses reached');
+  const list = (await call('/promos')).body.promos.find((p) => p.code === 'WELCOME50');
+  assert.equal(list.used_count, 2);
+  assert.equal((await call(`/promos/${list.id}/redemptions`)).body.rows.length, 2);
+  // history shows the promo in the Mini App and in the admin payments list
+  assert.ok((await mini('/api/state')).body.history.some((h) => h.kind === 'tx' && h.title === 'promo'));
+  assert.ok((await call('/payments?type=promo')).body.rows.every((r) => r.title === 'promo') && (await call('/payments?type=promo')).body.rows.length >= 2);
+  // time window, deactivated, audience
+  const past = new Date(Date.now() - 3600e3).toISOString(), future = new Date(Date.now() + 3600e3).toISOString();
+  await save({ code: 'EXPIRED1', stars: 5, expires_at: past });
+  await save({ code: 'SOON1', stars: 5, starts_at: future });
+  await save({ code: 'OFF1', stars: 5, active: false });
+  await save({ code: 'ONLYBUY', stars: 5, audience: 'buyers' });
+  await save({ code: 'ONLYNEW', stars: 5, audience: 'new' });
+  await save({ code: 'VIP1', stars: 5, audience: 'ids', ids: '1001 9999' });
+  const code = async (c, who) => (await mini('/api/promo/redeem', { code: c }, who)).body.code;
+  await db.touchUser({ id: 4004, first_name: 'Fresh' });
+  assert.equal(await code('EXPIRED1', 4004), 'expired'); assert.equal(await code('SOON1', 4004), 'notstarted'); assert.equal(await code('OFF1', 4004), 'inactive');
+  assert.equal(await code('ONLYBUY', 4004), 'audience'); assert.equal(await code('VIP1', 4004), 'audience');
+  assert.equal((await mini('/api/promo/redeem', { code: 'ONLYNEW' }, 4004)).status, 200, 'new customer qualifies');
+  // edit: raise the limit, extend, then delete
+  const upd = await save({ id: list.id, code: 'WELCOME50', stars: 60, uzs: 0, max_uses: 5, audience: 'all', active: true });
+  assert.equal(upd.body.promo.stars, 60); assert.equal(upd.body.promo.max_uses, 5); assert.equal(upd.body.promo.used_count, 2, 'usage count survives edits');
+  assert.equal((await mini('/api/promo/redeem', { code: 'WELCOME50' }, 3003)).status, 200, 'works again after the limit was raised');
+  assert.equal((await call(`/promos/${list.id}/delete`, {})).status, 200);
+  assert.equal((await mini('/api/promo/redeem', { code: 'WELCOME50' }, 4004)).status, 404);
+  // brute force guard: 8 wrong codes -> paused
+  await db.touchUser({ id: 5005, first_name: 'Guess' });
+  for (let i = 0; i < 8; i++) await mini('/api/promo/redeem', { code: 'GUESS' + i + 'XX' }, 5005);
+  assert.equal((await mini('/api/promo/redeem', { code: 'VIP1' }, 5005)).status, 429);
+  ok('promo codes: admin CRUD, validation, redeem (stars + so\'m), limits, window, audience, history, brute-force guard');
+}
+
 // broadcast with attachment
 const putMedia = (kind, body, name = 'a.jpg') => fetch(`${url}/telegram-plugin/api/broadcast/media?kind=${kind}&name=${name}`, { method: 'PUT', headers: { cookie, 'x-admin': '1' }, body });
 assert.equal((await putMedia('photo', Buffer.from('not an image at all'))).status, 400);

@@ -6,6 +6,12 @@ import { FORMATS, guessFormat } from './format.mjs';
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 export const fmt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const DOC_LIMIT = 49 * 1024 * 1024;
+export const PROMO_ERR = {
+  notfound: 'Bunday promokod topilmadi. Kodni tekshirib qayta kiriting.', inactive: "Bu promokod o'chirilgan.", notstarted: 'Bu promokod hali boshlanmagan.',
+  expired: 'Bu promokodning muddati tugagan.', exhausted: 'Bu promokodning foydalanish limiti tugagan.', used: 'Siz bu promokodni allaqachon ishlatgansiz.',
+  audience: 'Bu promokod siz uchun emas.', blocked: 'Akkaunt bloklangan.', limited: "Juda ko'p noto'g'ri urinish. 10 daqiqadan keyin qayta urinib ko'ring.",
+};
+export const promoReward = (r) => [r.stars > 0 ? `${fmt(r.stars)} ⭐` : '', r.uzs > 0 ? `${fmt(r.uzs)} so'm` : ''].filter(Boolean).join(' + ');
 export const ORDER_TTL_SEC = 2 * 60 * 60; // unpaid orders are cancelled after 2 hours
 const ORDER_TTL_TEXT = '2 soat';
 
@@ -160,6 +166,17 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     reply_markup: { inline_keyboard: [[{ text: `⭐ ${stars} Stars to'lash`, pay: true, style: 'success' }], [{ text: '⬅️ Orqaga', callback_data: 'tu' }]] },
   });
 
+  // promo redeem with brute-force guard: 8 wrong codes in 10 minutes -> 10 minutes pause
+  const promoTries = new Map();
+  async function redeemPromo(userId, code) {
+    const t = promoTries.get(userId);
+    if (t && t.n >= 8 && Date.now() - t.t < 600000) return { error: 'limited' };
+    const r = await db.redeemPromo(userId, code);
+    if (r.error === 'notfound') { const x = t && Date.now() - t.t < 600000 ? t : { n: 0, t: Date.now() }; x.n++; promoTries.set(userId, x); }
+    else if (!r.error) promoTries.delete(userId);
+    return r;
+  }
+
   async function cardOrderFor(userId, productId) {
     const p = product(productId);
     const open = await db.latestAwaiting(userId);
@@ -276,7 +293,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
 
   return {
     catalog, init, product, products, allProducts, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns, refPercent,
-    starsOrderFor, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
+    redeemPromo, starsOrderFor, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
     notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, startSweeper, ORDER_TTL_SEC, ORDER_TTL_TEXT,
   };
 }

@@ -322,3 +322,12 @@ select{appearance:auto}
 .pdesc{display:flex;flex-direction:column;gap:2px}.pdesc b{font-weight:600}.pdesc span{font-size:12px;color:var(--mut)}
 td .ok{color:var(--ok)}td .bad{color:var(--bad)}
 @media(max-width:700px){.pay-sum{grid-template-columns:1fr}}
+/* promo codes */
+.dlg-card.wide{max-width:600px;max-height:90vh;overflow:auto}
+.pm-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}.pm-grid .field.full,.pm-grid .full{grid-column:1/-1}
+.pm-grid input,.pm-grid select,.pm-grid textarea{width:100%}
+.pm-list{max-height:50vh;overflow:auto}
+.mini-bar{height:5px;border-radius:5px;background:var(--line);margin-top:5px;overflow:hidden;max-width:110px}.mini-bar i{display:block;height:100%;background:var(--acc)}
+.pill.off{background:var(--elev);color:var(--mut)}
+@media(max-width:600px){.pm-grid{grid-template-columns:1fr}}
+.pm-grid input[type=checkbox]{width:auto}.pm-grid .bc-silent{margin-top:16px}

@@ -249,6 +249,37 @@ export function createAdmin({ db, core, tg, env, root }) {
       const page = Math.max(1, int(url.searchParams.get('page')) || 1);
       return json(res, 200, { ...(await db.adminOrders({ status: STATUSES.includes(st) ? st : null, q: url.searchParams.get('q') || '', limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
     }
+    // ---------- promo codes ----------
+    if (route === 'GET /promos') return json(res, 200, { promos: await db.listPromos() });
+    m = /^GET \/promos\/(\d+)\/redemptions$/.exec(route);
+    if (m) return json(res, 200, { rows: await db.promoRedemptions(Number(m[1])) });
+    if (route === 'POST /promos') {
+      const b = await readJson(req);
+      const code = db.promoNormalize(b.code);
+      if (!/^[A-Z0-9_-]{3,32}$/.test(code)) return json(res, 400, { error: 'Kod 3-32 belgi: lotin harflari, raqam, - yoki _', field: 'code' });
+      const stars = b.stars === '' || b.stars == null ? 0 : int(b.stars), uzs = b.uzs === '' || b.uzs == null ? 0 : int(b.uzs);
+      if (!Number.isInteger(stars) || !Number.isInteger(uzs) || stars < 0 || uzs < 0 || stars > 1_000_000 || uzs > 1_000_000_000) return json(res, 400, { error: 'Stars yoki so\'m miqdori noto\'g\'ri', field: 'stars' });
+      if (stars === 0 && uzs === 0) return json(res, 400, { error: 'Kamida Stars yoki so\'m kiriting', field: 'stars' });
+      const max_uses = b.max_uses === '' || b.max_uses == null ? null : int(b.max_uses);
+      if (max_uses !== null && (!Number.isInteger(max_uses) || max_uses < 1 || max_uses > 10_000_000)) return json(res, 400, { error: 'Foydalanish limiti 1 dan katta butun son bo\'lsin', field: 'max_uses' });
+      const audience = ['all', 'new', 'buyers', 'ids'].includes(b.audience) ? b.audience : 'all';
+      let allowed_ids = [];
+      if (audience === 'ids') {
+        allowed_ids = [...new Set(String(b.ids || '').split(/[\s,;]+/).filter(Boolean).map(Number))];
+        if (!allowed_ids.length || allowed_ids.length > 5000 || allowed_ids.some((x) => !Number.isSafeInteger(x) || x <= 0)) return json(res, 400, { error: 'Foydalanuvchi ID larini kiriting (bo\'sh joy yoki vergul bilan)', field: 'ids' });
+      }
+      const date = (v) => { if (v === '' || v == null) return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? undefined : d.toISOString(); };
+      const starts_at = date(b.starts_at), expires_at = date(b.expires_at);
+      if (starts_at === undefined || expires_at === undefined) return json(res, 400, { error: 'Sana noto\'g\'ri', field: 'expires_at' });
+      if (starts_at && expires_at && expires_at <= starts_at) return json(res, 400, { error: 'Tugash sanasi boshlanishdan keyin bo\'lsin', field: 'expires_at' });
+      const r = await db.savePromo(b.id ? Number(b.id) : null, { code, stars, uzs, max_uses, audience, allowed_ids, starts_at, expires_at, active: b.active !== false, note: String(b.note || '').slice(0, 200) });
+      if (r.error === 'exists') return json(res, 409, { error: 'Bu kod allaqachon mavjud', field: 'code' });
+      if (r.error) return json(res, 404, { error: 'Promokod topilmadi' });
+      return json(res, 200, { ok: true, promo: r.promo });
+    }
+    m = /^POST \/promos\/(\d+)\/delete$/.exec(route);
+    if (m) return (await db.deletePromo(Number(m[1]))) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'Topilmadi' });
+
     if (route === 'GET /payments') {
       const page = Math.max(1, int(url.searchParams.get('page')) || 1);
       const type = url.searchParams.get('type') || '', cur = url.searchParams.get('cur') || '';

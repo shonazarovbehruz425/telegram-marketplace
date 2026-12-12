@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
+import { PROMO_ERR } from './core.mjs';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -198,6 +199,11 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       core.finishBalancePurchase(r).catch((e) => console.error('[wallet deliver]', e.message));
       core.notifyAdmins(`💰 <b>Yangi sotuv (Stars hisob)</b> #${r.order.id}\n${p.name} · ⭐${p.price_stars}\n👤 ${user.first_name} (<code>${user.id}</code>)`).catch(() => {});
       return json(res, 200, { ok: true, orderId: r.order.id });
+    }
+    if (url.pathname === '/api/promo/redeem') {
+      const r = await core.redeemPromo(user.id, body.code);
+      if (r.error) return json(res, r.error === 'limited' ? 429 : r.error === 'notfound' ? 404 : 409, { error: PROMO_ERR[r.error] || 'Xatolik', code: r.error });
+      return json(res, 200, { ok: true, code: r.code, stars: r.stars, uzs: r.uzs });
     }
     if (url.pathname === '/api/topup/stars') {
       const n = Number(body.amount);
