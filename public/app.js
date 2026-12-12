@@ -151,6 +151,7 @@ function listHtml(items) {
 }
 // ---- Long rows: endless drift to the left that can also be dragged / flicked by hand (both directions, the loop never ends) ----
 const mqRows = []; let mqRaf = 0; let mqLast = 0;
+const MQ_GAIN = 1.25, MQ_FLICK = 1.2, MQ_TAU = 700;   // hand movement multiplier, flick boost, how long (ms) a flick takes to ease back to the slow drift
 const mqWrap = (x, half) => { x %= half; return x > 0 ? x - half : x; };
 function initMarquee() {
   for (let i = mqRows.length - 1; i >= 0; i--) if (!mqRows[i].el.isConnected) mqRows.splice(i, 1);
@@ -161,20 +162,20 @@ function initMarquee() {
     r.v = -r.speed / 1000; el._mq = r; mqRows.push(r);
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      r.drag = { id: e.pointerId, sx: e.clientX, x0: r.x, moved: false, pts: [[e.timeStamp, e.clientX]] };
+      r.drag = { id: e.pointerId, sx: e.clientX, x0: r.x, moved: false, pts: [[e.timeStamp, r.x]] };
     });
     el.addEventListener('pointermove', (e) => {
       const d = r.drag; if (!d || d.id !== e.pointerId) return;
       const dx = e.clientX - d.sx;
       if (!d.moved && Math.abs(dx) > 6) { d.moved = true; try { el.setPointerCapture(e.pointerId); } catch {} }
-      if (d.moved) { r.x = d.x0 + dx; d.pts.push([e.timeStamp, e.clientX]); if (d.pts.length > 6) d.pts.shift(); }
+      if (d.moved) { r.x = d.x0 + dx * MQ_GAIN; d.pts.push([e.timeStamp, r.x]); if (d.pts.length > 6) d.pts.shift(); }
     });
     const end = (e) => {
       const d = r.drag; if (!d || d.id !== e.pointerId) return;
       r.drag = null;
       if (d.moved) {
         const a = d.pts[0], b = d.pts[d.pts.length - 1]; const dt = b[0] - a[0];
-        r.v = dt > 0 ? Math.max(-3, Math.min(3, (b[1] - a[1]) / dt)) : 0;   // px per ms: a flick keeps flying, then eases back to the slow drift
+        r.v = dt > 0 ? Math.max(-5, Math.min(5, ((b[1] - a[1]) / dt) * MQ_FLICK)) : 0;   // px per ms: a flick keeps flying, then eases back to the slow drift
         r.noclick = Date.now() + 80;
       }
     };
@@ -193,7 +194,7 @@ function mqTick(t) {
       const b = r.el.getBoundingClientRect();
       if (b.bottom < 0 || b.top > innerHeight) continue;   // off screen: nothing to draw
       if (!r.drag) {
-        r.v += ((reduceMotion ? 0 : -r.speed / 1000) - r.v) * (1 - Math.exp(-dt / 450));
+        r.v += ((reduceMotion ? 0 : -r.speed / 1000) - r.v) * (1 - Math.exp(-dt / MQ_TAU));
         r.x += r.v * dt;
       }
       r.x = mqWrap(r.x, r.half);
