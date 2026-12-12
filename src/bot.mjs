@@ -108,10 +108,18 @@ export function createBot({ db, tg, core, env }) {
     const rows = [];
     if (base) rows.push([{ text: '🛒 Do\'konni ochish', web_app: { url: base } }]);
     rows.push([{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '👤 Profil', callback_data: 'pf' }]);
-    rows.push([{ text: '🧾 Xaridlarim', callback_data: 'my' }]);
+    rows.push([{ text: '🧾 Xaridlarim', callback_data: 'my' }, { text: '❓ Plagin nima?', callback_data: 'about' }]);
     return {
       text: `👋 Salom, <b>${esc(firstName)}</b>!\n\n🎬 <b>AI video plaginlar do'koni</b>\n<blockquote>Claude, Codex va Antigravity uchun <b>${core.products().length} ta</b> tayyor plagin.\nHar birining <i>namuna videosi</i> bor - ko'ring, keyin sotib oling.</blockquote>\n\n⭐ <i>Telegram Stars yoki karta bilan to'lang - fayl darhol keladi.</i>\n👥 <i>Do'st taklif qiling: u xarid qilsa, balansingizga ${core.refPercent()}% tushadi.</i>`,
       markup: { inline_keyboard: rows },
+    };
+  }
+
+  // "Plagin nima?" - plain-language explanation for first-time buyers
+  function aboutView() {
+    return {
+      text: `❓ <b>Plagin nima?</b>\n\n<blockquote><b>Plagin</b> - AI agentingizga (Claude, Codex, Antigravity va boshqalar) qo'shiladigan tayyor <i>qo'shimcha</i>. U agentga yangi qobiliyat beradi: masalan, <b>bitta buyruq bilan to'liq video yasash</b>.</blockquote>\n\n<b>Misol:</b>\n<blockquote>"Stickman Studio" o'rnatilgach agentga <i>"futbol haqida video yasa"</i> desangiz - u stsenariy yozadi, animatsiyani chizadi, ovoz qo'shadi va tayyor video beradi.</blockquote>\n\n<b>Qanday ishlaydi:</b>\n1️⃣ Plaginni tanlang va <b>namuna videosini</b> ko'ring\n2️⃣ Stars, karta yoki balans bilan to'lang\n3️⃣ Fayl (ZIP) shu chatga keladi\n4️⃣ ZIP ichidagi <code>INSTALL.md</code> ni AI agentingizga ko'rsating - u o'zi o'rnatadi\n5️⃣ Agentga video g'oyangizni ayting - plagin ishga tushadi\n\n<b>Nimalar kerak:</b>\n• AI agent (Claude Code / Claude Desktop, Codex yoki Antigravity)\n• Kompyuter (Windows yoki Mac)\n• Ba'zi plaginlar ovoz uchun alohida kalit so'raydi - ko'rsatma ZIP ichida\n\n<i>Plagin bir marta sotib olinadi. Faylni istalgan payt "Xaridlarim" bo'limidan qayta yuklab olasiz.</i>`,
+      markup: { inline_keyboard: [[{ text: '📦 Katalogni ochish', callback_data: 'pg:0', style: 'success' }], backRow('home')] },
     };
   }
 
@@ -340,6 +348,7 @@ export function createBot({ db, tg, core, env }) {
         return;
       }
       if (cmd === 'catalog' || cmd === 'shop') return sendCatalog(chat, uid, 0);
+      if (cmd === 'about') { const v = aboutView(); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'my' || cmd === 'purchases') return sendPurchases(chat, uid);
       if (cmd === 'profile' || cmd === 'balance' || cmd === 'ref') { const v = await profileView(uid); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'help') return send(chat, 'Katalog: /catalog\nProfil, balans, referal: /profile\nXaridlarim: /my\nMuammo bo\'lsa shu chatga yozing - admin javob beradi.');
@@ -397,6 +406,7 @@ export function createBot({ db, tg, core, env }) {
 
     if (cb.data === 'noop') return answer(cb.id);
     if (cb.data === 'home') { await answer(cb.id); return editOrSend(cb, homeView(cb.from.first_name)); }
+    if (cb.data === 'about') { await answer(cb.id); return editOrSend(cb, aboutView()); }
     if (cb.data === 'pf') { await answer(cb.id); return editOrSend(cb, await profileView(uid)); }
     if (cb.data === 'refs') { await answer(cb.id); return editOrSend(cb, await refsView(uid)); }
     // "Xaridlarim": edit the current message in place (from the profile it goes back to the profile)
@@ -500,7 +510,7 @@ export function createBot({ db, tg, core, env }) {
     const base = core.httpsUrl();
     await tgSafe('setMyCommands', { commands: [
       { command: 'start', description: 'Boshlash' }, { command: 'catalog', description: 'Plaginlar katalogi' },
-      { command: 'profile', description: 'Profil, balans, referal' }, { command: 'my', description: 'Xaridlarim' }, { command: 'help', description: 'Yordam' } ] });
+      { command: 'about', description: 'Plagin nima?' }, { command: 'profile', description: 'Profil, balans, referal' }, { command: 'my', description: 'Xaridlarim' }, { command: 'help', description: 'Yordam' } ] });
     if (base && base !== lastMenuUrl) {
       const r = await tgSafe('setChatMenuButton', { menu_button: { type: 'web_app', text: '🛒 Do\'kon', web_app: { url: base } } });
       if (r) lastMenuUrl = base;

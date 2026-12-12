@@ -79,6 +79,25 @@ await cbq(alice, 'my:pf', { message_id: 78, chat: { id: 1001 }, text: 'profile' 
 assert.ok(log.find((l) => l.method === 'editMessageText').params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'pf'), 'back goes to the profile');
 ok('Xaridlarim edits in place (back -> home / profile)');
 
+// 3c. "Plagin nima?" explains what a plugin is, in place, with back + catalog buttons
+{
+  clear();
+  await msg(alice, '/start');
+  const home = log.find((l) => l.method === 'sendMessage' && /Salom/.test(l.params.text || ''));
+  assert.ok(home.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'about' && /Plagin nima/.test(b.text)), 'home has the "Plagin nima?" button');
+  clear();
+  await cbq(alice, 'about', { message_id: 91, chat: { id: 1001 }, text: 'menu' });
+  const ed = log.find((l) => l.method === 'editMessageText' && l.params.message_id === 91);
+  assert.ok(ed, 'edited in place');
+  for (const must of [/Plagin nima\?/, /AI agent/, /bitta buyruq/, /INSTALL\.md/, /namuna videosi/, /Xaridlarim/]) assert.match(ed.params.text, must);
+  const kb = ed.params.reply_markup.inline_keyboard.flat();
+  assert.ok(kb.some((b) => b.callback_data === 'pg:0') && kb.some((b) => b.callback_data === 'home'));
+  clear();
+  await msg(alice, '/about');
+  assert.ok(sent(1001, /Plagin nima\?/));
+  ok('"Plagin nima?" button + /about explain what a plugin is');
+}
+
 // 4. bob joins via alice's link -> alice notified
 clear();
 await msg(bob, `/start ref_${code}`);
