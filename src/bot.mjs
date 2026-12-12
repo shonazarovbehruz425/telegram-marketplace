@@ -214,8 +214,8 @@ export function createBot({ db, tg, core, env }) {
 /orders - oxirgi buyurtmalar (to'lov ID bilan)
 /order &lt;P-XXXXXXXX&gt; - bitta to'lovni ID bo'yicha ko'rish
 /user &lt;id|@username&gt; - foydalanuvchi profili
-/addbalance &lt;id&gt; &lt;so'm&gt; [izoh] - balans qo'shish (minus = ayirish)
-/addstars &lt;id&gt; &lt;stars&gt; [izoh] - Stars hisobga qo'shish (minus = ayirish)
+/addbalance &lt;id&gt; &lt;so'm&gt; [karta] [izoh] - balans qo'shish (minus = ayirish). "karta" = mijoz kartaga o'tkazdi (tushum hisoblanadi)
+/addstars &lt;id&gt; &lt;stars&gt; [karta] [izoh] - Stars hisobga qo'shish (minus = ayirish). "karta" = mijoz to'lov qildi (tushum hisoblanadi)
 /topupfix &lt;id&gt; &lt;stars&gt; &lt;charge_id&gt; - tushmay qolgan to'lovni qo'shish
 /setref &lt;foiz&gt; - referal bonus foizi
 /grant &lt;user_id&gt; &lt;id&gt; - qo'lda berish
@@ -279,7 +279,8 @@ export function createBot({ db, tg, core, env }) {
         const u = parts[0] && await db.findUser(parts[0]);
         const sum = Number(parts[1]);
         if (!u || !Number.isInteger(sum) || sum === 0) return send(chat, 'Format: /addbalance &lt;id|@username&gt; &lt;so\'m&gt; [izoh]');
-        const nb = await db.creditBalance(u.telegram_id, sum, 'admin', parts.slice(2).join(' ') || 'Admin');
+        const paid = /^(karta|card)$/i.test(parts[2] || '');
+        const nb = await db.creditBalance(u.telegram_id, sum, 'admin', parts.slice(paid ? 3 : 2).join(' ') || 'Admin', { paid });
         if (nb === null) return send(chat, '❌ Balans manfiy bo\'lib qolardi.');
         if (sum > 0) await send(u.telegram_id, (await tOf(u.telegram_id)).admin_credit_uzs(sum, nb));
         return send(chat, `✅ Balans: ${fmt(nb)} so'm`);
@@ -298,7 +299,8 @@ export function createBot({ db, tg, core, env }) {
         const u = parts[0] && await db.findUser(parts[0]);
         const n = Number(parts[1]);
         if (!u || !Number.isInteger(n) || n === 0) return send(chat, 'Format: /addstars &lt;id|@username&gt; &lt;stars&gt; [izoh]');
-        const nb = await db.creditStars(u.telegram_id, n, 'admin', parts.slice(2).join(' ') || 'Admin');
+        const paid = /^(karta|card)$/i.test(parts[2] || '');
+        const nb = await db.creditStars(u.telegram_id, n, 'admin', parts.slice(paid ? 3 : 2).join(' ') || 'Admin', { paid });
         if (nb === null) return send(chat, '❌ Stars hisob manfiy bo\'lib qolardi.');
         if (n > 0) await send(u.telegram_id, (await tOf(u.telegram_id)).admin_credit_stars(n, nb));
         return send(chat, `✅ Stars hisob: ${fmt(nb)} ⭐`);

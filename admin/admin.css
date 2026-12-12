@@ -331,3 +331,4 @@ td .ok{color:var(--ok)}td .bad{color:var(--bad)}
 .pill.off{background:var(--elev);color:var(--mut)}
 @media(max-width:600px){.pm-grid{grid-template-columns:1fr}}
 .pm-grid input[type=checkbox]{width:auto}.pm-grid .bc-silent{margin-top:16px}
+.paidchk{align-items:flex-start;line-height:1.45;margin:10px 0 4px;font-size:13px}.paidchk input{margin-top:3px;flex:none}.paidchk em{display:block}

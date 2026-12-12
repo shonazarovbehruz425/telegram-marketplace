@@ -75,6 +75,19 @@ export async function createDb(conn) {
       VALUES (p_user, p_delta, v_new, p_type, p_order, p_note, 'XTR', p_charge);
       RETURN v_new;
     END $$`);
+    // ---- revenue = real money only ----
+    // balance_tx.paid_real: an admin credit that the customer really paid for (card transfer). Telegram Stars top-ups (charge_id) are always real.
+    await query('ALTER TABLE balance_tx ADD COLUMN IF NOT EXISTS paid_real BOOLEAN NOT NULL DEFAULT FALSE');
+    await query('DROP VIEW IF EXISTS revenue_events');
+    await query(`CREATE VIEW revenue_events AS
+      SELECT paid_at AS ts, (CASE WHEN currency = 'UZS' THEN amount ELSE 0 END)::bigint AS uzs, (CASE WHEN currency = 'XTR' THEN amount ELSE 0 END)::bigint AS stars
+        FROM orders WHERE status = 'paid' AND method IN ('stars', 'card')
+      UNION ALL
+      SELECT created_at, (CASE WHEN currency = 'UZS' THEN delta ELSE 0 END)::bigint, (CASE WHEN currency = 'XTR' THEN delta ELSE 0 END)::bigint
+        FROM balance_tx WHERE delta > 0 AND type IN ('admin', 'topup') AND (paid_real OR charge_id IS NOT NULL)
+      UNION ALL
+      SELECT created_at, 0::bigint, delta::bigint FROM balance_tx WHERE type = 'refund' AND currency = 'XTR' AND note LIKE 'topup:%'`);
+
     // ---- interface language (existing customers keep Uzbek and are not asked again; new ones pick on /start) ----
     await query(`DO $$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'lang') THEN
@@ -200,15 +213,26 @@ export async function createDb(conn) {
     referralList: (id) => query(
       `SELECT u.first_name, u.username, r.total_bonus, r.created_at FROM referrals r JOIN users u ON u.telegram_id = r.referred_id
        WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 10`, [id]),
-    async creditBalance(id, delta, type, note) {
-      try { return (await query('SELECT credit_balance($1, $2, $3, NULL, $4) AS b', [id, delta, type, note || null]))[0].b; }
-      catch (e) { if (e.code === 'P0001') return null; throw e; }
+    // paid = the customer really paid for this credit (card transfer): it then counts as income on the dashboard
+    async creditBalance(id, delta, type, note, { paid = false } = {}) {
+      try {
+        return await tx(async (q) => {
+          const b = (await q('SELECT credit_balance($1, $2, $3, NULL, $4) AS b', [id, delta, type, note || null]))[0].b;
+          if (paid && delta > 0) await q('UPDATE balance_tx SET paid_real = TRUE WHERE id = (SELECT max(id) FROM balance_tx WHERE user_id = $1)', [id]);
+          return b;
+        });
+      } catch (e) { if (e.code === 'P0001') return null; throw e; }
     },
     balanceHistory: (id, n = 10) => query('SELECT delta, balance_after, type, note, currency, created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT $2', [id, n]),
     // ---------- Stars wallet ----------
-    async creditStars(id, delta, type, note, { orderId = null, chargeId = null } = {}) {
-      try { return Number((await query('SELECT credit_stars($1, $2, $3, $4, $5, $6) AS b', [id, delta, type, orderId, note || null, chargeId]))[0].b); }
-      catch (e) { if (e.code === 'P0001') return null; if (e.code === '23505') return 'dup'; throw e; }
+    async creditStars(id, delta, type, note, { orderId = null, chargeId = null, paid = false } = {}) {
+      try {
+        return await tx(async (q) => {
+          const b = Number((await q('SELECT credit_stars($1, $2, $3, $4, $5, $6) AS b', [id, delta, type, orderId, note || null, chargeId]))[0].b);
+          if (paid && delta > 0) await q('UPDATE balance_tx SET paid_real = TRUE WHERE id = (SELECT max(id) FROM balance_tx WHERE user_id = $1)', [id]);
+          return b;
+        });
+      } catch (e) { if (e.code === 'P0001') return null; if (e.code === '23505') return 'dup'; throw e; }
     },
     // Telegram Stars payment -> wallet. Idempotent per charge id. Returns { balance } | { dup: true }
     async topupStars(userId, stars, chargeId) {
@@ -420,10 +444,14 @@ export async function createDb(conn) {
     // ---------- admin panel queries ----------
     async adminDashboard() {
       const stats = await api.stats();
-      const sales = await query(`SELECT to_char(date_trunc('day', paid_at), 'YYYY-MM-DD') AS d, count(*) AS n,
-        COALESCE(sum(CASE WHEN currency = 'UZS' THEN amount ELSE 0 END), 0)::bigint AS uzs,
-        COALESCE(sum(CASE WHEN currency = 'XTR' THEN amount ELSE 0 END), 0)::bigint AS stars
-        FROM orders WHERE status = 'paid' AND method <> 'grant' AND paid_at > now() - interval '30 days' GROUP BY 1 ORDER BY 1`);
+      // n = plugins sold (every payment method); uzs / stars = REAL income only (see revenue_events)
+      const sales = await query(`SELECT d, sum(n)::bigint AS n, sum(uzs)::bigint AS uzs, sum(stars)::bigint AS stars FROM (
+          SELECT to_char(date_trunc('day', paid_at), 'YYYY-MM-DD') AS d, count(*)::bigint AS n, 0::bigint AS uzs, 0::bigint AS stars
+            FROM orders WHERE status = 'paid' AND method <> 'grant' AND paid_at > now() - interval '30 days' GROUP BY 1
+          UNION ALL
+          SELECT to_char(date_trunc('day', ts), 'YYYY-MM-DD'), 0::bigint, sum(uzs)::bigint, sum(stars)::bigint
+            FROM revenue_events WHERE ts > now() - interval '30 days' GROUP BY 1
+        ) x GROUP BY d ORDER BY d`);
       const signups = await query(`SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS d, count(*) AS n
         FROM users WHERE created_at > now() - interval '30 days' GROUP BY 1 ORDER BY 1`);
       const pending = await api.adminOrders({ status: 'review', limit: 20, offset: 0 });
@@ -451,10 +479,10 @@ export async function createDb(conn) {
       const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
       const base = `WITH h AS (
         SELECT 'order' AS kind, o.id, extract(epoch from COALESCE(o.paid_at, o.created_at))::bigint AS ts, p.name AS title, o.method AS sub,
-               o.amount::bigint AS amount, o.currency, o.status, o.public_id AS ref, o.user_id, u.first_name, u.last_name, u.username
+               o.amount::bigint AS amount, o.currency, o.status, o.public_id AS ref, o.user_id, u.first_name, u.last_name, u.username, FALSE AS paid_real
           FROM orders o JOIN products p ON p.id = o.product_id JOIN users u ON u.telegram_id = o.user_id WHERE o.method <> 'grant'
         UNION ALL
-        SELECT 'tx', t.id, extract(epoch from t.created_at)::bigint, t.type, COALESCE(t.note, ''), t.delta, t.currency, 'done', NULL, t.user_id, u.first_name, u.last_name, u.username
+        SELECT 'tx', t.id, extract(epoch from t.created_at)::bigint, t.type, COALESCE(t.note, ''), t.delta, t.currency, 'done', NULL, t.user_id, u.first_name, u.last_name, u.username, t.paid_real
           FROM balance_tx t JOIN users u ON u.telegram_id = t.user_id WHERE t.type <> 'purchase'
       )`;
       const sum = (await query(`${base} SELECT count(*) AS total,
@@ -542,7 +570,7 @@ export async function createDb(conn) {
       const user = await api.getUser(id);
       const orders = await query(`SELECT o.id, o.public_id, o.product_id, p.name AS product_name, o.method, o.amount, o.currency, o.status, o.delivered,
         extract(epoch from o.created_at)::bigint AS created_at FROM orders o JOIN products p ON p.id = o.product_id WHERE o.user_id = $1 ORDER BY o.id DESC LIMIT 50`, [id]);
-      const tx = await query(`SELECT id, delta, balance_after, type, note, currency, (charge_id IS NOT NULL) AS has_charge, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 40`, [id]);
+      const tx = await query(`SELECT id, delta, balance_after, type, note, currency, paid_real, (charge_id IS NOT NULL) AS has_charge, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 40`, [id]);
       const refs = await query(`SELECT u.telegram_id, u.first_name, u.username, r.total_bonus FROM referrals r JOIN users u ON u.telegram_id = r.referred_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 50`, [id]);
       return { profile, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by, lang: user.lang }, orders, tx, refs };
     },
@@ -574,8 +602,8 @@ export async function createDb(conn) {
         (SELECT count(*) FROM users) AS users,
         (SELECT count(*) FROM users WHERE phone IS NOT NULL) AS phones,
         (SELECT count(*) FROM orders WHERE status = 'paid') AS paid,
-        (SELECT COALESCE(sum(amount),0) FROM orders WHERE status = 'paid' AND currency = 'XTR')::bigint AS stars,
-        (SELECT COALESCE(sum(amount),0) FROM orders WHERE status = 'paid' AND currency = 'UZS')::bigint AS uzs,
+        (SELECT COALESCE(sum(stars),0) FROM revenue_events)::bigint AS stars,
+        (SELECT COALESCE(sum(uzs),0) FROM revenue_events)::bigint AS uzs,
         (SELECT count(*) FROM orders WHERE status = 'review') AS review,
         (SELECT count(*) FROM referrals) AS referrals,
         (SELECT COALESCE(sum(balance_uzs),0) FROM users)::bigint AS balances,

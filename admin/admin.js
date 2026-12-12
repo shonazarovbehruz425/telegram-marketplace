@@ -246,6 +246,7 @@ function renderDrawer() {
       <dt>Qo'shildi</dt><dd>${dt(epoch(p.created_at))}</dd><dt>Oxirgi faollik</dt><dd>${ago(epoch(p.last_seen))}</dd></dl>
       <h4>Balansni o'zgartirish</h4>
       <form id="balform" class="inline-form" data-uid="${id}"><select name="cur" id="balcur"><option value="UZS">So'm</option><option value="XTR">⭐ Stars</option></select><input name="delta" placeholder="+50000 yoki -20000" inputmode="numeric" required><input name="note" placeholder="Izoh (ixtiyoriy)"><button class="btn primary">Saqlash</button></form>
+      <label class="bc-silent paidchk"><input type="checkbox" form="balform" name="paid" id="balpaid"> Mijoz kartaga o'tkazma qildi <em class="muted">(tushum sifatida hisoblanadi; belgilanmasa - sovg'a/tuzatish, tushumga kirmaydi)</em></label>
       <div class="quick" id="quickUzs">${[10000, 50000, 100000, -10000].map((v) => `<button class="btn sm" type="button" data-quick="${v}">${v > 0 ? '+' : ''}${fmt(v)}</button>`).join('')}</div>
       <div class="quick" id="quickXtr" hidden>${[50, 100, 500, -50].map((v) => `<button class="btn sm" type="button" data-quick="${v}">${v > 0 ? '+' : ''}${fmt(v)} ⭐</button>`).join('')}</div>
       <h4>Plagin sovg'a qilish</h4>
@@ -257,7 +258,7 @@ function renderDrawer() {
     const tm = (t) => (t.currency === 'XTR' ? `⭐ ${fmt(Math.abs(t.delta))}` : `${fmt(Math.abs(t.delta))} so'm`);
     body = `<div class="list-i" style="background:var(--acc-bg)"><div class="l"><b>Balans</b><span>so'm hisob</span></div><div class="r" style="font-size:18px">${fmt(p.balance_uzs)} so'm</div></div>
       <div class="list-i" style="background:var(--warn-bg)"><div class="l"><b>Stars hisob</b><span>Telegram Stars bilan to'ldirilgan</span></div><div class="r" style="font-size:18px">⭐ ${fmt(p.balance_stars)}</div></div>`
-      + (d.tx.length ? d.tx.map((t) => `<div class="list-i"><div class="l"><b>${t.currency === 'XTR' ? '⭐ ' : ''}${esc({ topup: "To'ldirish", referral: 'Referal bonus', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin', promo: 'Promokod' }[t.type] || t.type)}</b><span>${esc(t.note || '')} · ${dt(t.created_at)}</span>${t.type === 'topup' && t.has_charge ? `<button class="btn sm" style="margin-top:6px" data-rtopup="${t.id}">↩ Telegram orqali qaytarish</button>` : ''}</div><div class="r ${t.delta > 0 ? 'ok' : 'bad'}">${t.delta > 0 ? '+' : '-'}${tm(t)}<small>qoldiq ${fmt(t.balance_after)}${t.currency === 'XTR' ? ' ⭐' : ''}</small></div></div>`).join('') : emptyState("Harakat yo'q"));
+      + (d.tx.length ? d.tx.map((t) => `<div class="list-i"><div class="l"><b>${t.currency === 'XTR' ? '⭐ ' : ''}${t.paid_real ? '💳 ' : ''}${esc({ topup: "To'ldirish", referral: 'Referal bonus', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin', promo: 'Promokod' }[t.type] || t.type)}</b><span>${esc(t.note || '')} · ${dt(t.created_at)}</span>${t.type === 'topup' && t.has_charge ? `<button class="btn sm" style="margin-top:6px" data-rtopup="${t.id}">↩ Telegram orqali qaytarish</button>` : ''}</div><div class="r ${t.delta > 0 ? 'ok' : 'bad'}">${t.delta > 0 ? '+' : '-'}${tm(t)}<small>qoldiq ${fmt(t.balance_after)}${t.currency === 'XTR' ? ' ⭐' : ''}</small></div></div>`).join('') : emptyState("Harakat yo'q"));
   } else {
     body = `<div class="list-i" style="background:var(--acc-bg)"><div class="l"><b>Jami daromad</b><span>${p.referrals_count} ta taklif</span></div><div class="r">${fmt(p.referral_earned)} so'm</div></div>`
       + (d.refs.length ? d.refs.map((r) => `<div class="list-i" data-open-user="${r.telegram_id}" style="cursor:pointer"><div class="l">${who(r)}</div><div class="r">${fmt(r.total_bonus)} so'm</div></div>`).join('') : emptyState("Hali hech kimni taklif qilmagan"));
@@ -292,7 +293,8 @@ const PAY_TYPES = [['', 'Hammasi'], ['order', 'Xaridlar'], ['topup', "Stars to'l
 const TX_LABEL = { topup: ["⭐ Stars to'ldirish", 'ok'], referral: ['🤝 Referal bonus', 'info'], refund: ['↩ Qaytarish', 'bad'], admin: ['🛠 Admin', 'acc'], promo: ['🎁 Promokod', 'warn'] };
 function payRow(r) {
   const isOrder = r.kind === 'order';
-  const [lbl, tone] = isOrder ? ['🛍 Xarid', 'ok'] : (TX_LABEL[r.title] || [r.title, 'acc']);
+  const [lbl0, tone] = isOrder ? ['🛍 Xarid', 'ok'] : (TX_LABEL[r.title] || [r.title, 'acc']);
+  const lbl = !isOrder && r.title === 'admin' && r.paid_real ? '💳 Admin (karta)' : lbl0;
   const minus = isOrder ? (r.status === 'paid' && r.sub === 'balance') : r.amount < 0;
   const plus = !isOrder && r.amount > 0;
   const val = isOrder ? money(r) : (r.currency === 'XTR' ? `⭐ ${fmt(Math.abs(r.amount))}` : `${fmt(Math.abs(r.amount))} so'm`);
@@ -815,7 +817,7 @@ document.addEventListener('submit', async (e) => {
     return;
   }
   if (f.id === 'balform') {
-    const r = await act(() => api(`/users/${f.dataset.uid}/balance`, { delta: fd.delta, note: fd.note, cur: fd.cur }), 'Balans yangilandi');
+    const r = await act(() => api(`/users/${f.dataset.uid}/balance`, { delta: fd.delta, note: fd.note, cur: fd.cur, paid: !!$('#balpaid')?.checked }), 'Balans yangilandi');
     if (r) openUser(f.dataset.uid, 'info');
   } else if (f.id === 'grantform') {
     if (!(await confirmDlg('Plagin sovg\'a qilinsinmi?', 'Fayl bepul beriladi va foydalanuvchiga botda yuboriladi.', 'Berish'))) return;

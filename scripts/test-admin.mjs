@@ -305,6 +305,38 @@ ok('dashboard and broadcast (audience, button, silent, history)');
   ok('promo codes: admin CRUD, validation, redeem (stars + so\'m), limits, window, audience, history, brute-force guard');
 }
 
+// ---------- income = real money only ----------
+{
+  const rev = async () => (await call('/dashboard')).body.stats;
+  await db.touchUser({ id: 9300, first_name: 'Rev' });
+  const base = await rev();
+  // admin gifts (no "card transfer" mark) are NOT income, even after the customer spends them
+  assert.equal((await call('/users/9300/balance', { delta: 400000, note: 'sovga' })).status, 200);
+  assert.equal((await call('/users/9300/balance', { delta: 70, cur: 'XTR', note: 'sovga' })).status, 200);
+  let s1 = await rev(); assert.equal(s1.uzs, base.uzs, "unmarked admin so'm is not income"); assert.equal(s1.stars, base.stars, 'unmarked admin Stars are not income');
+  const p1 = core.products().find((p) => p.available && p.price_uzs <= 400000);
+  const r = await db.payWithBalance(9300, p1.id, p1.price_uzs); assert.ok(!r.error);
+  s1 = await rev(); assert.equal(s1.uzs, base.uzs, 'spending a gifted balance is not income either');
+  // marked as a card transfer -> income, counted once (the later purchase does not add again)
+  assert.equal((await call('/users/9300/balance', { delta: 150000, note: 'karta', paid: true })).status, 200);
+  assert.equal((await call('/users/9300/balance', { delta: 25, cur: 'XTR', note: 'karta', paid: true })).status, 200);
+  const s2 = await rev(); assert.equal(s2.uzs, base.uzs + 150000); assert.equal(s2.stars, base.stars + 25);
+  const p2 = core.products().find((p) => p.available && p.id !== p1.id && p.price_uzs <= 150000 + 1e9 && p.price_uzs <= 150000);
+  if (p2) { await db.payWithBalance(9300, p2.id, p2.price_uzs); assert.equal((await rev()).uzs, s2.uzs, 'purchase from a paid balance is not counted twice'); }
+  // a negative correction never counts, a Telegram Stars top-up always does
+  await call('/users/9300/balance', { delta: -1000, note: 'tuzatish', paid: true });
+  assert.equal((await rev()).uzs, s2.uzs);
+  await db.topupStars(9300, 40, 'ch_rev_1'); assert.equal((await rev()).stars, s2.stars + 40, 'Telegram top-up is income');
+  // the 30-day chart uses the same rule; the ledger / payments list show the mark
+  const dash = (await call('/dashboard')).body;
+  assert.equal(dash.sales.reduce((a, d) => a + d.uzs, 0), s2.uzs, 'chart total = income total');
+  const tx = (await call('/users/9300')).body.tx;
+  assert.ok(tx.some((t) => t.type === 'admin' && t.paid_real === true) && tx.some((t) => t.type === 'admin' && t.paid_real === false));
+  assert.ok((await call('/payments?type=admin')).body.rows.some((x) => x.paid_real === true));
+  // bot command flag
+  ok("income counts real money only: card-transfer mark, Telegram top-ups, no double counting, chart = total");
+}
+
 // ---------- language in the Mini App API ----------
 {
   const mini = async (p, body, who = 2002) => { const r = await fetch(`${url}${p}`, { method: body ? 'POST' : 'GET', headers: { 'x-dev-user': String(who), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => null) }; };

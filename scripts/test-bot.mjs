@@ -501,6 +501,21 @@ ok('blocked user ignored');
   ok('languages: trilingual picker on first /start, saved choice, chat follows, /lang + buttons switch, deep link continues, admin messages localized');
 }
 
+// ---------- admin credits: only "karta" marks them as income ----------
+{
+  const rv = U(6100, 'Rev', 'rev'); await msg(rv, '/start');
+  const u0 = (await db.stats()).uzs, s0 = (await db.stats()).stars;
+  await msg(admin, '/addbalance 6100 50000 sovga');
+  await msg(admin, '/addstars 6100 10 sovga');
+  assert.equal((await db.stats()).uzs, u0); assert.equal((await db.stats()).stars, s0);
+  await msg(admin, '/addbalance 6100 120000 karta Click orqali');
+  await msg(admin, '/addstars 6100 15 karta');
+  assert.equal((await db.stats()).uzs, u0 + 120000); assert.equal((await db.stats()).stars, s0 + 15);
+  const note = (await db.balanceHistory(6100, 10)).find((h) => h.delta === 120000);
+  assert.equal(note.note, 'Click orqali', 'the "karta" keyword is not part of the note');
+  ok('admin credits count as income only when marked "karta"');
+}
+
 // every HTML message must have balanced Telegram-supported tags, and captions must fit 1024 chars
 const ALLOWED = new Set(['b', 'i', 'u', 's', 'code', 'pre', 'a', 'blockquote', 'tg-spoiler']);
 for (const t of allHtml) {

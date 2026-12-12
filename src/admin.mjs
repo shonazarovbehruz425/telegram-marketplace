@@ -210,7 +210,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (r.error === 'done') return json(res, 409, { error: 'Bu to\'ldirish allaqachon qaytarilgan' });
       if (r.error === 'spent') return json(res, 409, { error: 'Mijoz bu Stars ni ishlatib bo\'lgan - hisobda yetarli Stars yo\'q' });
       const ok = await core.tgSafe('refundStarPayment', { user_id: r.tx.user_id, telegram_payment_charge_id: r.tx.charge_id });
-      if (!ok) { await db.creditStars(r.tx.user_id, Number(r.tx.delta), 'topup', `Qaytarish bekor: topup:${r.tx.id}`).catch(() => {}); return json(res, 502, { error: 'Telegram qaytarishni rad etdi (Stars hisobga qaytarildi)' }); }
+      if (!ok) { await db.creditStars(r.tx.user_id, Number(r.tx.delta), 'topup', `Qaytarish bekor: topup:${r.tx.id}`, { paid: true }).catch(() => {}); return json(res, 502, { error: 'Telegram qaytarishni rad etdi (Stars hisobga qaytarildi)' }); }
       await core.tgSafe('sendMessage', { chat_id: r.tx.user_id, parse_mode: 'HTML', text: tr(await core.langOf(r.tx.user_id)).stars_refunded_tg(Number(r.tx.delta), r.balance) });
       return json(res, 200, { ok: true, stars: r.balance });
     }
@@ -226,12 +226,12 @@ export function createAdmin({ db, core, tg, env, root }) {
         if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 1_000_000_000) return json(res, 400, { error: 'Summa noto\'g\'ri' });
         const note = String(b.note || 'Admin panel').slice(0, 200);
         if (b.cur === 'XTR') {
-          const nb = await db.creditStars(uid, delta, 'admin', note);
+          const nb = await db.creditStars(uid, delta, 'admin', note, { paid: !!b.paid });
           if (nb === null) return json(res, 409, { error: 'Stars hisob manfiy bo\'lib qolardi' });
           if (delta > 0) await core.tgSafe('sendMessage', { chat_id: uid, parse_mode: 'HTML', text: tr(u.lang).admin_credit_stars(delta, nb) });
           return json(res, 200, { ok: true, stars: nb });
         }
-        const nb = await db.creditBalance(uid, delta, 'admin', note);
+        const nb = await db.creditBalance(uid, delta, 'admin', note, { paid: !!b.paid });
         if (nb === null) return json(res, 409, { error: 'Balans manfiy bo\'lib qolardi' });
         if (delta > 0) await core.tgSafe('sendMessage', { chat_id: uid, parse_mode: 'HTML', text: tr(u.lang).admin_credit_uzs(delta, nb) });
         return json(res, 200, { ok: true, balance: nb });
