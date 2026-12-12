@@ -151,7 +151,7 @@ function listHtml(items) {
 }
 // ---- Long rows: endless drift to the left that can also be dragged / flicked by hand (both directions, the loop never ends) ----
 const mqRows = []; let mqRaf = 0; let mqLast = 0;
-const MQ_GAIN = 1.25, MQ_FLICK = 1.2, MQ_TAU = 700;   // hand movement multiplier, flick boost, how long (ms) a flick takes to ease back to the slow drift
+const MQ_GAIN = 1.7, MQ_FLICK = 1.9, MQ_TAU = 950;   // hand movement multiplier, flick boost, how long (ms) a flick takes to ease back to the slow drift
 const mqWrap = (x, half) => { x %= half; return x > 0 ? x - half : x; };
 function initMarquee() {
   for (let i = mqRows.length - 1; i >= 0; i--) if (!mqRows[i].el.isConnected) mqRows.splice(i, 1);
@@ -175,7 +175,7 @@ function initMarquee() {
       r.drag = null;
       if (d.moved) {
         const a = d.pts[0], b = d.pts[d.pts.length - 1]; const dt = b[0] - a[0];
-        r.v = dt > 0 ? Math.max(-5, Math.min(5, ((b[1] - a[1]) / dt) * MQ_FLICK)) : 0;   // px per ms: a flick keeps flying, then eases back to the slow drift
+        r.v = dt > 0 ? Math.max(-8, Math.min(8, ((b[1] - a[1]) / dt) * MQ_FLICK)) : 0;   // px per ms: a flick keeps flying, then eases back to the slow drift
         r.noclick = Date.now() + 80;
       }
     };
