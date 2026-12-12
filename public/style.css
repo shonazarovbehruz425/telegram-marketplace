@@ -444,3 +444,4 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 .hi-st{font:700 10.5px/14px var(--f-body);padding:1px 8px;border-radius:99px;border:1.5px solid var(--ink)}
 .hi-st.ok{background:var(--mint)}.hi-st.wait{background:var(--yellow)}.hi-st.bad{background:#ffd5cf}
 .pay-opt small b.need{display:inline;font:800 12px var(--f-body);color:#c4321d}
+.tp-err{margin:0;padding:10px 12px;border:2px solid var(--ink);border-radius:14px;background:#ffd5cf;font:700 13px/18px var(--f-body)}.tp-err[hidden]{display:none}

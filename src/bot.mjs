@@ -593,6 +593,7 @@ export function createBot({ db, tg, core, env }) {
     if (tp) {
       const stars = Number(tp[2]);
       const ok = Number(tp[1]) === q.from.id && q.currency === 'XTR' && q.total_amount === stars && core.validTopup(stars) && !!(await db.getUser(q.from.id));
+      if (!ok) console.error('[topup] pre-checkout refused', q.from.id, q.invoice_payload, q.currency, q.total_amount);
       return tgSafe('answerPreCheckoutQuery', ok ? { pre_checkout_query_id: q.id, ok: true } : { pre_checkout_query_id: q.id, ok: false, error_message: 'Miqdor noto\'g\'ri. Qaytadan urinib ko\'ring.' });
     }
     const m = /^o:(\d+)$/.exec(q.invoice_payload || '');

@@ -203,7 +203,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       const n = Number(body.amount);
       if (!core.validTopup(n)) return json(res, 400, { error: `Miqdor ${core.TOPUP_MIN} dan ${core.TOPUP_MAX} gacha bo'lsin` });
       try { return json(res, 200, { link: await core.topupLink(user.id, n) }); }
-      catch (e) { console.error('[topup]', e.message); return json(res, 502, { error: 'Hisob-faktura yaratib bo\'lmadi' }); }
+      catch (e) { console.error('[topup]', e.message); return json(res, 502, { error: `Hisob-faktura yaratib bo'lmadi: ${String(e.message).replace(/^\w+:\s*/, '').slice(0, 120)}` }); }
     }
     if (url.pathname === '/api/download' || url.pathname === '/api/send') {
       const o = await db.getOrder(Number(body.orderId));

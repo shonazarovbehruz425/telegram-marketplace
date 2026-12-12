@@ -478,27 +478,33 @@ function openTopup(prefill = 0) {
     <div class="tp-bal"><span>Hozirgi Stars hisob</span><b class="tnum">${STAR} ${fmt(state.me.stars || 0)}</b></div>
     <div class="tp-grid">${t.presets.map((n) => `<button class="tp-b" data-tp="${n}"><b class="tnum">${STAR} ${fmt(n)}</b></button>`).join('')}</div>
     <form class="tp-custom" id="tpForm"><input id="tpIn" type="number" inputmode="numeric" min="${t.min}" max="${t.max}" step="1" placeholder="Boshqa miqdor (${t.min} - ${fmt(t.max)})" aria-label="Stars miqdori" ${prefill >= t.min ? `value="${Math.min(prefill, t.max)}"` : ''}><button class="btn-ink" type="submit">To'lash</button></form>
+    <p class="tp-err" id="tpErr" role="alert" hidden></p>
     <p class="note">To'lov Telegram Stars orqali. Stars darhol hisobingizga tushadi va plaginlarni bir bosishda sotib olishingiz mumkin.</p>
     <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
   showAnimated($('#pay'));
 }
 async function payTopup(n, btn) {
   const t = state.topup || { min: 10, max: 25000 };
-  if (!Number.isInteger(n) || n < t.min || n > t.max) return toast(`Miqdor ${t.min} dan ${fmt(t.max)} gacha bo'lsin`, true);
+  const fail = (msg) => { const e = $('#tpErr'); if (e) { e.textContent = '⚠️ ' + msg; e.hidden = false; } toast(msg, true); if (btn) btn.disabled = false; };
+  const e0 = $('#tpErr'); if (e0) e0.hidden = true;
+  if (!Number.isInteger(n) || n < t.min || n > t.max) return fail(`Miqdor ${t.min} dan ${fmt(t.max)} gacha bo'lgan butun son bo'lsin`);
   if (btn) btn.disabled = true;
+  let link;
+  try { ({ link } = await api('/api/topup/stars', { amount: n })); }
+  catch (e) { return fail(e.message || "Hisob-faktura yaratib bo'lmadi"); }
+  if (!tg?.openInvoice) { window.open(link, '_blank'); if (btn) btn.disabled = false; return; }
+  const before = state.me.stars || 0;
   try {
-    const { link } = await api('/api/topup/stars', { amount: n });
-    if (!tg?.openInvoice) { window.open(link, '_blank'); if (btn) btn.disabled = false; return; }
-    const before = state.me.stars || 0;
     tg.openInvoice(link, async (status) => {
       if (btn) btn.disabled = false;
       if (status === 'paid') {
         closePay(); toast("To'lov qabul qilindi! Stars hisobga tushmoqda…");
         for (let i = 0; i < 20; i++) { await refresh().catch(() => {}); if ((state.me.stars || 0) > before) return; await new Promise((r) => setTimeout(r, 1000)); }
-        toast("To'lov o'tdi, Stars biroz keyin tushadi.");
-      } else if (status === 'failed') toast("To'lov amalga oshmadi", true);
+        toast("To'lov o'tdi, Stars biroz keyin tushadi. Tushmasa botga yozing.", true);
+      } else if (status === 'failed') fail("To'lov amalga oshmadi. Telegram to'lov oynasidagi xabarni o'qing yoki keyinroq urinib ko'ring.");
+      else if (status === 'cancelled') fail("To'lov bekor qilindi");
     });
-  } catch (e) { if (btn) btn.disabled = false; toast(e.message, true); }
+  } catch (e) { fail(`Telegram to'lov oynasini ochib bo'lmadi (${e.message || e}). Telegram ilovasini yangilang yoki botdan /topup ${n} yuboring.`); }
 }
 async function payCard(p, btn) {
   btn.disabled = true;
