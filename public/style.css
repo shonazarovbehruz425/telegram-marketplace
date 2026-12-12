@@ -468,3 +468,11 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 .lang-col{display:flex;flex-direction:column;gap:10px}
 .lang-b.big{flex-direction:row;justify-content:flex-start;gap:14px;padding:14px 16px;border-radius:20px}.lang-b.big .fl{font-size:32px}.lang-b.big b{font-size:17px}
 .langgate{z-index:120}
+
+/* iOS-style emoji (SVG) */
+.em{display:inline-block;width:1.2em;height:1.2em;vertical-align:-.22em;flex:none}
+.em.flag{width:1.5em;height:1.125em;vertical-align:-.15em;filter:drop-shadow(0 1px 1px rgba(13,13,13,.28))}
+.lang-b .fl{font-size:0;line-height:0}.lang-b .em.flag{width:44px;height:33px}.lang-b.big .em.flag{width:48px;height:36px}
+.ref-h h3 .em{width:1.15em;height:1.15em;margin-right:2px}
+.modal-card h3 .em{width:1.1em;height:1.1em}
+.hi-ic .em{width:22px;height:22px;vertical-align:middle}

@@ -29,6 +29,49 @@
     <linearGradient id="gStarHi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
   </defs>
   <!-- iOS-style star: golden gradient, rounded tips, darker amber rim, soft top highlight -->
+  <!-- iOS-style emoji, drawn as SVG so they look the same on every phone and PC (flags, gift, globe) -->
+  <defs>
+    <clipPath id="e-fc"><rect width="64" height="48" rx="7"/></clipPath>
+    <linearGradient id="e-gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".5"/><stop offset=".55" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#000" stop-opacity=".12"/></linearGradient>
+    <linearGradient id="e-red" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF6B70"/><stop offset="1" stop-color="#E02F3A"/></linearGradient>
+    <linearGradient id="e-red2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF8A8E"/><stop offset="1" stop-color="#EE4750"/></linearGradient>
+    <linearGradient id="e-gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFE56B"/><stop offset="1" stop-color="#FFB400"/></linearGradient>
+    <radialGradient id="e-sea" cx=".35" cy=".3" r=".85"><stop offset="0" stop-color="#8FD0FF"/><stop offset=".55" stop-color="#2F86F0"/><stop offset="1" stop-color="#1B54C8"/></radialGradient>
+  </defs>
+  <symbol id="e-flag-uz" viewBox="0 0 64 48"><g clip-path="url(#e-fc)">
+    <rect width="64" height="15.4" fill="#0099B5"/><rect y="15.4" width="64" height="1.3" fill="#CE1126"/><rect y="16.7" width="64" height="14.6" fill="#fff"/><rect y="31.3" width="64" height="1.3" fill="#CE1126"/><rect y="32.6" width="64" height="15.4" fill="#1EB53A"/>
+    <circle cx="12" cy="7.7" r="5.2" fill="#fff"/><circle cx="14.2" cy="7.7" r="4.5" fill="#0099B5"/>
+    <g fill="#fff"><circle cx="22" cy="3.6" r="1.15"/><circle cx="26.6" cy="3.6" r="1.15"/><circle cx="31.2" cy="3.6" r="1.15"/>
+      <circle cx="19.7" cy="7.7" r="1.15"/><circle cx="24.3" cy="7.7" r="1.15"/><circle cx="28.9" cy="7.7" r="1.15"/><circle cx="33.5" cy="7.7" r="1.15"/>
+      <circle cx="17.4" cy="11.8" r="1.15"/><circle cx="22" cy="11.8" r="1.15"/><circle cx="26.6" cy="11.8" r="1.15"/><circle cx="31.2" cy="11.8" r="1.15"/><circle cx="35.8" cy="11.8" r="1.15"/></g>
+    <rect width="64" height="48" fill="url(#e-gloss)"/></g><rect x=".5" y=".5" width="63" height="47" rx="6.5" fill="none" stroke="#000" stroke-opacity=".18"/></symbol>
+  <symbol id="e-flag-en" viewBox="0 0 64 48"><g clip-path="url(#e-fc)">
+    <rect width="64" height="48" fill="#1B3A8C"/>
+    <path d="M0 0 64 48M64 0 0 48" stroke="#fff" stroke-width="9"/><path d="M0 0 64 48M64 0 0 48" stroke="#D2273A" stroke-width="3.2"/>
+    <rect y="17.5" width="64" height="13" fill="#fff"/><rect x="25.5" width="13" height="48" fill="#fff"/>
+    <rect y="20.5" width="64" height="7" fill="#D2273A"/><rect x="28.5" width="7" height="48" fill="#D2273A"/>
+    <rect width="64" height="48" fill="url(#e-gloss)"/></g><rect x=".5" y=".5" width="63" height="47" rx="6.5" fill="none" stroke="#000" stroke-opacity=".18"/></symbol>
+  <symbol id="e-flag-ru" viewBox="0 0 64 48"><g clip-path="url(#e-fc)">
+    <rect width="64" height="16" fill="#fff"/><rect y="16" width="64" height="16" fill="#1F4FB8"/><rect y="32" width="64" height="16" fill="#E2362B"/>
+    <rect width="64" height="48" fill="url(#e-gloss)"/></g><rect x=".5" y=".5" width="63" height="47" rx="6.5" fill="none" stroke="#000" stroke-opacity=".18"/></symbol>
+  <symbol id="e-gift" viewBox="0 0 64 64">
+    <ellipse cx="32" cy="58" rx="20" ry="3" fill="#000" opacity=".14"/>
+    <rect x="10" y="29" width="44" height="28" rx="5" fill="url(#e-red)"/>
+    <rect x="7" y="20" width="50" height="13" rx="4.5" fill="url(#e-red2)"/>
+    <rect x="7" y="20" width="50" height="6" rx="4" fill="#fff" opacity=".22"/>
+    <rect x="27.5" y="20" width="9" height="37" fill="url(#e-gold)"/>
+    <path d="M32 20C27 6 12 6 15 15c2 5 10 6 17 5z" fill="url(#e-gold)"/><path d="M32 20C37 6 52 6 49 15c-2 5-10 6-17 5z" fill="url(#e-gold)"/>
+    <path d="M32 20C28 11 20 9 18 14" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="1.6" stroke-linecap="round"/>
+    <circle cx="32" cy="19.5" r="4.2" fill="#FFC21A"/><circle cx="31" cy="18.4" r="1.4" fill="#fff" opacity=".6"/>
+  </symbol>
+  <symbol id="e-globe" viewBox="0 0 64 64">
+    <circle cx="32" cy="32" r="27" fill="url(#e-sea)"/>
+    <g fill="none" stroke="#fff" stroke-opacity=".92" stroke-width="2.4" stroke-linecap="round">
+      <ellipse cx="32" cy="32" rx="12" ry="27"/><path d="M32 5v54M5 32h54"/><path d="M8.5 19.5Q32 27 55.5 19.5M8.5 44.5Q32 37 55.5 44.5"/>
+    </g>
+    <ellipse cx="23" cy="17" rx="12" ry="7" fill="#fff" opacity=".22" transform="rotate(-28 23 17)"/>
+    <circle cx="32" cy="32" r="27" fill="none" stroke="#0C2E86" stroke-opacity=".35" stroke-width="1.2"/>
+  </symbol>
   <symbol id="i-appstar" viewBox="0 0 64 64">
     <polygon points="32,12.5 37.58,25.81 51.97,27.01 41.04,36.44 44.34,50.49 32,43 19.66,50.49 22.96,36.44 12.03,27.01 26.42,25.81" fill="#F2940F" stroke="#F2940F" stroke-width="10" stroke-linejoin="round"/>
     <polygon points="32,12.5 37.58,25.81 51.97,27.01 41.04,36.44 44.34,50.49 32,43 19.66,50.49 22.96,36.44 12.03,27.01 26.42,25.81" fill="url(#gStar)" stroke="url(#gStar)" stroke-width="6" stroke-linejoin="round"/>

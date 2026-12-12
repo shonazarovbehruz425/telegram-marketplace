@@ -21,6 +21,7 @@ function applyStatic() {
   $$('[data-i18n-aria]').forEach((el) => { el.setAttribute('aria-label', _t(el.dataset.i18nAria)); });
 }
 
+const EM = (n, c = '') => `<svg class="em ${c}" aria-hidden="true"><use href="#e-${n}"/></svg>`;   // iOS-style emoji drawn as SVG
 // category names are free text set by the admin; the well-known ones are translated, others show as written
 const catL = (c) => I18N[LANG]?.cats?.[c] || c;
 
@@ -167,9 +168,9 @@ function viewProfile() {
 
 // ---------- language ----------
 function langHtml() {
-  return `<article class="card glass lang-card"><div class="ref-h"><h3>🌐 ${_t('lang_title')}</h3></div>
+  return `<article class="card glass lang-card"><div class="ref-h"><h3>${EM('globe')} ${_t('lang_title')}</h3></div>
     <p class="ref-note">${_t('lang_hint')}</p>
-    <div class="lang-row">${LANGS.map((l) => `<button class="lang-b ${l === LANG ? 'on' : ''}" data-lang="${l}"><span class="fl">${I18N[l].flag}</span><b>${esc(I18N[l].name)}</b></button>`).join('')}</div></article>`;
+    <div class="lang-row">${LANGS.map((l) => `<button class="lang-b ${l === LANG ? 'on' : ''}" data-lang="${l}"><span class="fl">${EM('flag-' + l, 'flag')}</span><b>${esc(I18N[l].name)}</b></button>`).join('')}</div></article>`;
 }
 // switch the whole app (text, dock, product page) without a reload
 function applyLang(l, { notify = false } = {}) {
@@ -193,15 +194,15 @@ async function chooseLang(l) {
 function showLangGate() {
   if ($('#langgate')) return;
   const d = document.createElement('div'); d.id = 'langgate'; d.className = 'modal langgate';
-  d.innerHTML = `<div class="modal-card"><h3>🌐 Tilni tanlang · Choose language · Выберите язык</h3>
-    <div class="lang-col">${LANGS.map((l) => `<button class="lang-b big ${l === LANG ? 'on' : ''}" data-lang="${l}"><span class="fl">${I18N[l].flag}</span><b>${esc(I18N[l].name)}</b></button>`).join('')}</div></div>`;
+  d.innerHTML = `<div class="modal-card"><h3>${EM('globe')} Tilni tanlang · Choose language · Выберите язык</h3>
+    <div class="lang-col">${LANGS.map((l) => `<button class="lang-b big ${l === LANG ? 'on' : ''}" data-lang="${l}"><span class="fl">${EM('flag-' + l, 'flag')}</span><b>${esc(I18N[l].name)}</b></button>`).join('')}</div></div>`;
   document.body.appendChild(d);
 }
 function hideLangGate() { $('#langgate')?.remove(); }
 
 // ---------- promo code (profile) ----------
 function promoHtml() {
-  return `<article class="card glass promo"><div class="ref-h"><h3>${_t('promo_title')}</h3></div>
+  return `<article class="card glass promo"><div class="ref-h"><h3>${EM('gift')} ${_t('promo_title')}</h3></div>
     <p class="ref-note">${_t('promo_note')}</p>
     <form class="promo-f" id="promoForm" autocomplete="off"><input id="promoIn" type="text" inputmode="text" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="32" placeholder="${esc(_t('promo_ph'))}" aria-label="${esc(_t('promo_ph'))}"><button class="btn-ink" type="submit">${_t('promo_btn')}</button></form>
     <p class="promo-msg ${state.promoNote?.ok ? 'ok' : 'bad'}" id="promoMsg" role="status" ${state.promoNote ? '' : 'hidden'}>${esc(state.promoNote?.t || '')}</p></article>`;
@@ -225,7 +226,7 @@ async function redeemPromo(form) {
 // ---------- payment history (profile) ----------
 const H_TONE = { paid: 'ok', pending: 'wait', awaiting_receipt: 'wait', review: 'wait', rejected: 'bad', cancelled: 'bad', refunded: 'bad' };
 const H_METHOD = (h) => (h.sub === 'stars' ? _t('m_stars') : h.sub === 'card' ? _t('m_card') : h.sub === 'balance' ? (h.currency === 'XTR' ? _t('m_wallet') : _t('m_balance')) : h.sub);
-const H_TX_EM = { topup: '⭐', referral: '🤝', refund: '↩️', admin: '🛠', promo: '🎁' };
+const H_TX_EM = { topup: '⭐', referral: '🤝', refund: '↩️', admin: '🛠', promo: 'GIFT' };
 const histDate = (ts) => { const d = new Date(ts * 1000); const p2 = (n) => String(n).padStart(2, '0'); return `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
 const histAmt = (cur, n) => (cur === 'XTR' ? `${STAR} ${fmt(Math.abs(n))}` : `${fmt(Math.abs(n))} ${_t('uzs')}`);
 function historyRow(h) {
@@ -235,7 +236,7 @@ function historyRow(h) {
     return `<li class="hi"><span class="hi-ic">🛍</span><div class="hi-t"><b>${esc(clean(h.title))}</b><small>${histDate(h.ts)} · ${esc(H_METHOD(h))}${h.ref ? ` · ${esc(h.ref)}` : ''}</small></div>
       <div class="hi-r"><b class="tnum ${minus ? 'neg' : ''}">${minus ? '−' : ''}${histAmt(h.currency, h.amount)}</b><span class="hi-st ${tone}">${st}</span></div></li>`;
   }
-  const label = I18N[LANG]['tx_' + (h.title === 'referral' ? 'referral' : h.title)] || h.title; const em = H_TX_EM[h.title] || '•';
+  const label = I18N[LANG]['tx_' + h.title] || h.title; const em = H_TX_EM[h.title] === 'GIFT' ? EM('gift') : (H_TX_EM[h.title] || '•');
   const pos = h.amount > 0;
   return `<li class="hi"><span class="hi-ic">${em}</span><div class="hi-t"><b>${esc(label)}</b><small>${histDate(h.ts)}${h.sub && (h.title === 'admin' || h.title === 'promo') ? ` · ${esc(h.sub)}` : ''}</small></div>
     <div class="hi-r"><b class="tnum ${pos ? 'pos' : 'neg'}">${pos ? '+' : '−'}${histAmt(h.currency, h.amount)}</b></div></li>`;

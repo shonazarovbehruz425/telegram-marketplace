@@ -24,7 +24,7 @@ window.I18N = {
     // language
     lang_title: 'Til / Language', lang_hint: "Bot va ilova shu tilda ishlaydi", lang_pick: 'Tilni tanlang', lang_saved: 'Til almashtirildi',
     // promo
-    promo_title: '🎁 Promokod', promo_note: "Promokodingiz bormi? Kiriting va Stars yoki so'm hisobingizga tushadi.", promo_ph: 'PROMOKOD', promo_btn: "Qo'llash",
+    promo_title: 'Promokod', promo_note: "Promokodingiz bormi? Kiriting va Stars yoki so'm hisobingizga tushadi.", promo_ph: 'PROMOKOD', promo_btn: "Qo'llash",
     promo_empty: 'Promokodni kiriting', promo_ok: (parts) => `✅ Qabul qilindi: +${parts}`, promo_toast: (parts) => `🎁 Promokod: +${parts}`,
     // history
     hist_title: "To'lovlar tarixi", hist_empty: "Hali to'lovlar yo'q. Plagin sotib olganingizda yoki hisobni to'ldirganingizda shu yerda ko'rinadi.", hist_all: (n) => `Hammasini ko'rsatish (${n})`, hist_hide: 'Yashirish',
@@ -97,7 +97,7 @@ window.I18N = {
     share_text: 'AI video plugin store 🎬 - watch the sample videos:', share_plugin: (name) => `${name} - watch the sample video 🎬`, plugin_word: 'Plugin',
     ptab_acc: 'Account', ptab_hist: 'History', ptab_ref: 'Referral', ptab_help: 'Help', ptabs_aria: 'Profile sections',
     lang_title: 'Til / Language', lang_hint: 'The bot and the app use this language', lang_pick: 'Choose your language', lang_saved: 'Language changed',
-    promo_title: '🎁 Promo code', promo_note: 'Have a promo code? Enter it and Stars or UZS go to your balance.', promo_ph: 'PROMO CODE', promo_btn: 'Apply',
+    promo_title: 'Promo code', promo_note: 'Have a promo code? Enter it and Stars or UZS go to your balance.', promo_ph: 'PROMO CODE', promo_btn: 'Apply',
     promo_empty: 'Enter a promo code', promo_ok: (parts) => `✅ Accepted: +${parts}`, promo_toast: (parts) => `🎁 Promo code: +${parts}`,
     hist_title: 'Payment history', hist_empty: 'No payments yet. They appear here when you buy a plugin or top up your balance.', hist_all: (n) => `Show all (${n})`, hist_hide: 'Hide',
     st_paid: 'Paid', st_pending: 'Pending', st_awaiting_receipt: 'Waiting for receipt', st_review: 'Under review', st_rejected: 'Rejected', st_cancelled: 'Cancelled', st_refunded: 'Refunded',
@@ -162,7 +162,7 @@ window.I18N = {
     share_text: 'Магазин плагинов для AI-видео 🎬 - посмотрите демо-видео:', share_plugin: (name) => `${name} - посмотрите демо-видео 🎬`, plugin_word: 'Плагин',
     ptab_acc: 'Счёт', ptab_hist: 'История', ptab_ref: 'Рефералы', ptab_help: 'Помощь', ptabs_aria: 'Разделы профиля',
     lang_title: 'Til / Language', lang_hint: 'Бот и приложение работают на этом языке', lang_pick: 'Выберите язык', lang_saved: 'Язык изменён',
-    promo_title: '🎁 Промокод', promo_note: 'Есть промокод? Введите его - Stars или сум поступят на ваш счёт.', promo_ph: 'ПРОМОКОД', promo_btn: 'Применить',
+    promo_title: 'Промокод', promo_note: 'Есть промокод? Введите его - Stars или сум поступят на ваш счёт.', promo_ph: 'ПРОМОКОД', promo_btn: 'Применить',
     promo_empty: 'Введите промокод', promo_ok: (parts) => `✅ Принято: +${parts}`, promo_toast: (parts) => `🎁 Промокод: +${parts}`,
     hist_title: 'История платежей', hist_empty: 'Платежей пока нет. Они появятся здесь, когда вы купите плагин или пополните счёт.', hist_all: (n) => `Показать все (${n})`, hist_hide: 'Скрыть',
     st_paid: 'Оплачено', st_pending: 'Ожидает', st_awaiting_receipt: 'Ждём чек', st_review: 'На проверке', st_rejected: 'Отклонено', st_cancelled: 'Отменено', st_refunded: 'Возврат',
