@@ -96,7 +96,7 @@ $('#nav').addEventListener('click', (e) => { const b = e.target.closest('button'
 $('#gs').addEventListener('keydown', (e) => { if (e.key === 'Enter') { st.users = { q: e.target.value.trim(), page: 1 }; show('users'); } });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !$('#app').hidden) { e.preventDefault(); $('#gs').focus(); }
-  if (e.key === 'Escape') { closeDrawer(); if (!$('#lightbox').hidden) closeLightbox(); if (ed && $('#dlg').hidden) closeEditor(); if (!$('#dlg').hidden) $('#dlgNo').click(); }
+  if (e.key === 'Escape') { if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
 });
 async function pollBadge() {
   if ($('#app').hidden) return;
@@ -300,7 +300,7 @@ function productCards() {
   const list = productsCache.filter((p) => (!pfilter.cat || p.category === pfilter.cat) && (!pfilter.kind || kindOf(p) === pfilter.kind) && (!q || `${p.name} ${p.id} ${p.category} ${p.tagline}`.toLowerCase().includes(q)));
   if (!list.length) return `<div class="card" style="grid-column:1/-1">${emptyState('Mahsulot topilmadi', "Boshqa so'z bilan qidiring yoki yangi mahsulot qo'shing")}</div>`;
   return list.map((p) => `<div class="card pc ${p.active ? '' : 'off'}" data-pid="${esc(p.id)}">
-    <div class="pc-media" ${p.hasPreview ? `data-pplay="${esc(p.id)}" title="Videoni ko'rish"` : ''} style="${p.hasPreview ? `background-image:url('${mediaUrl(p, 'jpg')}')` : ''}">
+    <div class="pc-media" ${p.hasPreview ? `data-pplay="${esc(p.id)}" title="Videoni ko'rish"` : ''}>${p.hasPreview ? `<span class="pbg" style="background-image:url('${mediaUrl(p, 'jpg')}')"></span><img class="pimg" src="${mediaUrl(p, 'jpg')}" alt="" loading="lazy">` : ''}
       ${p.hasPreview ? `<span class="play">${ic('play')}</span>` : `<span class="noprev">${ic('image')}Video yo'q</span>`}
       <span class="fmtb k-${kindOf(p)}">${esc(KIND_S[kindOf(p)])}${p.aspect ? ` · ${arText(p.aspect)}` : ''}</span>
       <div class="badges">${!p.active ? '<span class="tag">Yashirin</span>' : ''}${p.active && !p.available ? `<span class="tag bad">${!p.hasPackage ? 'ZIP yo\'q' : 'Video yo\'q'}</span>` : ''}${p.custom ? '<span class="tag acc">Yangi</span>' : ''}</div>
@@ -327,9 +327,11 @@ async function products(el) {
 // ---------- video / image viewer ----------
 function playVideo(p) {
   const v = $('#lbvid'); $('#lbimg').hidden = true; v.hidden = false;
-  v.poster = mediaUrl(p, 'jpg'); v.src = mediaUrl(p, 'mp4'); $('#lightbox').hidden = false; v.play().catch(() => {});
+  v.poster = mediaUrl(p, 'jpg'); v.src = mediaUrl(p, 'mp4'); $('#lightbox').hidden = false;
+  $('#lbcap').textContent = `${p.name} · ${KIND_S[kindOf(p)]}${p.aspect ? ' · ' + arText(p.aspect) : ''} · v${p.version}`;
+  v.play().catch(() => {}); v.focus({ preventScroll: true });   // Space / arrows work right away
 }
-function closeLightbox() { const v = $('#lbvid'); v.pause(); v.removeAttribute('src'); v.load(); $('#lbimg').removeAttribute('src'); $('#lightbox').hidden = true; }
+function closeLightbox() { const v = $('#lbvid'); v.pause(); v.removeAttribute('src'); v.load(); $('#lbimg').removeAttribute('src'); $('#lbcap').textContent = ''; $('#lightbox').hidden = true; }
 
 // ---------- product editor (create / edit / upload) ----------
 let ed = null;
@@ -408,6 +410,7 @@ function openEditor(id) {
         <div class="fbox" data-kind="preview"><div class="fh">${ic('play')}<b>Namuna video ${p ? '' : '*'}</b></div>
           <div class="vwrap" id="cur-preview">${p?.hasPreview ? `<video controls preload="metadata" playsinline src="${mediaUrl(p, 'mp4')}" poster="${mediaUrl(p, 'jpg')}"></video>` : '<span class="dim">Hali yuklanmagan</span>'}</div>
           <label class="drop"><input type="file" name="f_preview" accept="video/mp4,video/webm,video/quicktime,.mp4,.mov,.webm" hidden>${ic('plus')}<span id="nm-preview">${p ? 'Yangi video tanlash (almashtirish)' : 'MP4 videoni tanlang'}</span></label>
+          <button type="button" class="btn sm" data-framepick title="Videoni kerakli joyda to'xtating, keyin bosing">${ic('image')}Shu kadrni poster qilish</button>
           <div class="hint">MP4 (H.264), tavsiya: 720p, 50 MB dan kichik, 15-60 soniya</div>
           <div class="prog hidden" id="pg-preview"><i></i></div></div>
         <div class="fbox" data-kind="poster"><div class="fh">${ic('image')}<b>Poster rasm</b></div>
@@ -420,6 +423,15 @@ function openEditor(id) {
     <footer class="ed-f">${p ? `<button type="button" class="btn danger" data-pdelete="${esc(p.id)}">${ic('x')}O'chirish</button>` : '<span></span>'}<div class="row-act"><button type="button" class="btn" data-ecancel>Bekor qilish</button><button class="btn primary" id="psubmit">${ic('check')}Saqlash</button></div></footer>
   </form></div>`;
   $('#editor').hidden = false; document.body.classList.add('noscroll');
+  ed.snap = formSnapshot();
+}
+const formSnapshot = () => JSON.stringify([...new FormData($('#pform') || document.createElement('form')).entries()].filter(([, v]) => typeof v === 'string'));
+const editorDirty = () => !!ed && (formSnapshot() !== ed.snap || !!(ed.files.package || ed.files.preview || ed.files.poster));
+// closing with unsaved changes (Esc, outside click, Cancel, X) always asks first
+async function tryCloseEditor() {
+  if (!ed) return;
+  if (editorDirty() && !(await confirmDlg("O'zgarishlar saqlansinmi?", "Siz o'zgartirgan maydonlar yoki tanlangan fayllar saqlanmagan. Yopsangiz, ular yo'qoladi.", 'Saqlamasdan yopish', true))) return;
+  closeEditor();
 }
 function closeEditor() {
   $('#editor').hidden = true; $('#editor').innerHTML = ''; document.body.classList.remove('noscroll');
@@ -480,7 +492,7 @@ async function saveEditor(form) {
     await api(ed.isNew ? '/products' : `/products/${ed.id}`, body);
     toast(ed.isNew ? "Mahsulot qo'shildi" : 'Saqlandi');
     closeEditor();
-    await show('products');
+    const keepY = window.scrollY; await show('products'); window.scrollTo(0, keepY);
   } catch (e) {
     if (e.field) { const k = { package_key: 'package', preview_key: 'preview', poster_key: 'poster' }[e.field]; if (k && ed) { ed.keys[k] = null; ed.files[k] = null; $(`#nm-${k}`).textContent = 'Boshqa fayl tanlang'; $(`#pg-${k}`)?.classList.add('hidden'); } }
     if (ed) { setErr(/Tarmoq|Failed to fetch|NetworkError/i.test(e.message) ? `${e.message}. Katta fayl bo'lsa, R2 bucket CORS sozlamasini tekshiring (README).` : e.message); btn.disabled = false; btn.innerHTML = `${ic('check')}Saqlash`; }
@@ -539,7 +551,7 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-go]'))) return show(x.dataset.go);
   if ((x = t.closest('[data-seg]'))) { chartState.metric = x.dataset.seg; return renderChart(); }
   if ((x = t.closest('[data-ost]'))) { st.orders = { ...st.orders, status: x.dataset.ost, page: 1 }; return show('orders'); }
-  if ((x = t.closest('[data-receipt]'))) { const v = $('#lbvid'); v.pause(); v.hidden = true; $('#lbimg').hidden = false; $('#lbimg').src = `${BASE}/api/receipt/${encodeURIComponent(x.dataset.receipt)}`; $('#lightbox').hidden = false; return; }
+  if ((x = t.closest('[data-receipt]'))) { const v = $('#lbvid'); v.pause(); v.hidden = true; $('#lbcap').textContent = `Chek · buyurtma ${x.dataset.receipt}`; $('#lbimg').hidden = false; $('#lbimg').src = `${BASE}/api/receipt/${encodeURIComponent(x.dataset.receipt)}`; $('#lightbox').hidden = false; return; }
   if (t.id === 'lightbox' || t.closest('#lightbox .close')) { closeLightbox(); return; }
   if (t.closest('#lightbox')) return;
   // ----- products -----
@@ -548,7 +560,21 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-pedit]'))) return openEditor(x.dataset.pedit);
   if ((x = t.closest('[data-pcat]'))) { pfilter.cat = x.dataset.pcat; return show('products'); }
   if ((x = t.closest('[data-pkind]'))) { pfilter.kind = x.dataset.pkind; return show('products'); }
-  if (t.closest('[data-ecancel]')) { if (ed && (ed.files.package || ed.files.preview) && !(await confirmDlg('Yopilsinmi?', 'Tanlangan fayllar yuklanmagan, yopsangiz yo\'qoladi.', 'Yopish', true))) return; return closeEditor(); }
+  if (t.closest('[data-ecancel]') || t.id === 'editor') return tryCloseEditor();
+  if (t.closest('[data-framepick]')) {
+    const v = $('#cur-preview video');
+    if (!v || v.readyState < 2 || !v.videoWidth) return toast("Avval videoni yuklang va kerakli kadrda to'xtating", true);
+    const w = Math.min(640, v.videoWidth), h = Math.round((w * v.videoHeight) / v.videoWidth);
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    try { c.getContext('2d').drawImage(v, 0, 0, w, h); } catch { return toast('Bu videodan kadr olib bo\'lmadi', true); }
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+    if (!blob) return toast('Kadr olinmadi', true);
+    const f = new File([blob], 'poster.jpg', { type: 'image/jpeg' }); f.aspect = v.videoWidth / v.videoHeight;
+    const u = URL.createObjectURL(f); ed.blobs.push(u);
+    ed.files.poster = f; ed.keys.poster = null; ed.posterPicked = true;
+    $('#cur-poster').innerHTML = `<img alt="" src="${u}">`; $('#nm-poster').textContent = `Tanlangan kadr (${Math.floor(v.currentTime / 60)}:${String(Math.floor(v.currentTime % 60)).padStart(2, '0')})`;
+    toast('Poster tanlandi - "Saqlash" ni bosing'); return;
+  }
   if ((x = t.closest('[data-pdelete]'))) {
     const id = x.dataset.pdelete;
     if (!(await confirmDlg("Mahsulot o'chirilsinmi?", "Mahsulot va uning fayllari butunlay o'chadi. Sotilgan mahsulotni o'chirib bo'lmaydi (uni yashiring).", "O'chirish", true))) return;
