@@ -394,7 +394,7 @@ function openPay(p) {
   const canWal = (state.me.stars || 0) >= p.price_stars;
   $('#payCard').innerHTML = `<h3>${esc(p.name)} · to'lov usuli</h3>
     <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} Telegram Stars</b><small>Telegram ichida to'lanadi, fayl darhol keladi</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>
-    ${canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} Stars hisobidan</b><small>Hisobingiz: ${fmt(state.me.stars)} ⭐ · bir bosishda</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : `<button class="pay-opt wal off" data-topup><div><b>${STAR} Stars hisobi</b><small>${state.me.stars ? `Hisobingizda ${fmt(state.me.stars)} ⭐ - yetmaydi. ` : ''}To'ldirish uchun bosing</small></div><span class="amt tnum">+</span></button>`}
+    ${canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} Stars hisobidan</b><small>Hisobingiz: ${fmt(state.me.stars)} ⭐ · bir bosishda</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : `<button class="pay-opt wal off" data-topup="${p.price_stars - (state.me.stars || 0)}"><div><b>${STAR} Stars hisobidan</b><small>Narxi ${fmt(p.price_stars)} ⭐, hisobingizda ${fmt(state.me.stars || 0)} ⭐. Yana <b class="need">${fmt(p.price_stars - (state.me.stars || 0))} ⭐</b> to'ldiring</small></div><span class="amt tnum">+</span></button>`}
     ${canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} Balans bilan</b><small>Balansingiz: ${fmt(state.me.balance)} so'm</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     ${state.payments.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} Karta orqali</b><small>Chek yuborasiz, admin tasdiqlaydi</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
@@ -472,12 +472,12 @@ async function payWallet(p, btn) {
   catch (e) { btn.disabled = false; toast(e.message, true); }
 }
 // ---- Stars wallet top-up ----
-function openTopup() {
+function openTopup(prefill = 0) {
   const t = state.topup || { min: 10, max: 25000, presets: [50, 100, 250, 500, 1000] };
   $('#payCard').innerHTML = `<h3>${STAR} Stars hisobini to'ldirish</h3>
     <div class="tp-bal"><span>Hozirgi Stars hisob</span><b class="tnum">${STAR} ${fmt(state.me.stars || 0)}</b></div>
     <div class="tp-grid">${t.presets.map((n) => `<button class="tp-b" data-tp="${n}"><b class="tnum">${STAR} ${fmt(n)}</b></button>`).join('')}</div>
-    <form class="tp-custom" id="tpForm"><input id="tpIn" type="number" inputmode="numeric" min="${t.min}" max="${t.max}" step="1" placeholder="Boshqa miqdor (${t.min} - ${fmt(t.max)})" aria-label="Stars miqdori"><button class="btn-ink" type="submit">To'lash</button></form>
+    <form class="tp-custom" id="tpForm"><input id="tpIn" type="number" inputmode="numeric" min="${t.min}" max="${t.max}" step="1" placeholder="Boshqa miqdor (${t.min} - ${fmt(t.max)})" aria-label="Stars miqdori" ${prefill >= t.min ? `value="${Math.min(prefill, t.max)}"` : ''}><button class="btn-ink" type="submit">To'lash</button></form>
     <p class="note">To'lov Telegram Stars orqali. Stars darhol hisobingizga tushadi va plaginlarni bir bosishda sotib olishingiz mumkin.</p>
     <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
   showAnimated($('#pay'));
@@ -524,7 +524,7 @@ document.addEventListener('click', async (e) => {
     return ({ stars: payStars, wallet: payWallet, balance: payBalance, card: payCard }[x.dataset.pay])(p, x);
   }
   if (t.closest('[data-histall]')) { state.histAll = !state.histAll; render(true); return; }
-  if (t.closest('[data-topup]')) { openTopup(); return; }
+  if ((x = t.closest('[data-topup]'))) { openTopup(Number(x.dataset.topup) || 0); return; }
   if ((x = t.closest('[data-tp]'))) { payTopup(Number(x.dataset.tp), x); return; }
   if (t.closest('[data-payclose]') || t.id === 'pay') { closePay(); return; }
   if (t.closest('[data-tobot]')) { tg ? tg.close() : null; return; }
