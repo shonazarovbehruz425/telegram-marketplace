@@ -219,7 +219,7 @@ const faqItems = () => {
 function faqHtml() {
   return `<section class="faq-sec"><div class="faq-h"><span class="faq-ic">${ic('help')}</span><h3>Ko'p so'raladigan savollar</h3></div>
     ${faqItems().map(([q, a], i) => `<div class="faq"><button class="faq-q" data-faq="${i}" aria-expanded="false"><span>${esc(q)}</span>${ic('chev')}</button><div class="faq-a"><div><p>${esc(a)}</p></div></div></div>`).join('')}
-  </section>`;
+  <p class="build-tag">Versiya ${esc(document.querySelector('meta[name=build]')?.content || '')}</p></section>`;
 }
 
 function renderHeader() {

@@ -54,15 +54,26 @@ export function serveFile(req, res, file, { type, name, cache = 'no-store' } = {
 // small text assets: gzip once (cached by mtime), ETag + 304 so revalidation costs nothing on slow phones
 const zcache = new Map();
 const TEXTY = new Set(['.html', '.js', '.css', '.svg', '.json', '.webmanifest']);
+// build id = hash of the Mini App's own files; index.html points to /app.js?v=<id> so a phone that cached an old script can never keep it
+function buildId(dir) {
+  try { return crypto.createHash('sha1').update(['index.html', 'app.js', 'style.css'].map((f) => { const t = fs.statSync(path.join(dir, f)); return `${t.size}:${Math.floor(t.mtimeMs)}`; }).join('|')).digest('hex').slice(0, 8); }
+  catch { return '0'; }
+}
 function serveStatic(req, res, file) {
   const ext = path.extname(file);
   if (!TEXTY.has(ext)) return serveFile(req, res, file, { cache: 'no-cache' });
   const st = fs.statSync(file);
-  const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
-  const base = { 'Content-Type': MIME[ext], 'Cache-Control': 'no-cache', ETag: etag, 'X-Content-Type-Options': 'nosniff', Vary: 'Accept-Encoding' };
-  if (req.headers['if-none-match'] === etag) return res.writeHead(304, base).end();
+  const isIndex = path.basename(file) === 'index.html' && path.basename(path.dirname(file)) !== 'admin';
+  const bid = isIndex ? buildId(path.dirname(file)) : '';
+  const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}${bid}"`;
+  const base = { 'Content-Type': MIME[ext], 'Cache-Control': isIndex ? 'no-store' : 'no-cache', ETag: etag, 'X-Content-Type-Options': 'nosniff', Vary: 'Accept-Encoding' };
+  if (!isIndex && req.headers['if-none-match'] === etag) return res.writeHead(304, base).end();
   let ent = zcache.get(file);
-  if (!ent || ent.etag !== etag) { const raw = fs.readFileSync(file); ent = { etag, raw, gz: raw.length > 600 ? zlib.gzipSync(raw, { level: 9 }) : null }; zcache.set(file, ent); }
+  if (!ent || ent.etag !== etag) {
+    let raw = fs.readFileSync(file);
+    if (isIndex) raw = Buffer.from(raw.toString('utf8').replace('href="/style.css"', `href="/style.css?v=${bid}"`).replace('src="/app.js"', `src="/app.js?v=${bid}"`).replace('__BUILD__', bid));
+    ent = { etag, raw, gz: raw.length > 600 ? zlib.gzipSync(raw, { level: 9 }) : null }; zcache.set(file, ent);
+  }
   const useGz = ent.gz && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
   const body = useGz ? ent.gz : ent.raw;
   res.writeHead(200, { ...base, ...(useGz ? { 'Content-Encoding': 'gzip' } : {}), 'Content-Length': body.length });

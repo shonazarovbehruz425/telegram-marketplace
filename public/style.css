@@ -458,3 +458,4 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 .ptabs button{flex:1;justify-content:center}
 .pbody{display:flex;flex-direction:column;gap:20px}
 .ptabs button{white-space:nowrap;padding-left:10px;padding-right:10px;font-size:13px}
+.build-tag{margin:6px 0 0;text-align:center;font:600 11px var(--f-body);color:var(--var);opacity:.7}
