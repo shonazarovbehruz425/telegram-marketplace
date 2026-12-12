@@ -281,3 +281,45 @@ input,textarea{font:inherit;color:inherit}
 /* iOS-style Telegram Stars icon (replaces the ⭐ emoji) */
 .star{display:inline-block;width:1.15em;height:1.15em;vertical-align:-.2em;flex:none;filter:drop-shadow(0 1px 0 rgba(13,13,13,.25))}
 .pay-opt b .star{width:1.2em;height:1.2em}
+
+/* ======================= smooth motion ======================= */
+:where(button,a,[data-open],[data-tab],input){touch-action:manipulation}
+body.lock{overflow:hidden}
+/* page transitions */
+#main{transition:opacity .11s ease,transform .11s ease;will-change:opacity}
+#main.leaving{opacity:0;transform:translateY(6px)}
+.page-in{animation:pageIn .28s cubic-bezier(.2,.8,.2,1)}
+@keyframes pageIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+/* cards: staggered entrance, press feedback, images fade in over a dark placeholder */
+.sh{animation:cardIn .42s cubic-bezier(.2,.8,.2,1) backwards;animation-delay:calc(var(--i,0) * 35ms);transition:transform .15s ease;content-visibility:auto;contain-intrinsic-size:auto 240px}
+.sh:active{transform:scale(.97)}
+@keyframes cardIn{from{opacity:0;transform:translateY(16px) scale(.96)}to{opacity:1;transform:none}}
+.sh .ph{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .35s ease}
+.sh .ph.ld{opacity:1}
+.sh video{opacity:0;transition:opacity .28s ease}
+.sh.playing:not(.loading) video{opacity:1}
+.yt-thumb img.ph{opacity:0;transition:opacity .3s ease}.yt-thumb img.ph.ld{opacity:1}
+/* product page + modals: slide in, slide out */
+.sheet{will-change:transform,opacity}
+.sheet.closing{animation:sheetOut .2s cubic-bezier(.4,0,1,1) forwards;pointer-events:none}
+@keyframes sheetOut{to{transform:translateY(36px);opacity:0}}
+.modal.closing{animation:fadeOut .18s ease forwards;pointer-events:none}
+.modal.closing .modal-card{animation:sheetOut .18s cubic-bezier(.4,0,1,1) forwards}
+@keyframes fadeOut{to{opacity:0}}
+.modal-card{animation:sheetIn .3s cubic-bezier(.2,.9,.25,1)}
+@keyframes sheetIn{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}
+.watch .pad>*{animation:fadeUp .4s cubic-bezier(.2,.8,.2,1) backwards}
+.watch .pad>*:nth-child(1){animation-delay:.05s}.watch .pad>*:nth-child(2){animation-delay:.09s}.watch .pad>*:nth-child(3){animation-delay:.13s}
+.watch .pad>*:nth-child(4){animation-delay:.17s}.watch .pad>*:nth-child(5){animation-delay:.21s}.watch .pad>*:nth-child(6){animation-delay:.25s}
+@keyframes fadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.toast.out{animation:toastOut .2s ease forwards}
+@keyframes toastOut{to{opacity:0;transform:translate(-50%,12px)}}
+/* dock: the dark pill slides between tabs */
+.dock{position:fixed}
+.dock-ind{position:absolute;top:6px;bottom:6px;left:6px;width:calc((100% - 20px) / 3);border-radius:999px;background:var(--ink);transform:translateX(calc(var(--i,0) * (100% + 4px)));transition:transform .32s cubic-bezier(.3,1.25,.5,1);pointer-events:none}
+.dock button{position:relative;z-index:1;transition:color .2s ease}
+.dock button.on{background:none;color:var(--on-ink)}
+.dock button:active .ic{transform:scale(.88)}.dock .ic{transition:transform .15s ease}
+/* chips + buttons feel */
+.chips button{transition:background .15s,color .15s,transform .12s,box-shadow .12s}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}

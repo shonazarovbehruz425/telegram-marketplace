@@ -31,11 +31,26 @@ async function api(path, body) {
   return d;
 }
 
+// ---------- motion helpers: everything that appears or disappears is animated ----------
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const restart = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); };
+const hideTok = new WeakMap();
+function showAnimated(el) { hideTok.set(el, (hideTok.get(el) || 0) + 1); el.classList.remove('closing'); el.hidden = false; }
+// plays the exit animation, then hides; a newer show/hide call cancels the older one
+function hideAnimated(el) {
+  if (el.hidden || el.classList.contains('closing')) return;
+  const tok = (hideTok.get(el) || 0) + 1; hideTok.set(el, tok);
+  const done = () => { if (hideTok.get(el) !== tok) return; el.hidden = true; el.classList.remove('closing'); };
+  if (reduceMotion) return done();
+  el.classList.add('closing'); setTimeout(done, 200);
+}
+const closePay = () => hideAnimated($('#pay'));
+
 let toastT;
 function toast(msg, err = false) {
   const t = $('#toast');
   $('#toastT').textContent = msg; t.className = 'toast' + (err ? ' err' : ''); t.hidden = false;
-  clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 3200);
+  clearTimeout(toastT); toastT = setTimeout(() => { t.classList.add('out'); setTimeout(() => { if (t.classList.contains('out')) t.hidden = true; }, 210); }, 3000);
   tg?.HapticFeedback?.notificationOccurred(err ? 'error' : 'success');
 }
 
@@ -54,15 +69,15 @@ const avatar = (p) => `<span class="yt-av" style="background:hsl(${hue(p.categor
 // ---------- components (YouTube-style) ----------
 function thumb(p, { small = false } = {}) {
   return `<div class="yt-thumb" data-vid="${esc(p.video)}" ${small ? '' : `style="--ar:${clampAr(p.aspect)}" data-known="${p.aspect ? 1 : 0}"`}>
-    <span class="bgb" style="background-image:url('${esc(p.poster)}')"></span><img src="${esc(p.poster)}" alt="" loading="lazy">
+    <span class="bgb" style="background-image:url('${esc(p.poster)}')"></span><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">
     <span class="yt-play">${ic('play')}</span>
     ${small ? '' : '<span class="yt-badge l">▶ NAMUNA</span>'}
     ${p.owned ? '<span class="yt-badge r mint">✓ Sizniki</span>' : `<span class="yt-badge r tnum">${STAR} ${fmt(p.price_stars)}</span>`}
   </div>`;
 }
-function shortsCard(p) {
-  return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="background-image:url('${esc(p.poster)}')">
-    <span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
+function shortsCard(p, i = 0) {
+  return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="--i:${Math.min(i, 10)}">
+    <img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async"><span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
     <div class="txt"><b>${esc(p.name)}</b><span>${esc(p.category)} · v${esc(p.version)}</span></div></article>`;
 }
 const emptyBox = (icon, title, text) => `<div class="empty glass">${ic(icon)}<b>${esc(title)}</b><span>${esc(text)}</span></div>`;
@@ -99,17 +114,24 @@ function renderHeader() {
   $('#hBalV').textContent = fmt(state.me.balance);
   const n = owned().length; const c = $('#hCount'); c.hidden = !n; c.textContent = n;
   $$('.dock button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.tab));
+  $('.dock').style.setProperty('--i', Math.max(0, ['catalog', 'mine', 'profile'].indexOf(state.tab)));
 }
+const settleImages = () => $$('img.ph').forEach((i) => { if (i.complete) i.classList.add('ld'); });
 function render() {
   stopPreview();
+  const y = window.scrollY;
   const views = { catalog: viewCatalog, mine: viewMine, profile: viewProfile };
-  $('#main').innerHTML = state.loaded ? views[state.tab]() : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
-  renderHeader(); wireDynamic();
+  const main = $('#main');
+  const first = !state.rendered && state.loaded;
+  main.innerHTML = state.loaded ? views[state.tab]() : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
+  if (first) { state.rendered = true; restart(main, 'page-in'); }
+  renderHeader(); wireDynamic(); settleImages();
+  if (y) window.scrollTo(0, y);
 }
 function renderList() {
   stopPreview();
   const items = filtered();
-  $('#plist').innerHTML = listHtml(items);
+  $('#plist').innerHTML = listHtml(items); settleImages();
   const cnt = $('#cnt'); if (cnt) cnt.textContent = `${items.length} ta plagin`;
   const ch = $('#chips'); if (ch) ch.outerHTML = chipsBar();
 }
@@ -213,8 +235,18 @@ function initPlayer(box) {
   v.play().catch(() => {});
 }
 
+const tabScroll = {}; let navTok = 0;
 function setTab(t) {
-  closeSheet(); state.tab = t; render(); window.scrollTo({ top: 0 });
+  if (t === state.tab && $('#sheet').hidden) { window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' }); return; }
+  tabScroll[state.tab] = window.scrollY;
+  closeSheet(); stopPreview();
+  state.tab = t; renderHeader();            // the dock indicator slides right away
+  const tok = ++navTok; const main = $('#main');
+  main.classList.add('leaving');
+  setTimeout(() => {
+    if (tok !== navTok) return;
+    render(); main.classList.remove('leaving'); restart(main, 'page-in'); window.scrollTo(0, tabScroll[t] || 0);
+  }, reduceMotion ? 0 : 110);
   tg?.HapticFeedback?.selectionChanged();
 }
 
@@ -248,17 +280,17 @@ function openProduct(id) {
       <div class="rel"><h4>Keyingi plaginlar</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(r.category)}</p><p class="pr tnum">${r.owned ? 'Sotib olingan ✓' : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
     </div></div>`;
   buyBar(p);
-  $('#sheet').hidden = false; $('#sBody').scrollTop = 0;
+  showAnimated($('#sheet')); document.body.classList.add('lock'); $('#sBody').scrollTop = 0;
   const v = $('#vid'); initPlayer($('#pbox'));
   // the file itself is the source of truth for its shape: correct the layout once its size is known
   v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) { const a = clampAr(v.videoWidth / v.videoHeight); $('#pbox').style.setProperty('--ar', a); $('#pwrap').classList.toggle('vert', a < 1); } });
   tg?.BackButton?.show(); tg?.HapticFeedback?.impactOccurred('light');
 }
 function closeSheet() {
-  if ($('#sheet').hidden) return;
+  if ($('#sheet').hidden || $('#sheet').classList.contains('closing')) return;
   const v = $('#vid'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
   if (document.fullscreenElement) document.exitFullscreen?.();
-  $('#sheet').hidden = true; state.open = null; $('#pay').hidden = true; tg?.BackButton?.hide();
+  hideAnimated($('#sheet')); document.body.classList.remove('lock'); state.open = null; closePay(); tg?.BackButton?.hide();
 }
 
 // ---------- payment ----------
@@ -269,13 +301,15 @@ function openPay(p) {
     ${canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} Balans bilan</b><small>Balansingiz: ${fmt(state.me.balance)} so'm</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     ${state.payments.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} Karta orqali</b><small>Chek yuborasiz, admin tasdiqlaydi</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
-  $('#pay').hidden = false;
+  showAnimated($('#pay'));
 }
 async function refresh() {
   const d = await api('/api/state');
+  const sig = JSON.stringify([d.products, d.payments, d.me, d.user]);
+  const changed = sig !== state.sig; state.sig = sig;
   Object.assign(state, { products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true });
   if (state.cat !== 'Hammasi' && !cats().includes(state.cat)) state.cat = 'Hammasi';
-  if (!state.open) render(); else { renderHeader(); state.open = state.products.find((x) => x.id === state.open.id) || null; if (state.open) buyBar(state.open); }
+  if (!state.open) { if (changed || !state.rendered) render(); else renderHeader(); } else { renderHeader(); state.open = state.products.find((x) => x.id === state.open.id) || null; if (state.open) buyBar(state.open); }
 }
 async function waitOwned(id) {
   for (let i = 0; i < 25; i++) {
@@ -293,7 +327,7 @@ async function payStars(p, btn) {
     tg.openInvoice(link, async (status) => {
       btn.disabled = false;
       if (status === 'paid') {
-        $('#pay').hidden = true; toast("To'lov qabul qilindi! Fayl botga yuborilmoqda…");
+        closePay(); toast("To'lov qabul qilindi! Fayl botga yuborilmoqda…");
         if (!(await waitOwned(p.id))) toast("To'lov o'tdi, fayl bot chatida bo'ladi. Biroz kuting.");
       } else if (status === 'failed') toast("To'lov amalga oshmadi", true);
     });
@@ -301,7 +335,7 @@ async function payStars(p, btn) {
 }
 async function payBalance(p, btn) {
   btn.disabled = true;
-  try { await api('/api/buy/balance', { id: p.id }); $('#pay').hidden = true; toast("Balansdan to'landi! Fayl botga yuborilmoqda…"); await waitOwned(p.id); }
+  try { await api('/api/buy/balance', { id: p.id }); closePay(); toast("Balansdan to'landi! Fayl botga yuborilmoqda…"); await waitOwned(p.id); }
   catch (e) { btn.disabled = false; toast(e.message, true); }
 }
 async function payCard(p, btn) {
@@ -326,7 +360,7 @@ document.addEventListener('click', async (e) => {
     const p = state.products.find((q) => q.id === x.dataset.id); if (!p) return;
     return ({ stars: payStars, balance: payBalance, card: payCard }[x.dataset.pay])(p, x);
   }
-  if (t.closest('[data-payclose]') || t.id === 'pay') { $('#pay').hidden = true; return; }
+  if (t.closest('[data-payclose]') || t.id === 'pay') { closePay(); return; }
   if (t.closest('[data-tobot]')) { tg ? tg.close() : null; return; }
   if ((x = t.closest('[data-buy]'))) { const p = state.products.find((q) => q.id === x.dataset.buy); if (p) openPay(p); return; }
   if ((x = t.closest('[data-dl]'))) { download(Number(x.dataset.dl)); return; }
@@ -352,6 +386,8 @@ document.addEventListener('click', async (e) => {
   }
   if ((x = t.closest('[data-open]'))) { openProduct(x.dataset.open); }
 });
+document.addEventListener('load', (e) => { if (e.target.classList?.contains('ph')) e.target.classList.add('ld'); }, true);
+document.addEventListener('error', (e) => { if (e.target.classList?.contains('ph')) e.target.classList.add('ld'); }, true);
 // feed cards without a stored aspect take it from the poster once it has loaded
 document.addEventListener('load', (e) => {
   const i = e.target;
