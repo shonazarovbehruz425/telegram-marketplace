@@ -18,9 +18,10 @@ export function createBot({ db, tg, core, env }) {
 
   function caption(p, owned) {
     const feats = p.features.map((f) => `✅ ${esc(f)}`).join('\n');
-    const tail = owned ? '✔️ <b>Siz sotib olgansiz</b>' : priceLine(p);
-    let c = `<b>${esc(p.name)}</b> · v${p.version}\n<i>${esc(p.tagline)}</i>\n\n${esc(p.description)}\n\n${feats}\n\n${tail}`;
-    if (c.length > 1000) c = `<b>${esc(p.name)}</b> · v${p.version}\n<i>${esc(p.tagline)}</i>\n\n${feats}\n\n${tail}`;
+    const tail = owned ? '✔️ <b>Siz sotib olgansiz</b>' : `💰 <b>⭐ ${fmt(p.price_stars)}</b> Stars  yoki  <b>${fmt(p.price_uzs)}</b> so'm`;
+    const head = `🎬 <b>${esc(p.name)}</b> · <i>v${p.version}</i>\n<i>${esc(p.tagline)}</i>`;
+    let c = `${head}\n\n<blockquote>${esc(p.description)}</blockquote>\n\n<b>Nimalar bor:</b>\n<blockquote>${feats}</blockquote>\n\n${tail}`;
+    if (c.length > 1000) c = `${head}\n\n<b>Nimalar bor:</b>\n<blockquote>${feats}</blockquote>\n\n${tail}`;
     return c;
   }
 
@@ -69,7 +70,7 @@ export function createBot({ db, tg, core, env }) {
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: base } }]);
     rows.push(backRow('home'));
-    return { text: `📦 <b>Plaginlar katalogi</b> (${all.length} ta)\nBirini tanlang - namuna videosi va narxi ko'rsatiladi.`, markup: { inline_keyboard: rows } };
+    return { text: `📦 <b>Plaginlar katalogi</b> · ${all.length} ta\n<i>Birini tanlang - namuna video va narx chiqadi.</i>`, markup: { inline_keyboard: rows } };
   }
 
   async function sendCatalog(chatId, userId, page = 0, editMsg = null) {
@@ -83,7 +84,7 @@ export function createBot({ db, tg, core, env }) {
     if (!paid.length) return send(chatId, 'Sizda hali xaridlar yo\'q.', { reply_markup: { inline_keyboard: [[{ text: '📦 Katalog', callback_data: 'pg:0' }], backRow('home')] } });
     const rows = paid.map((o) => [{ text: `⬇️ ${core.product(o.product_id)?.name || o.product_id}`, callback_data: `dl:${o.id}` }]);
     rows.push(backRow('pf'));
-    return send(chatId, `🧾 <b>Xaridlaringiz</b> (${paid.length})\nFaylni qayta olish uchun tanlang:`, { reply_markup: { inline_keyboard: rows } });
+    return send(chatId, `🧾 <b>Xaridlaringiz</b> · ${paid.length} ta\n<i>Faylni qayta olish uchun tanlang:</i>`, { reply_markup: { inline_keyboard: rows } });
   }
 
   // ---------- home / profile / referral ----------
@@ -94,7 +95,7 @@ export function createBot({ db, tg, core, env }) {
     rows.push([{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '👤 Profil', callback_data: 'pf' }]);
     rows.push([{ text: '🧾 Xaridlarim', callback_data: 'my' }]);
     return {
-      text: `Salom, <b>${esc(firstName)}</b>! 👋\n\n🎬 Bu yerda <b>${core.products().length} ta AI video plagini</b> sotiladi (Claude, Codex, Antigravity va boshqalar uchun).\nHar bir plagin uchun <b>namuna video</b> bor - ko'rib, ishonch hosil qilib sotib oling.\n\n⭐ Telegram Stars yoki 💳 karta orqali to'lang - fayl darhol yuboriladi.\n👥 Do'stlaringizni taklif qiling - ular xarid qilsa, balansingizga ${core.refPercent()}% bonus tushadi.`,
+      text: `👋 Salom, <b>${esc(firstName)}</b>!\n\n🎬 <b>AI video plaginlar do'koni</b>\n<blockquote>Claude, Codex va Antigravity uchun <b>${core.products().length} ta</b> tayyor plagin.\nHar birining <i>namuna videosi</i> bor - ko'ring, keyin sotib oling.</blockquote>\n\n⭐ <i>Telegram Stars yoki karta bilan to'lang - fayl darhol keladi.</i>\n👥 <i>Do'st taklif qiling: u xarid qilsa, balansingizga ${core.refPercent()}% tushadi.</i>`,
       markup: { inline_keyboard: rows },
     };
   }
@@ -105,15 +106,15 @@ export function createBot({ db, tg, core, env }) {
     const link = refLink(p.referral_code);
     const plugins = p.purchased_plugins ? p.purchased_plugins.split(', ').map((n) => `  • ${esc(n)}`).join('\n') : '  -';
     const text = `👤 <b>Profil</b>\n\n`
-      + `Ism: <b>${esc(`${p.first_name} ${p.last_name || ''}`.trim())}</b>\n`
-      + `Username: ${p.username ? '@' + esc(p.username) : '-'}\n`
+      + `<blockquote><b>${esc(`${p.first_name} ${p.last_name || ''}`.trim())}</b>\n`
+      + `${p.username ? '@' + esc(p.username) : '<i>username yo\'q</i>'}\n`
       + `ID: <code>${p.telegram_id}</code>\n`
-      + `📱 Telefon: ${p.phone ? `<code>${esc(p.phone)}</code> ${p.phone_verified ? '✅' : ''}` : 'ulanmagan'}\n\n`
-      + `💰 Balans: <b>${fmt(p.balance_uzs)} so'm</b>\n`
-      + `🛍 Xaridlar: <b>${p.purchases_count}</b>\n${plugins}\n\n`
-      + `👥 Referal: <b>${p.referrals_count}</b> do'st · daromad <b>${fmt(p.referral_earned)} so'm</b>\n`
-      + `🔗 Sizning havolangiz:\n<code>${link}</code>\n`
-      + `<i>Do'stingiz shu havola orqali kirib plagin sotib olsa, siz ${core.refPercent()}% bonus olasiz.</i>`;
+      + `📱 ${p.phone ? `<code>${esc(p.phone)}</code>${p.phone_verified ? ' ✅' : ''}` : '<i>telefon ulanmagan</i>'}</blockquote>\n\n`
+      + `💰 <b>Balans: ${fmt(p.balance_uzs)} so'm</b>\n\n`
+      + `🛍 <b>Xaridlar</b> (${p.purchases_count})\n<blockquote>${p.purchased_plugins ? p.purchased_plugins.split(', ').map((n) => `• ${esc(n)}`).join('\n') : '<i>hali yo\'q</i>'}</blockquote>\n\n`
+      + `👥 <b>Referal</b>: ${p.referrals_count} do'st · ${fmt(p.referral_earned)} so'm\n`
+      + `<blockquote><code>${link}</code></blockquote>\n`
+      + `<i>Do'stingiz shu havola orqali plagin sotib olsa, siz ${core.refPercent()}% bonus olasiz.</i>`;
     const rows = [
       [{ text: p.phone ? '📱 Raqamni yangilash' : '📱 Raqamni ulashish', callback_data: 'ph' }],
       [{ text: '🔗 Do\'stlarga yuborish', url: `https://t.me/share/url?url=${enc(link)}&text=${enc('AI video plaginlar do\'koni 🎬 - namuna videolarni ko\'ring:')}` }],
@@ -126,18 +127,18 @@ export function createBot({ db, tg, core, env }) {
   async function refsView(userId) {
     const [list, hist, p] = await Promise.all([db.referralList(userId), db.balanceHistory(userId, 8), db.profile(userId)]);
     const names = list.length
-      ? list.map((r) => `  • ${esc(r.first_name || 'Foydalanuvchi')}${r.username ? ' @' + esc(r.username) : ''} - ${fmt(r.total_bonus)} so'm`).join('\n')
-      : '  Hali hech kim yo\'q';
+      ? list.map((r) => `• ${esc(r.first_name || 'Foydalanuvchi')}${r.username ? ' @' + esc(r.username) : ''} - <b>${fmt(r.total_bonus)}</b> so'm`).join('\n')
+      : '<i>Hali hech kim yo\'q</i>';
     const types = { topup: 'To\'ldirish', referral: 'Referal', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin' };
-    const h = hist.length ? hist.map((t) => `  ${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} - ${types[t.type] || t.type}`).join('\n') : '  Harakatlar yo\'q';
+    const h = hist.length ? hist.map((t) => `${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} - ${types[t.type] || t.type}`).join('\n') : '<i>Harakatlar yo\'q</i>';
     return {
-      text: `👥 <b>Referallar</b>: ${p.referrals_count} ta, jami <b>${fmt(p.referral_earned)} so'm</b>\n${names}\n\n🧮 <b>Balans tarixi</b> (so'nggi)\n${h}\n\n💰 Hozirgi balans: <b>${fmt(p.balance_uzs)} so'm</b>`,
+      text: `👥 <b>Referallar</b>: ${p.referrals_count} ta · jami <b>${fmt(p.referral_earned)} so'm</b>\n<blockquote>${names}</blockquote>\n\n🧮 <b>Balans tarixi</b>\n<blockquote>${h}</blockquote>\n\n💰 <b>Hozirgi balans: ${fmt(p.balance_uzs)} so'm</b>`,
       markup: { inline_keyboard: [backRow('pf')] },
     };
   }
 
   const phoneKeyboard = { keyboard: [[{ text: '📱 Raqamni ulashish', request_contact: true }], [{ text: 'Bekor qilish' }]], resize_keyboard: true, one_time_keyboard: true };
-  const askPhone = (chat) => send(chat, '📱 Buyurtmalar va yordam uchun telefon raqamingizni ulashing. Quyidagi tugmani bosing (raqam faqat do\'kon admini uchun saqlanadi, ixtiyoriy).', { reply_markup: phoneKeyboard });
+  const askPhone = (chat) => send(chat, '📱 <b>Telefon raqamingizni ulashing</b>\n<blockquote>Buyurtma va yordam uchun kerak. Faqat do\'kon admini ko\'radi.</blockquote>\n<i>Ixtiyoriy - pastdagi tugmani bosing.</i>', { reply_markup: phoneKeyboard });
 
   async function sendStart(msg) {
     const v = homeView(msg.from.first_name);

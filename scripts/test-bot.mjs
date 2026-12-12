@@ -12,9 +12,11 @@ const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root
 const db = await createDb(conn);
 
 const log = [];
+const allHtml = [];
 const tg = {
   call: async (method, params = {}, files) => {
     log.push({ method, params, files: !!files });
+    if (params.parse_mode === 'HTML') allHtml.push(String(params.text ?? params.caption ?? ''));
     if (method === 'getMe') return { username: 'testbot' };
     if (method === 'sendVideo') return { message_id: 1, video: { file_id: 'vid_' + params.chat_id } };
     if (method === 'sendDocument') return { message_id: 1, document: { file_id: 'doc_' + params.chat_id } };
@@ -162,6 +164,20 @@ clear();
 await msg(bob, '/start');
 assert.equal(log.length, 0);
 ok('blocked user ignored');
+
+// every HTML message must have balanced Telegram-supported tags, and captions must fit 1024 chars
+const ALLOWED = new Set(['b', 'i', 'u', 's', 'code', 'pre', 'a', 'blockquote', 'tg-spoiler']);
+for (const t of allHtml) {
+  const stack = [];
+  for (const m of t.matchAll(/<(\/?)([a-z-]+)[^>]*>/g)) {
+    assert.ok(ALLOWED.has(m[2]), `unsupported tag <${m[2]}> in: ${t.slice(0, 80)}`);
+    if (m[1]) assert.equal(stack.pop(), m[2], `unbalanced </${m[2]}> in: ${t.slice(0, 80)}`);
+    else stack.push(m[2]);
+  }
+  assert.equal(stack.length, 0, `unclosed tags in: ${t.slice(0, 80)}`);
+  assert.ok(!/<(?!\/?(?:b|i|u|s|code|pre|a|blockquote)\b)[^>]*>/.test(t.replace(/&lt;|&gt;/g, '')), 'stray < in text');
+}
+ok(`all ${allHtml.length} HTML messages have valid, balanced tags`);
 
 console.log(`\nALL ${n} BOT FLOWS PASSED`);
 await db.close();

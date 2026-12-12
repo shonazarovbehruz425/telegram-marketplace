@@ -116,7 +116,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
 
   function cardInstructions(order) {
     const p = product(order.product_id);
-    return `💳 <b>Karta orqali to'lov</b>\n\n📦 ${esc(p.name)} v${p.version}\n💰 Summa: <b>${fmt(order.amount)} so'm</b>\n🧾 Buyurtma: <b>#${order.id}</b>\n\n${esc(cardText())}\n\n1️⃣ Yuqoridagi kartaga <b>${fmt(order.amount)} so'm</b> o'tkazing.\n2️⃣ To'lov chekining <b>rasmini (skrinshot)</b> shu chatga yuboring.\n3️⃣ Admin tasdiqlagach fayl avtomatik yuboriladi.`;
+    return `💳 <b>Karta orqali to'lov</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i>\n💰 Summa: <b>${fmt(order.amount)} so'm</b>\n🧾 Buyurtma: <b>#${order.id}</b>\n\n<blockquote>${esc(cardText())}</blockquote>\n\n<b>Qanday to'lanadi:</b>\n1️⃣ Kartaga <b>${fmt(order.amount)} so'm</b> o'tkazing\n2️⃣ <b>Chek rasmini</b> shu chatga yuboring\n3️⃣ Admin tasdiqlaydi - fayl avtomatik keladi\n\n<i>Odatda bir necha daqiqa ketadi.</i>`;
   }
 
   // ---------- delivery ----------
@@ -127,8 +127,8 @@ export function createCore({ db, tg, env, root, r2 = null }) {
     const base = httpsUrl();
     const link = base ? `${base}/dl/${token}` : '';
     const sizeMb = (p.size / 1048576).toFixed(1);
-    let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> v${p.version} (${sizeMb} MB)\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b> zipni oching va ichidagi <code>INSTALL.md</code> / <code>README.md</code> bo'yicha o'rnating (yoki shu fayllarni AI agentingizga ko'rsating).`;
-    if (link) text += `\n\n⬇️ Yuklab olish havolasi 7 kun amal qiladi (10 martagacha).`;
+    let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i> · ${sizeMb} MB\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b>\n<blockquote>1. Zipni oching\n2. Ichidagi <code>INSTALL.md</code> yoki <code>README.md</code> ni o'qing\n3. Yoki shu faylni AI agentingizga ko'rsating</blockquote>`;
+    if (link) text += `\n\n⬇️ <i>Havola 7 kun amal qiladi (10 martagacha).</i>`;
     const kb = { inline_keyboard: [...(link ? [[{ text: '⬇️ Yuklab olish', url: link }]] : []), [{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '🧾 Xaridlarim', callback_data: 'my' }]] };
     let sent = false;
     if (p.size <= DOC_LIMIT) {
@@ -165,7 +165,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
     if (r?.bonus > 0 && r.referrerId) {
       const o = r.order;
       const p = o && product(o.product_id);
-      await tgSafe('sendMessage', { chat_id: r.referrerId, parse_mode: 'HTML', text: `💸 <b>Referal bonus!</b>\nDo'stingiz ${p ? esc(p.name) : 'plagin'} sotib oldi.\nBalansingizga <b>+${fmt(r.bonus)} so'm</b> tushdi.` });
+      await tgSafe('sendMessage', { chat_id: r.referrerId, parse_mode: 'HTML', text: `💸 <b>Referal bonus!</b>\n<blockquote>Do'stingiz <b>${p ? esc(p.name) : 'plagin'}</b> sotib oldi.</blockquote>\nBalansingizga <b>+${fmt(r.bonus)} so'm</b> tushdi.` });
     }
   }
 
