@@ -368,3 +368,17 @@ body.lock{overflow:hidden}
 .me-id{display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:2px 10px;border:1.5px solid var(--ink);border-radius:999px;background:rgba(255,255,255,.7);font:600 12px/16px var(--f-mono)}
 .me-id .ic{width:13px;height:13px}
 .me-id:active{transform:scale(.96)}
+
+/* ---------- compact referral card ---------- */
+.ref-card{gap:10px;padding:12px 14px}
+.ref-h{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ref-h h3{margin:0;font:800 17px/22px var(--f-head)}
+.ref-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ref-stats>div{padding:7px 10px;border:1.5px solid var(--ink);border-radius:14px;background:rgba(255,255,255,.6)}
+.ref-stats b{display:block;font:800 16px/20px var(--f-head)}
+.ref-stats span{display:block;font:600 11px/14px var(--f-body);color:var(--var)}
+.ref-note{margin:0;font:500 12.5px/17px var(--f-body);color:var(--var)}
+.ref-link{display:flex;align-items:center;gap:6px;padding:4px 4px 4px 10px;border:2px dashed var(--ink);border-radius:14px;background:rgba(255,255,255,.55)}
+.ref-link code{flex:1;min-width:0;font:600 11.5px/16px var(--f-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ref-link button{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--ink);color:var(--yellow)}
+.ref-link button:active{transform:scale(.92)}

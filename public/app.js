@@ -129,11 +129,11 @@ function viewProfile() {
       <div><div class="kv"><span>Telefon</span><b>${m.phone ? esc(m.phone) + (m.phone_verified ? ' ✓' : '') : 'ulanmagan'}</b></div>
       <div class="kv"><span>Xaridlar</span><b class="tnum">${owned().length} ta</b></div></div>
       ${m.phone ? '' : `<button class="btn-yellow btn-block" id="getPhone">${ic('phone', 'sm')}Raqamni ulashish</button>`}</article>
-    <article class="card glass"><div class="sec-h"><h2 style="font-size:20px">Referal dasturi</h2><span class="tag">${r.percent ?? 10}% bonus</span></div>
-      <div class="kv"><span>Taklif qilinganlar</span><b class="tnum">${r.count || 0}</b></div><div class="kv"><span>Daromad</span><b class="tnum">${fmt(r.earned || 0)} so'm</b></div>
-      <p class="note">Do'stingiz havolangiz orqali plagin sotib olsa, balansingizga ${r.percent ?? 10}% tushadi. Balans bilan keyingi plaginlarni sotib olasiz.</p>
-      <div class="reflink">${esc(r.link || '')}</div>
-      <div class="row-btns"><button class="btn-glass" data-copy>${ic('copy', 'sm')}Nusxalash</button><button class="btn-ink" data-share>${ic('share', 'sm')}Ulashish</button></div></article>
+    <article class="card glass ref-card"><div class="ref-h"><h3>Referal dasturi</h3><span class="tag">${r.percent ?? 10}% bonus</span></div>
+      <div class="ref-stats"><div><b class="tnum">${r.count || 0}</b><span>Taklif qilinganlar</span></div><div><b class="tnum">${fmt(r.earned || 0)} so'm</b><span>Daromad</span></div></div>
+      <p class="ref-note">Do'stingiz havolangiz orqali plagin sotib olsa, balansingizga ${r.percent ?? 10}% tushadi.</p>
+      <div class="ref-link"><code>${esc(String(r.link || '').replace(/^https?:\/\//, ''))}</code><button data-copy aria-label="Nusxalash">${ic('copy', 'sm')}</button></div>
+      <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}Do'stlarga ulashish</button></article>
     ${faqHtml()}`;
 }
 
