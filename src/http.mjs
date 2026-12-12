@@ -91,7 +91,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       id: p.id, name: p.name, category: p.category, version: p.version, tagline: p.tagline, description: p.description,
       features: p.features, price_stars: p.price_stars, price_uzs: p.price_uzs, size: p.size,
       video: `/media/${p.id}.mp4?v=${p.mediaVer || p.size}`, poster: `/media/${p.id}.jpg?v=${p.mediaVer || p.size}`,
-      owned: !!paid, orderId: paid?.id || null,
+      aspect: p.aspect || 0, owned: !!paid, orderId: paid?.id || null,
     };
   };
 

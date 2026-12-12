@@ -11,6 +11,7 @@ import { createBot } from '../src/bot.mjs';
 import { createHttp } from '../src/http.mjs';
 import { createAdmin } from '../src/admin.mjs';
 import { createStorage } from '../src/storage.mjs';
+import { imageSize, aspectOf } from '../src/imgsize.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
@@ -260,6 +261,29 @@ ok('dashboard and broadcast');
   assert.equal((await call('/products/my-new-plugin', { name: 'x' })).status, 400, 'name too short');
   assert.equal((await call('/products/nope-nope', { name: 'Zzzz' })).status, 404);
   ok('edit all fields, replace video (old file deleted), validation');
+
+  // ---- video shape (9:16 / 16:9 / 4:3) is stored and exposed ----
+  {
+    const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+    const png = (w, h) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), u32(13), Buffer.from('IHDR'), u32(w), u32(h), Buffer.from([8, 2, 0, 0, 0]), Buffer.alloc(8)]);
+    const jpg = (w, h) => { const sof = Buffer.alloc(19); sof[0] = 0xff; sof[1] = 0xc0; sof.writeUInt16BE(17, 2); sof[4] = 8; sof.writeUInt16BE(h, 5); sof.writeUInt16BE(w, 7); return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]), Buffer.alloc(14), sof, Buffer.alloc(20)]); };
+    assert.deepEqual(imageSize(png(720, 1280)), { w: 720, h: 1280 });
+    assert.deepEqual(imageSize(jpg(1280, 720)), { w: 1280, h: 720 });
+    assert.equal(aspectOf(png(720, 1280)), 0.563); assert.equal(aspectOf(jpg(1280, 720)), 1.778); assert.equal(aspectOf(jpg(640, 480)), 1.333);
+    assert.equal(aspectOf(Buffer.from('not an image at all, just some bytes here..')), null);
+
+    const kz = await upload('package', 'v.zip', zipBytes), km = await upload('preview', 'v.mp4', mp4Bytes), kp = await upload('poster', 'v.png', png(720, 1280));
+    const mk = await call('/products', { ...body, id: 'vertical-demo', name: 'Vertical Demo', package_key: kz, preview_key: km, poster_key: kp });
+    assert.equal(mk.status, 200, JSON.stringify(mk.body));
+    assert.equal(core.product('vertical-demo').aspect, 0.563, 'aspect taken from the poster (9:16)');
+    assert.equal((await call('/products/vertical-demo', { aspect: 1.333 })).status, 200);
+    assert.equal(core.product('vertical-demo').aspect, 1.333, 'client-measured video aspect (4:3) wins');
+    assert.equal((await call('/products/vertical-demo', { aspect: 9 })).status, 400);
+    assert.equal((await call('/products')).body.find((x) => x.id === 'vertical-demo').aspect, 1.333);
+    assert.equal(core.product('my-new-plugin').aspect, 0, 'unknown shape stays 0 (client measures it)');
+    assert.equal(core.product('stickman-studio').aspect > 0, true, 'legacy products: shape read from their poster file');
+    ok('video aspect ratio detected (png/jpeg), stored, validated, exposed');
+  }
 
   // archive, then delete rules
   assert.equal((await call('/products/my-new-plugin', { active: false })).status, 200);

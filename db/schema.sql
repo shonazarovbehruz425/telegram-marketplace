@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS products (
   preview_key TEXT,        -- sample video
   preview_size BIGINT,
   poster_key  TEXT,        -- video poster image
+  aspect      REAL,        -- video width / height (9:16 = 0.5625, 16:9 = 1.778, 4:3 = 1.333)
   custom      BOOLEAN NOT NULL DEFAULT FALSE,   -- created from the admin panel
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -60,6 +61,7 @@ ALTER TABLE products ADD COLUMN IF NOT EXISTS pkg_name TEXT;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS preview_key TEXT;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS preview_size BIGINT;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS poster_key TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS aspect REAL;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS custom BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 

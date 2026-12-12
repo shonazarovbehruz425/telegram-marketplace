@@ -348,7 +348,7 @@ function makePoster(file) {
   return new Promise((resolve) => {
     const v = document.createElement('video'); const u = URL.createObjectURL(file);
     v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.src = u;
-    const done = (b) => { URL.revokeObjectURL(u); resolve(b ? new File([b], 'poster.jpg', { type: 'image/jpeg' }) : null); };
+    const done = (b) => { const ratio = v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : 0; URL.revokeObjectURL(u); if (!b) return resolve(null); const f = new File([b], 'poster.jpg', { type: 'image/jpeg' }); f.aspect = ratio; resolve(f); };
     v.onloadedmetadata = () => { v.currentTime = Math.min(1.5, (v.duration || 2) / 2); };
     v.onseeked = () => {
       const w = Math.min(540, v.videoWidth || 540); const h = Math.round((w * (v.videoHeight || 720)) / (v.videoWidth || 540));
@@ -428,7 +428,7 @@ async function onFilePicked(kind, file) {
     $('#cur-preview').innerHTML = `<video controls preload="metadata" playsinline src="${blobUrl}"></video>`;
     if (!ed.posterPicked) {
       const pf = await makePoster(file);
-      if (pf && ed) { ed.files.poster = pf; ed.keys.poster = null; const u = URL.createObjectURL(pf); ed.blobs.push(u); $('#cur-poster').innerHTML = `<img alt="" src="${u}">`; $('#nm-poster').textContent = 'Videodan avtomatik olindi'; }
+      if (pf && ed) { ed.aspect = pf.aspect || 0; ed.files.poster = pf; ed.keys.poster = null; const u = URL.createObjectURL(pf); ed.blobs.push(u); $('#cur-poster').innerHTML = `<img alt="" src="${u}">`; $('#nm-poster').textContent = 'Videodan avtomatik olindi'; }
     }
   } else if (kind === 'poster') { ed.posterPicked = true; $('#cur-poster').innerHTML = `<img alt="" src="${blobUrl}">`; }
   else $('#cur-package').innerHTML = `<code>${esc(file.name)}</code> · ${sizeOf(file.size)} <span class="tag acc">yuklanishi kutilmoqda</span>`;
@@ -459,6 +459,7 @@ async function saveEditor(form) {
     if (ed.keys.package) body.package_key = ed.keys.package;
     if (ed.keys.preview) body.preview_key = ed.keys.preview;
     if (ed.keys.poster) body.poster_key = ed.keys.poster;
+    if (ed.files.preview && ed.aspect) body.aspect = Math.round(ed.aspect * 1000) / 1000;
     btn.textContent = 'Tekshirilmoqda…';
     await api(ed.isNew ? '/products' : `/products/${ed.id}`, body);
     toast(ed.isNew ? "Mahsulot qo'shildi" : 'Saqlandi');

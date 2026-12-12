@@ -229,3 +229,11 @@ input,textarea{font:inherit;color:inherit}
 .sheet-top{display:none}
 .sheet-body{padding:0 16px 24px;gap:14px}
 .sheet .back-fab{position:absolute;z-index:8;top:10px;left:10px}
+
+/* ---------- aspect-aware video frames (9:16, 16:9, 4:3 ...) ---------- */
+.yt-thumb{--ar:1.7778;aspect-ratio:var(--ar);width:min(100%,calc(72vh * var(--ar)));align-self:center;margin-left:auto;margin-right:auto}
+.rel-i .yt-thumb{width:46%;margin:0}
+.watch .pwrap{background:#000;display:flex;justify-content:center;position:sticky;top:0;z-index:5}
+.watch .pwrap.vert{position:relative}
+.watch .player{--ar:1.7778;position:static;aspect-ratio:var(--ar);width:min(100%,calc(62vh * var(--ar)));border:0;border-radius:0;box-shadow:none;background:#000}
+.watch .player video{width:100%;height:100%;max-height:none;object-fit:contain}

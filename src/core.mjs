@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { aspectOf } from './imgsize.mjs';
 
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 export const fmt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
@@ -90,8 +91,20 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
       previewFile: !hasUp && hasLegacy ? legacyPrev : '',
       posterFile: !hasUp && hasLegacy ? legacyPoster : '',
       previewSize: Number(row.preview_size) || 0,
+      aspect: Number(row.aspect) || (!hasUp && hasLegacy ? fileAspect(legacyPoster) : 0) || 0,
       mediaVer: Math.floor(new Date(row.updated_at || 0).getTime() / 1000),
     };
+  }
+  // aspect ratio of a local poster file (read once per file version)
+  const aspectCache = new Map();
+  function fileAspect(file) {
+    try {
+      const mt = fs.statSync(file).mtimeMs; const hit = aspectCache.get(file);
+      if (hit && hit.mt === mt) return hit.a;
+      const fd = fs.openSync(file, 'r'); const buf = Buffer.alloc(65536); const n = fs.readSync(fd, buf, 0, 65536, 0); fs.closeSync(fd);
+      const a = aspectOf(buf.subarray(0, n)) || 0;
+      aspectCache.set(file, { mt, a }); return a;
+    } catch { return 0; }
   }
   const allProducts = () => db.allProducts().map((r) => product(r.id)).filter(Boolean);
   const products = () => allProducts().filter((p) => p.available);

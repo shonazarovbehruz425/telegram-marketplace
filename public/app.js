@@ -44,12 +44,14 @@ function filtered() {
   const q = state.q.trim().toLowerCase();
   return state.products.filter((p) => (state.cat === 'Hammasi' || p.category === state.cat) && (!q || `${p.name} ${p.tagline} ${p.category}`.toLowerCase().includes(q)));
 }
+// video shape: 9:16 (0.5625) ... 16:9 (1.778) ... 4:3 (1.333); clamped so extreme files still fit the layout
+const clampAr = (a) => Math.min(2.2, Math.max(0.5625, Number(a) || 1.7778));
 const hue = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
 const avatar = (p) => `<span class="yt-av" style="background:hsl(${hue(p.category)} 75% 72%)">${esc((p.name.trim()[0] || 'P').toUpperCase())}</span>`;
 
 // ---------- components (YouTube-style) ----------
 function thumb(p, { small = false } = {}) {
-  return `<div class="yt-thumb" data-vid="${esc(p.video)}">
+  return `<div class="yt-thumb" data-vid="${esc(p.video)}" ${small ? '' : `style="--ar:${clampAr(p.aspect)}" data-known="${p.aspect ? 1 : 0}"`}>
     <span class="bgb" style="background-image:url('${esc(p.poster)}')"></span><img src="${esc(p.poster)}" alt="" loading="lazy">
     <span class="yt-play">${ic('play')}</span>
     ${small ? '' : '<span class="yt-badge l">▶ NAMUNA</span>'}
@@ -177,8 +179,9 @@ function openProduct(id) {
   stopPlay(); state.open = p;
   const rel = state.products.filter((x) => x.id !== p.id && (x.category === p.category || true)).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
   const desc = [p.description, ...(p.features?.length ? ['', ...p.features.map((f) => '✓ ' + f)] : [])].filter((x) => x !== undefined).join('\n');
+  const ar = clampAr(p.aspect);
   $('#sBody').innerHTML = `<div class="watch">
-    <div class="player"><video id="vid" playsinline loop muted controls preload="metadata" poster="${esc(p.poster)}" src="${esc(p.video)}"></video></div>
+    <div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player" id="pbox" style="--ar:${ar}"><video id="vid" playsinline loop muted controls preload="metadata" poster="${esc(p.poster)}" src="${esc(p.video)}"></video></div></div>
     <div class="pad">
       <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${esc(p.category)} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ' · <b>✓ Sizniki</b>' : ''}</p>
         <p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p></div>
@@ -194,6 +197,8 @@ function openProduct(id) {
   buyBar(p);
   $('#sheet').hidden = false; $('#sBody').scrollTop = 0;
   const v = $('#vid'); v.muted = true; v.play().catch(() => {});
+  // the file itself is the source of truth for its shape: correct the layout once its size is known
+  v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) { const a = clampAr(v.videoWidth / v.videoHeight); $('#pbox').style.setProperty('--ar', a); $('#pwrap').classList.toggle('vert', a < 1); } });
   tg?.BackButton?.show(); tg?.HapticFeedback?.impactOccurred('light');
 }
 function closeSheet() {
@@ -294,6 +299,13 @@ document.addEventListener('click', async (e) => {
   }
   if ((x = t.closest('[data-open]'))) { openProduct(x.dataset.open); }
 });
+// feed cards without a stored aspect take it from the poster once it has loaded
+document.addEventListener('load', (e) => {
+  const i = e.target;
+  if (i.tagName !== 'IMG') return;
+  const t = i.closest('.yt-thumb[data-known="0"]');
+  if (t && i.naturalWidth && i.naturalHeight) { t.style.setProperty('--ar', clampAr(i.naturalWidth / i.naturalHeight)); t.dataset.known = '1'; }
+}, true);
 tg?.BackButton?.onClick(closeSheet);
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopPlay(); else if (state.loaded) refresh().catch(() => {}); });
 

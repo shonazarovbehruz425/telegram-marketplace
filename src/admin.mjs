@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fmt } from './core.mjs';
 import { LIMITS, keyKind, isUploadKey } from './storage.mjs';
 import { serveFile } from './http.mjs';
+import { aspectOf } from './imgsize.mjs';
 
 const BASE = '/telegram-plugin';
 const SESSION_TTL = 12 * 3600;
@@ -77,6 +78,11 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (has('price_uzs')) { const n = int(b.price_uzs); if (!(n >= 1000 && n <= 100000000)) return { error: 'So\'m narxi 1 000 dan 100 000 000 gacha bo\'lsin' }; f.price_uzs = n; }
     if (b.active !== undefined) f.active = !!b.active;
     if (b.sort_order !== undefined && b.sort_order !== '') { const n = int(b.sort_order); if (!(n >= 0 && n <= 9999)) return { error: 'Tartib raqami 0-9999' }; f.sort_order = n; }
+    if (b.aspect !== undefined && b.aspect !== '' && b.aspect !== null) {
+      const a = Number(b.aspect);
+      if (!(a >= 0.25 && a <= 4)) return { error: 'Video nisbati noto\'g\'ri' };
+      f.aspect = Math.round(a * 1000) / 1000;
+    }
     return { fields: f };
   }
 
@@ -102,7 +108,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (kind === 'package') {
         Object.assign(fields, { pkg_key: key, pkg_size: head.size, pkg_sha256: await core.storage.sha256(key), pkg_name: key.split('/').pop() });
       } else if (kind === 'preview') Object.assign(fields, { preview_key: key, preview_size: head.size });
-      else fields.poster_key = key;
+      else { fields.poster_key = key; const a = aspectOf(await core.storage.firstBytes(key, 262144)); if (a) fields.aspect = a; }
     }
     return { fields };
   }
@@ -233,7 +239,7 @@ export function createAdmin({ db, core, tg, env, root }) {
         id: p.id, name: p.name, category: p.category, version: p.version, tagline: p.tagline, description: p.description, features: p.features,
         price_stars: p.price_stars, price_uzs: p.price_uzs, active: p.active, available: p.available, hasPreview: p.hasPreview,
         hasPackage: !!(p.packageFile || p.remoteKey), size: p.size, sha256: p.sha256, fileName: p.fileName, custom: p.custom, sort_order: p.sort_order,
-        mediaVer: p.mediaVer, previewSize: p.previewSize, sales: sales.get(p.id) || { n: 0, uzs: 0, stars: 0 },
+        mediaVer: p.mediaVer, aspect: p.aspect, previewSize: p.previewSize, sales: sales.get(p.id) || { n: 0, uzs: 0, stars: 0 },
       })));
     }
     if (route === 'GET /upload/info') {
@@ -286,8 +292,8 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (v.error) return json(res, 400, { error: v.error });
       const files = await finalizeFiles(b, creating);
       if (files.error) return json(res, 400, { error: files.error, field: files.field });
-      if (creating) await db.createProduct({ id, active: true, ...v.fields, ...files.fields });
-      else await db.updateProduct(id, { ...v.fields, ...files.fields });
+      if (creating) await db.createProduct({ id, active: true, ...files.fields, ...v.fields });
+      else await db.updateProduct(id, { ...files.fields, ...v.fields });
       // uploaded files that were replaced are no longer needed (legacy seed files are never deleted)
       for (const col of ['pkg_key', 'preview_key', 'poster_key']) {
         if (files.fields[col] && existing?.[col] && existing[col] !== files.fields[col]) await core.storage.remove(existing[col]);
