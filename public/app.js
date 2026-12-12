@@ -451,6 +451,7 @@ const playerHtml = (p) => `
   <span class="vp-big">${ic('play', 'fill')}</span>
   <i class="vp-spin" hidden></i>
   <button type="button" class="vp-snd">${ic('mute', 'sm')} ${_t('snd_on')}</button>
+  <button type="button" class="vp-x" aria-label="${esc(_t('close'))}">${ic('x', 'sm')}</button>
   <div class="vp-ctl">
     <button type="button" class="vp-p" aria-label="${esc(_t('aria_pp'))}">${ic('pause', 'sm')}</button>
     <div class="vp-bar" role="slider" aria-label="${esc(_t('aria_time'))}"><i class="buf"></i><i class="cur"></i><b class="knob"></b></div>
@@ -458,6 +459,12 @@ const playerHtml = (p) => `
     <button type="button" class="vp-m" aria-label="${esc(_t('aria_vol'))}">${ic('mute', 'sm')}</button>
     <button type="button" class="vp-f" aria-label="${esc(_t('aria_full'))}">${ic('full', 'sm')}</button>
   </div>`;
+// fraction (0..1) along an element's own horizontal axis; the player may be turned 90 degrees in full screen
+function frac(e, el) {
+  const r = el.getBoundingClientRect();
+  const rot = !!el.closest('.vp.rot');
+  return Math.max(0, Math.min(1, rot ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width));
+}
 function initPlayer(box) {
   const v = box.querySelector('video');
   const q = (s) => box.querySelector(s);
@@ -465,7 +472,7 @@ function initPlayer(box) {
   const hap = (k = 'light') => tg?.HapticFeedback?.impactOccurred(k);
   const t2s = (n) => `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`;
   let hideT; let dragging = false;
-  const show = () => { box.classList.add('show'); clearTimeout(hideT); if (!v.paused) hideT = setTimeout(() => box.classList.remove('show'), 2600); };
+  const show = (ms) => { box.classList.add('show'); clearTimeout(hideT); if (!v.paused) hideT = setTimeout(() => box.classList.remove('show'), typeof ms === 'number' ? ms : 2200); };
   const sync = () => {
     const d = v.duration || 0; const pct = d ? (v.currentTime / d) * 100 : 0;
     cur.style.width = pct + '%'; knob.style.left = pct + '%'; tEl.textContent = `${t2s(v.currentTime)} / ${t2s(d)}`;
@@ -480,12 +487,12 @@ function initPlayer(box) {
   const seekBy = (d) => { if (v.duration) v.currentTime = Math.max(0, Math.min(v.duration - 0.05, v.currentTime + d)); hap(); show(); };
   v.addEventListener('timeupdate', sync); v.addEventListener('durationchange', sync); v.addEventListener('loadedmetadata', sync);
   v.addEventListener('progress', () => { try { const b = v.buffered; if (b.length && v.duration) buf.style.width = (b.end(b.length - 1) / v.duration) * 100 + '%'; } catch {} });
-  v.addEventListener('play', () => { icons(); show(); }); v.addEventListener('playing', show); v.addEventListener('pause', () => { icons(); show(); }); v.addEventListener('volumechange', icons);
+  v.addEventListener('play', () => { icons(); show(1100); }); v.addEventListener('playing', () => show(1100)); v.addEventListener('pause', () => { icons(); show(); }); v.addEventListener('volumechange', icons);
   v.addEventListener('waiting', () => { spin.hidden = false; }); for (const ev of ['playing', 'canplay', 'seeked']) v.addEventListener(ev, () => { spin.hidden = true; });
   // tap = play/pause, double tap on the left / right side = -5s / +5s
   let lastTap = 0; let tapTimer;
   gest.addEventListener('click', (e) => {
-    const r = gest.getBoundingClientRect(); const x = (e.clientX - r.left) / r.width; const now = Date.now();
+    const x = frac(e, gest); const now = Date.now();
     if (now - lastTap < 300 && (x < 0.38 || x > 0.62)) {
       clearTimeout(tapTimer); lastTap = 0; seekBy(x < 0.5 ? -5 : 5);
       const h = q(x < 0.5 ? '.vp-hint.l' : '.vp-hint.r'); h.classList.remove('go'); void h.offsetWidth; h.classList.add('go'); return;
@@ -495,17 +502,36 @@ function initPlayer(box) {
   pBtn.addEventListener('click', toggle);
   const toggleMute = () => { v.muted = !v.muted; if (!v.muted && v.paused) v.play().catch(() => {}); hap(); };
   mBtn.addEventListener('click', toggleMute); snd.addEventListener('click', toggleMute);
-  fBtn.addEventListener('click', () => {
-    if (document.fullscreenElement) return document.exitFullscreen();
-    (box.requestFullscreen?.() || v.webkitEnterFullscreen?.());
-  });
+  const nativeFs = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const wantRot = () => box.classList.contains('pfs') && (v.videoWidth / v.videoHeight || 1.78) > 1.2 && innerHeight > innerWidth * 1.05;   // landscape video on a portrait phone: turn it sideways
+  const syncRot = () => { box.classList.toggle('rot', wantRot()); };
+  const enterPfs = () => { box.classList.add('pfs'); document.body.classList.add('pfs'); syncRot(); addEventListener('resize', syncRot); show(); };
+  const exitPfs = () => { box.classList.remove('pfs', 'rot'); document.body.classList.remove('pfs'); removeEventListener('resize', syncRot); show(); };
+  state.exitPfs = exitPfs;
+  const toggleFull = () => {
+    hap();
+    if (box.classList.contains('pfs')) return exitPfs();
+    if (nativeFs()) return (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    const req = box.requestFullscreen || box.webkitRequestFullscreen;
+    if (!req && v.webkitEnterFullscreen) { try { v.webkitEnterFullscreen(); return; } catch {} }   // iPhone: the system video player
+    if (req) {
+      try { const p = req.call(box); if (p?.catch) p.catch(enterPfs); } catch { return enterPfs(); }
+      setTimeout(() => { if (!nativeFs() && !box.classList.contains('pfs')) enterPfs(); }, 450);   // the WebView accepted the call but showed nothing
+      return;
+    }
+    enterPfs();
+  };
+  fBtn.addEventListener('click', toggleFull);
+  q('.vp-x').addEventListener('click', toggleFull);
+  const onFsChange = () => { if (!nativeFs()) show(); };
+  document.addEventListener('fullscreenchange', onFsChange);
   // scrubbing
-  const at = (e) => { const r = bar.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+  const at = (e) => frac(e, bar);
   bar.addEventListener('pointerdown', (e) => { dragging = true; try { bar.setPointerCapture(e.pointerId); } catch {} if (v.duration) v.currentTime = at(e) * v.duration; show(); clearTimeout(hideT); });
   bar.addEventListener('pointermove', (e) => { if (dragging && v.duration) v.currentTime = at(e) * v.duration; });
   const end = () => { if (dragging) { dragging = false; show(); } };
   bar.addEventListener('pointerup', end); bar.addEventListener('pointercancel', end);
-  ctl.addEventListener('click', show); box.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') show(); });
+  ctl.addEventListener('click', () => show()); box.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') show(); });
   icons(); sync(); show();
   // opened by a tap -> start WITH sound; if the WebView refuses unmuted autoplay, fall back to muted (the "Ovozni yoqish" pill stays)
   v.muted = false; v.volume = 1;
@@ -579,8 +605,9 @@ function openProduct(id) {
   v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) { const a = clampAr(v.videoWidth / v.videoHeight); $('#pbox').style.setProperty('--ar', a); $('#pwrap').classList.toggle('vert', a < 1); } });
   tg?.BackButton?.show(); tg?.HapticFeedback?.impactOccurred('light');
 }
-function closeSheetQuick() { const s = $('#sheet'); s.hidden = true; s.classList.remove('closing'); state.open = null; document.body.classList.remove('lock'); }
+function closeSheetQuick() { document.body.classList.remove('pfs'); const s = $('#sheet'); s.hidden = true; s.classList.remove('closing'); state.open = null; document.body.classList.remove('lock'); }
 function closeSheet() {
+  if (document.body.classList.contains('pfs') && state.exitPfs) { state.exitPfs(); return; }   // first back = leave full screen
   if ($('#sheet').hidden || $('#sheet').classList.contains('closing')) return;
   const v = $('#vid'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
   if (document.fullscreenElement) document.exitFullscreen?.();
@@ -785,6 +812,7 @@ document.addEventListener('load', (e) => {
   if (t && i.naturalWidth && i.naturalHeight) { t.style.setProperty('--ar', clampAr(i.naturalWidth / i.naturalHeight)); t.dataset.known = '1'; }
 }, true);
 tg?.BackButton?.onClick(closeSheet);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('pfs')) state.exitPfs?.(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.loaded) refresh({ quiet: true }).catch(() => {}); });
 
 // ---------- boot ----------

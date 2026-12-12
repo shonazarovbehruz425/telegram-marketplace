@@ -493,3 +493,15 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 .sheet-body{overflow-anchor:none}
 .watch .pwrap.vert .player{transition:none}
 .watch .pwrap.mini .vp-ctl,.watch .pwrap.mini .vp-snd,.watch .pwrap.mini .vp-hint{display:none}
+
+/* full screen that works in every WebView (the native Fullscreen API is blocked in many of them) */
+.vp .vp-x{display:none}
+.vp.pfs{position:fixed!important;inset:0!important;z-index:400;width:100vw!important;height:100vh!important;height:100dvh!important;max-width:none!important;aspect-ratio:auto!important;margin:0!important;border-radius:0!important}
+.vp.pfs video{object-fit:contain}
+.vp.pfs .vp-x{display:grid;position:absolute;z-index:6;top:max(12px,env(safe-area-inset-top));right:12px;width:38px;height:38px;place-items:center;border:2px solid var(--ink);border-radius:50%;background:var(--yellow);box-shadow:2px 2px 0 var(--ink)}
+.vp.pfs .vp-ctl{bottom:calc(14px + env(safe-area-inset-bottom))}
+.vp.pfs.rot{inset:auto!important;top:0!important;left:100vw!important;width:100vh!important;width:100dvh!important;height:100vw!important;transform:rotate(90deg);transform-origin:0 0}
+body.pfs{overflow:hidden}
+body.pfs .back-fab,body.pfs .buybar,body.pfs .dock{display:none!important}
+.watch .pwrap.mini .vp.pfs .vp-ctl{display:flex}
+body.pfs .sheet{will-change:auto}   /* a transformed ancestor would make "fixed" relative to the sheet instead of the screen */
