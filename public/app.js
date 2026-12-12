@@ -139,8 +139,7 @@ function longRows(items) {
     const setW = list.length * (LONG_W + LONG_GAP);
     const k = Math.max(1, Math.ceil(560 / setW));          // one half must be wider than the screen, otherwise the loop would show a gap
     const half = list.map(longCard).join('').repeat(k);
-    const dur = Math.round((setW * k) / (LONG_SPEED - n * 3));   // the second row is a little slower
-    return `<div class="mq-track r${n + 1}" style="--dur:${dur}s">${half}${half.replace(/<article /g, '<article aria-hidden="true" ')}</div>`;
+    return `<div class="mq-track r${n + 1}" data-speed="${LONG_SPEED - n * 3}">${half}${half.replace(/<article /g, '<article aria-hidden="true" ')}</div>`;   // the second row is a little slower
   };
   return `${head}<div class="mq">${rows.filter((r) => r.length).map((r, n) => track(r, n)).join('')}</div>`;
 }
@@ -150,6 +149,60 @@ function listHtml(items) {
   const rest = items.filter((p) => kindOf(p) !== 'long');
   return `${longs.length ? longRows(longs) : ''}${rest.length ? `${longs.length ? `<div class="mq-h"><b>${_t('shorts_head')}</b></div>` : ''}<div class="shorts">${rest.map(shortsCard).join('')}</div>` : ''}`;
 }
+// ---- Long rows: endless drift to the left that can also be dragged / flicked by hand (both directions, the loop never ends) ----
+const mqRows = []; let mqRaf = 0; let mqLast = 0;
+const mqWrap = (x, half) => { x %= half; return x > 0 ? x - half : x; };
+function initMarquee() {
+  for (let i = mqRows.length - 1; i >= 0; i--) if (!mqRows[i].el.isConnected) mqRows.splice(i, 1);
+  $$('#plist .mq-track').forEach((el, i) => {
+    if (el._mq) return;
+    const half = el.scrollWidth / 2;
+    const r = { el, half, speed: Number(el.dataset.speed) || LONG_SPEED, x: -half * (i ? 0.6 : 0.15), v: 0, drag: null, noclick: 0 };
+    r.v = -r.speed / 1000; el._mq = r; mqRows.push(r);
+    el.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      r.drag = { id: e.pointerId, sx: e.clientX, x0: r.x, moved: false, pts: [[e.timeStamp, e.clientX]] };
+    });
+    el.addEventListener('pointermove', (e) => {
+      const d = r.drag; if (!d || d.id !== e.pointerId) return;
+      const dx = e.clientX - d.sx;
+      if (!d.moved && Math.abs(dx) > 6) { d.moved = true; try { el.setPointerCapture(e.pointerId); } catch {} }
+      if (d.moved) { r.x = d.x0 + dx; d.pts.push([e.timeStamp, e.clientX]); if (d.pts.length > 6) d.pts.shift(); }
+    });
+    const end = (e) => {
+      const d = r.drag; if (!d || d.id !== e.pointerId) return;
+      r.drag = null;
+      if (d.moved) {
+        const a = d.pts[0], b = d.pts[d.pts.length - 1]; const dt = b[0] - a[0];
+        r.v = dt > 0 ? Math.max(-3, Math.min(3, (b[1] - a[1]) / dt)) : 0;   // px per ms: a flick keeps flying, then eases back to the slow drift
+        r.noclick = Date.now() + 80;
+      }
+    };
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(ev, end);
+    el.addEventListener('click', (e) => { if (Date.now() < r.noclick) { e.stopPropagation(); e.preventDefault(); } }, true);   // a drag is not a tap on a card
+  });
+  if (mqRows.length && !mqRaf) { mqLast = 0; mqRaf = requestAnimationFrame(mqTick); }
+}
+function mqTick(t) {
+  mqRaf = 0;
+  for (let i = mqRows.length - 1; i >= 0; i--) if (!mqRows[i].el.isConnected) mqRows.splice(i, 1);
+  if (!mqRows.length) return;
+  const dt = Math.min(64, t - (mqLast || t)); mqLast = t;
+  if (!document.hidden && state.tab === 'catalog') {
+    for (const r of mqRows) {
+      const b = r.el.getBoundingClientRect();
+      if (b.bottom < 0 || b.top > innerHeight) continue;   // off screen: nothing to draw
+      if (!r.drag) {
+        r.v += ((reduceMotion ? 0 : -r.speed / 1000) - r.v) * (1 - Math.exp(-dt / 450));
+        r.x += r.v * dt;
+      }
+      r.x = mqWrap(r.x, r.half);
+      r.el.style.transform = `translate3d(${r.x}px,0,0)`;
+    }
+  }
+  mqRaf = requestAnimationFrame(mqTick);
+}
+
 const viewCatalog = () => `<section class="sec"><div class="sec-h"><h2>${_t('catalog')}</h2><span class="tnum" id="cnt">${_t('plugins_n', filtered().length)}</span></div></section>${searchBar()}${chipsBar()}<div id="plist">${listHtml(filtered())}</div>`;
 function viewMine() {
   const items = owned();
@@ -296,6 +349,7 @@ function render(quiet = false) {
   main.classList.toggle('noanim', quiet);
   const html = state.loaded ? views[state.tab]() : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
   if (!(quiet && main.dataset.h === html)) { main.innerHTML = html; main.dataset.h = html; }
+  initMarquee();
   if (first) { state.rendered = true; restart(main, 'page-in'); }
   renderHeader(); wireDynamic(); settleImages();
   if (y) window.scrollTo(0, y);
@@ -307,6 +361,7 @@ function renderList(quiet = false) {
   $('#plist').classList.toggle('noanim', quiet);
   const lh = listHtml(items); const pl = $('#plist');
   if (!(quiet && pl.dataset.h === lh)) { pl.innerHTML = lh; pl.dataset.h = lh; settleImages(); }
+  initMarquee();
   const cnt = $('#cnt'); if (cnt) cnt.textContent = _t('plugins_n', items.length);
   schedAutoplay(500);
   const ch = $('#chips'); if (ch) { const cb = chipsBar(); if (ch.dataset.h !== cb) { const x = ch.scrollLeft; ch.outerHTML = cb; $('#chips').scrollLeft = x; $('#chips').dataset.h = cb; } }
