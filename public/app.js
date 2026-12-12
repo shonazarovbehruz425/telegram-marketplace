@@ -11,7 +11,7 @@ const devUser = new URLSearchParams(location.search).get('dev');
 const state = {
   products: [], payments: { stars: true, card: false, balance: true }, bot: null, loaded: false,
   me: { balance: 0, phone: null, phone_verified: false, referral: {} },
-  tab: 'home', q: '', cat: 'Hammasi', open: null,
+  tab: 'catalog', q: '', cat: 'Hammasi', open: null,
 };
 
 if (tg) {
@@ -58,18 +58,6 @@ function thumb(p, { small = false } = {}) {
     ${p.owned ? '<span class="yt-badge r mint">✓ Sizniki</span>' : `<span class="yt-badge r tnum">⭐ ${fmt(p.price_stars)}</span>`}
   </div>`;
 }
-function ytCard(p, { mine = false } = {}) {
-  return `<article class="yt" data-open="${esc(p.id)}">
-    ${thumb(p)}
-    <div class="yt-meta">${avatar(p)}
-      <div class="yt-txt"><h3>${esc(p.name)} - ${esc(p.tagline)}</h3>
-        <p class="tnum">${esc(p.category)} · v${esc(p.version)} · ${mb(p.size)}</p>
-        <p class="pr tnum">${p.owned ? 'Sotib olingan ✓' : `⭐ ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} so'm`}</p></div>
-      ${mine ? '' : p.owned ? `<button class="btn-mint btn-sm yt-act" data-dl="${p.orderId}" aria-label="Yuklab olish">${ic('down', 'sm')}</button>` : `<button class="btn-ink btn-sm yt-act" data-buy="${esc(p.id)}">Olish</button>`}
-    </div>
-    ${mine ? `<div class="mine-acts"><button class="btn-mint btn-block" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button><button class="btn-glass btn-block" data-send="${p.orderId}">${ic('send', 'sm')}Botga yuborish</button></div>` : ''}
-  </article>`;
-}
 function shortsCard(p) {
   return `<article class="sh" data-open="${esc(p.id)}" style="background-image:url('${esc(p.poster)}')">
     <span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">⭐ ${fmt(p.price_stars)}</span>`}
@@ -83,14 +71,13 @@ const noResult = () => emptyBox('search-off', 'Hech narsa topilmadi', "Boshqa ka
 // ---------- views ----------
 function listHtml(items) {
   if (!items.length) return noResult();
-  return state.tab === 'catalog' ? `<div class="shorts">${items.map(shortsCard).join('')}</div>` : `<div class="feed">${items.map((p) => ytCard(p)).join('')}</div>`;
+  return `<div class="shorts">${items.map(shortsCard).join('')}</div>`;
 }
-const viewHome = () => `${searchBar()}${chipsBar()}<div id="plist">${listHtml(filtered())}</div>`;
 const viewCatalog = () => `<section class="sec"><div class="sec-h"><h2>Katalog</h2><span class="tnum" id="cnt">${filtered().length} ta plagin</span></div></section>${searchBar()}${chipsBar()}<div id="plist">${listHtml(filtered())}</div>`;
 function viewMine() {
   const items = owned();
   return `<section class="sec"><div class="sec-h"><h2>Xaridlarim</h2><span class="tnum">${items.length} ta</span></div></section>
-    ${items.length ? `<div class="feed">${items.map((p) => ytCard(p, { mine: true })).join('')}</div>` : `${emptyBox('bag', "Hali xaridlar yo'q", "Lentadan namuna videolarni ko'rib tanlang.")}<button class="btn-ink btn-block" data-tab="home">Lentaga o'tish</button>`}`;
+    ${items.length ? `<div class="shorts">${items.map(shortsCard).join('')}</div><p class="note" style="text-align:center">Plaginni bosing - yuklab olish sahifasi ochiladi.</p>` : `${emptyBox('bag', "Hali xaridlar yo'q", "Katalogdan namuna videolarni ko'rib tanlang.")}<button class="btn-ink btn-block" data-tab="catalog">Katalogga o'tish</button>`}`;
 }
 function viewProfile() {
   const m = state.me; const r = m.referral || {};
@@ -112,18 +99,15 @@ function renderHeader() {
   $$('.dock button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.tab));
 }
 function render() {
-  stopPlay();
-  const views = { home: viewHome, catalog: viewCatalog, mine: viewMine, profile: viewProfile };
+  const views = { catalog: viewCatalog, mine: viewMine, profile: viewProfile };
   $('#main').innerHTML = state.loaded ? views[state.tab]() : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
-  renderHeader(); wireDynamic(); observeFeed();
+  renderHeader(); wireDynamic();
 }
 function renderList() {
-  stopPlay();
   const items = filtered();
   $('#plist').innerHTML = listHtml(items);
   const cnt = $('#cnt'); if (cnt) cnt.textContent = `${items.length} ta plagin`;
   const ch = $('#chips'); if (ch) ch.outerHTML = chipsBar();
-  observeFeed();
 }
 function wireDynamic() {
   $('#q')?.addEventListener('input', (e) => { state.q = e.target.value; renderList(); });
@@ -131,33 +115,6 @@ function wireDynamic() {
     if (!tg?.requestContact) return toast('Botda /profile orqali ulang', true);
     tg.requestContact((ok) => { if (ok) { toast('Raqam yuborildi'); setTimeout(() => refresh().catch(() => {}), 1500); } });
   });
-}
-
-// ---------- feed autoplay: the video that is mostly in view plays (muted), like a YouTube feed ----------
-let io = null; let playingEl = null;
-function stopPlay() {
-  if (!playingEl) return;
-  const v = playingEl.querySelector('video');
-  if (v) { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); }
-  playingEl.classList.remove('playing'); playingEl = null;
-}
-function startPlay(t) {
-  const v = document.createElement('video');
-  v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true; v.preload = 'auto'; v.src = t.dataset.vid;
-  t.appendChild(v); v.play().catch(() => {}); t.classList.add('playing'); playingEl = t;
-}
-function pickPlayer() {
-  let best = null; let br = 0.6;
-  for (const t of $$('#main .yt-thumb[data-vid]')) if ((t._ratio || 0) > br) { best = t; br = t._ratio; }
-  if (best === playingEl) return;
-  stopPlay(); if (best && !state.open) startPlay(best);
-}
-function observeFeed() {
-  io?.disconnect(); io = null;
-  if (navigator.connection?.saveData || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const thumbs = $$('#main .yt-thumb[data-vid]'); if (!thumbs.length) return;
-  io = new IntersectionObserver((entries) => { for (const e of entries) e.target._ratio = e.isIntersecting ? e.intersectionRatio : 0; pickPlayer(); }, { threshold: [0, 0.25, 0.5, 0.6, 0.75, 0.9, 1] });
-  thumbs.forEach((t) => io.observe(t));
 }
 
 function setTab(t) {
@@ -176,7 +133,7 @@ function buyBar(p) {
 }
 function openProduct(id) {
   const p = state.products.find((x) => x.id === id); if (!p) return;
-  stopPlay(); state.open = p;
+  state.open = p;
   const rel = state.products.filter((x) => x.id !== p.id && (x.category === p.category || true)).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
   const desc = [p.description, ...(p.features?.length ? ['', ...p.features.map((f) => '✓ ' + f)] : [])].filter((x) => x !== undefined).join('\n');
   const ar = clampAr(p.aspect);
@@ -205,7 +162,6 @@ function closeSheet() {
   if ($('#sheet').hidden) return;
   const v = $('#vid'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
   $('#sheet').hidden = true; state.open = null; $('#pay').hidden = true; tg?.BackButton?.hide();
-  pickPlayer();
 }
 
 // ---------- payment ----------
@@ -307,7 +263,7 @@ document.addEventListener('load', (e) => {
   if (t && i.naturalWidth && i.naturalHeight) { t.style.setProperty('--ar', clampAr(i.naturalWidth / i.naturalHeight)); t.dataset.known = '1'; }
 }, true);
 tg?.BackButton?.onClick(closeSheet);
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopPlay(); else if (state.loaded) refresh().catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state.loaded) refresh().catch(() => {}); });
 
 // ---------- boot ----------
 (async () => {
