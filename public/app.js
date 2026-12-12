@@ -402,7 +402,7 @@ function initPlayer(box) {
   const seekBy = (d) => { if (v.duration) v.currentTime = Math.max(0, Math.min(v.duration - 0.05, v.currentTime + d)); hap(); show(); };
   v.addEventListener('timeupdate', sync); v.addEventListener('durationchange', sync); v.addEventListener('loadedmetadata', sync);
   v.addEventListener('progress', () => { try { const b = v.buffered; if (b.length && v.duration) buf.style.width = (b.end(b.length - 1) / v.duration) * 100 + '%'; } catch {} });
-  v.addEventListener('play', icons); v.addEventListener('pause', () => { icons(); show(); }); v.addEventListener('volumechange', icons);
+  v.addEventListener('play', () => { icons(); show(); }); v.addEventListener('playing', show); v.addEventListener('pause', () => { icons(); show(); }); v.addEventListener('volumechange', icons);
   v.addEventListener('waiting', () => { spin.hidden = false; }); for (const ev of ['playing', 'canplay', 'seeked']) v.addEventListener(ev, () => { spin.hidden = true; });
   // tap = play/pause, double tap on the left / right side = -5s / +5s
   let lastTap = 0; let tapTimer;
