@@ -167,9 +167,14 @@ export async function createDb(conn) {
       const sales = await query(`SELECT to_char(date_trunc('day', paid_at), 'YYYY-MM-DD') AS d, count(*) AS n,
         COALESCE(sum(CASE WHEN currency = 'UZS' THEN amount ELSE 0 END), 0)::bigint AS uzs,
         COALESCE(sum(CASE WHEN currency = 'XTR' THEN amount ELSE 0 END), 0)::bigint AS stars
-        FROM orders WHERE status = 'paid' AND paid_at > now() - interval '14 days' GROUP BY 1 ORDER BY 1`);
+        FROM orders WHERE status = 'paid' AND method <> 'grant' AND paid_at > now() - interval '30 days' GROUP BY 1 ORDER BY 1`);
+      const signups = await query(`SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS d, count(*) AS n
+        FROM users WHERE created_at > now() - interval '30 days' GROUP BY 1 ORDER BY 1`);
       const pending = await api.adminOrders({ status: 'review', limit: 20, offset: 0 });
-      return { stats, sales, pending: pending.rows };
+      const recent = await api.adminOrders({ status: null, limit: 8, offset: 0 });
+      const inviters = await query(`SELECT u.telegram_id, u.first_name, u.username, count(*)::bigint AS n, COALESCE(sum(r.total_bonus), 0)::bigint AS earned
+        FROM referrals r JOIN users u ON u.telegram_id = r.referrer_id GROUP BY u.telegram_id, u.first_name, u.username ORDER BY n DESC, earned DESC LIMIT 5`);
+      return { stats, sales, signups, pending: pending.rows, recent: recent.rows, inviters };
     },
     async adminUsers({ q = '', limit = 25, offset = 0 }) {
       const s = String(q).trim();
