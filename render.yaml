@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: plugin-marketplace
+    runtime: node
+    plan: starter            # free also works but sleeps after 15 min of silence (first reply ~30-60 s late)
+    buildCommand: "true"     # zero dependencies
+    startCommand: node src/server.mjs
+    healthCheckPath: /healthz
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        sync: false
+      - key: NODE_VERSION
+        value: "24"

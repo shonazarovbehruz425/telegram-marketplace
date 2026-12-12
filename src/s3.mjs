@@ -1,0 +1,69 @@
+// Minimal Cloudflare R2 (S3 API) client: SigV4 presigned URLs, streaming upload, buffer download. No dependencies.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { Readable } from 'node:stream';
+
+const enc = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+const encPath = (k) => k.split('/').map(enc).join('/');
+const hmac = (k, d) => crypto.createHmac('sha256', k).update(d).digest();
+const sha = (d) => crypto.createHash('sha256').update(d).digest('hex');
+
+export function r2FromEnv(env) {
+  const { R2_ACCOUNT_ID: accountId, R2_ACCESS_KEY_ID: accessKeyId, R2_SECRET_ACCESS_KEY: secret, R2_BUCKET_NAME: bucket } = env;
+  if (!accountId || !accessKeyId || !secret || !bucket) return null;
+  return createR2({ accountId, accessKeyId, secret: secret.trim(), bucket });
+}
+
+export function createR2({ accountId, accessKeyId, secret, bucket }) {
+  const host = `${accountId}.r2.cloudflarestorage.com`;
+  const region = 'auto';
+
+  function presign(method, key, { expires = 600, query = {} } = {}) {
+    const amz = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const date = amz.slice(0, 8);
+    const scope = `${date}/${region}/s3/aws4_request`;
+    const q = {
+      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256', 'X-Amz-Credential': `${accessKeyId}/${scope}`, 'X-Amz-Date': amz,
+      'X-Amz-Expires': String(expires), 'X-Amz-SignedHeaders': 'host', ...query,
+    };
+    const canonQuery = Object.keys(q).sort().map((k) => `${enc(k)}=${enc(q[k])}`).join('&');
+    const canonPath = key === '' ? `/${bucket}` : `/${bucket}/${encPath(key)}`;
+    const canon = [method, canonPath, canonQuery, `host:${host}\n`, 'host', 'UNSIGNED-PAYLOAD'].join('\n');
+    const sts = ['AWS4-HMAC-SHA256', amz, scope, sha(canon)].join('\n');
+    const kSign = hmac(hmac(hmac(hmac('AWS4' + secret, date), region), 's3'), 'aws4_request');
+    return `https://${host}${canonPath}?${canonQuery}&X-Amz-Signature=${hmac(kSign, sts).toString('hex')}`;
+  }
+
+  return {
+    bucket,
+    presignGet: (key, { expires = 900, filename, type } = {}) => presign('GET', key, {
+      expires,
+      query: {
+        ...(filename ? { 'response-content-disposition': `attachment; filename="${filename.replace(/[^\w.\-+]/g, '_')}"` } : {}),
+        ...(type ? { 'response-content-type': type } : {}),
+      },
+    }),
+    async head(key) {
+      const r = await fetch(presign('HEAD', key), { method: 'HEAD' });
+      return r.ok ? { size: Number(r.headers.get('content-length')) } : null;
+    },
+    async getBuffer(key) {
+      const r = await fetch(presign('GET', key));
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error(`R2 GET ${r.status}`);
+      return Buffer.from(await r.arrayBuffer());
+    },
+    async putFile(key, file, contentType = 'application/octet-stream') {
+      const size = fs.statSync(file).size;
+      const r = await fetch(presign('PUT', key, { expires: 3600 }), {
+        method: 'PUT', body: Readable.toWeb(fs.createReadStream(file)), duplex: 'half',
+        headers: { 'content-length': String(size), 'content-type': contentType },
+      });
+      if (!r.ok) throw new Error(`R2 PUT ${r.status} ${(await r.text()).slice(0, 200)}`);
+    },
+    async putBuffer(key, buf, contentType = 'application/octet-stream') {
+      const r = await fetch(presign('PUT', key, { expires: 600 }), { method: 'PUT', body: buf, headers: { 'content-type': contentType } });
+      if (!r.ok) throw new Error(`R2 PUT ${r.status} ${(await r.text()).slice(0, 200)}`);
+    },
+  };
+}

@@ -72,7 +72,7 @@ export function openDb(dataDir) {
     perProduct: db.prepare(`SELECT product_id, COUNT(*) AS n FROM orders WHERE status='paid' GROUP BY product_id ORDER BY n DESC`),
   };
 
-  return {
+  const api = {
     raw: db,
     now,
     touchUser: (u) => q.upsertUser.run(u.id, u.username || null, u.first_name || '', now(), now()),
@@ -111,4 +111,11 @@ export function openDb(dataDir) {
     putCache: (k, v) => q.putCache.run(k, v),
     stats: () => ({ ...q.stats.get(), perProduct: q.perProduct.all() }),
   };
+  // change notification (used to snapshot the DB to R2 on hosts with an ephemeral disk)
+  api.hooks = { onWrite: () => {} };
+  for (const n of ['setAdmin', 'setPrice', 'setActive', 'createOrder', 'setStatus', 'setReceipt', 'markPaid', 'setDelivered', 'createDownload', 'setSetting', 'putCache', 'useDownload']) {
+    const fn = api[n];
+    api[n] = (...a) => { const r = fn(...a); api.hooks.onWrite(); return r; };
+  }
+  return api;
 }

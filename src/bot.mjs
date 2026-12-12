@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { esc, fmt } from './core.mjs';
 
 const PAGE = 8;
@@ -5,6 +6,7 @@ const PAGE = 8;
 export function createBot({ db, tg, core, env }) {
   const { tgSafe } = core;
   let me = null;
+  const webhookSecret = crypto.createHash('sha256').update('wh:' + env.BOT_TOKEN).digest('hex').slice(0, 48);
   const send = (chat_id, text, extra = {}) => tgSafe('sendMessage', { chat_id, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra });
   const answer = (id, text, alert = false) => tgSafe('answerCallbackQuery', { callback_query_id: id, text, show_alert: alert });
 
@@ -332,14 +334,21 @@ export function createBot({ db, tg, core, env }) {
     }
   }
 
-  async function start() {
+  async function start({ webhook = false } = {}) {
     me = await tg.call('getMe');
-    await tgSafe('deleteWebhook', { drop_pending_updates: false });
     await tgSafe('setMyDescription', { description: 'AI video plaginlar do\'koni: har bir plagin uchun namuna video. Stars yoki karta bilan to\'lang - fayl darhol yuboriladi.' });
     await tgSafe('setMyShortDescription', { short_description: 'AI video plaginlar do\'koni 🎬' });
     await syncProfile();
     setInterval(() => syncProfile().catch(() => {}), 30000).unref();
-    console.log(`[bot] @${me.username} ready`);
+    if (webhook) {
+      const base = core.httpsUrl();
+      if (!base) throw new Error('Webhook mode needs an https PUBLIC_URL / RENDER_EXTERNAL_URL');
+      const ok = await tg.call('setWebhook', { url: `${base}/tg/hook`, secret_token: webhookSecret, allowed_updates: ['message', 'callback_query', 'pre_checkout_query'], max_connections: 20 });
+      console.log(`[bot] @${me.username} webhook ${ok ? 'set' : 'FAILED'} -> ${base}/tg/hook`);
+      return;
+    }
+    await tgSafe('deleteWebhook', { drop_pending_updates: false });
+    console.log(`[bot] @${me.username} polling`);
     let offset = 0;
     for (;;) {
       try {
@@ -352,5 +361,5 @@ export function createBot({ db, tg, core, env }) {
     }
   }
 
-  return { start, get me() { return me; } };
+  return { start, handle, webhookSecret, get me() { return me; } };
 }

@@ -54,10 +54,10 @@ const json = (res, code, obj) => {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(body) }).end(body);
 };
 
-async function readJson(req) {
+async function readJson(req, limit = 65536) {
   let n = 0;
   const chunks = [];
-  for await (const c of req) { n += c.length; if (n > 65536) throw new Error('too large'); chunks.push(c); }
+  for await (const c of req) { n += c.length; if (n > limit) throw new Error('too large'); chunks.push(c); }
   try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; }
 }
 
@@ -146,6 +146,14 @@ export function createHttp({ db, core, bot, env, root }) {
     try {
       const url = new URL(req.url, 'http://x');
       if (url.pathname === '/healthz') return json(res, 200, { ok: true });
+      if (req.method === 'POST' && url.pathname === '/tg/hook') {
+        const sec = req.headers['x-telegram-bot-api-secret-token'];
+        if (!bot.webhookSecret || sec !== bot.webhookSecret) return res.writeHead(403).end();
+        const upd = await readJson(req, 1048576);
+        res.writeHead(200).end();
+        if (upd?.update_id !== undefined) bot.handle(upd);
+        return;
+      }
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
 
       let m = /^\/media\/([a-z0-9-]+)\.(mp4|jpg)$/.exec(url.pathname);
@@ -168,7 +176,12 @@ export function createHttp({ db, core, bot, env, root }) {
           if (d.uses >= d.max_uses) return res.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Yuklab olish limiti tugagan - botdan yangi havola oling');
           db.useDownload(m[1]);
         }
-        return serveFile(req, res, p.packageFile, { type: 'application/zip', name: p.fileName });
+        if (p.packageFile) return serveFile(req, res, p.packageFile, { type: 'application/zip', name: p.fileName });
+        if (core.r2 && p.remoteKey) {
+          const loc = core.r2.presignGet(p.remoteKey, { expires: 900, filename: p.fileName, type: 'application/zip' });
+          return res.writeHead(302, { Location: loc, 'Cache-Control': 'no-store' }).end();
+        }
+        return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Fayl topilmadi');
       }
 
       if (req.method === 'GET' || req.method === 'HEAD') {

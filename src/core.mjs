@@ -5,7 +5,7 @@ export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '
 export const fmt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const DOC_LIMIT = 49 * 1024 * 1024;
 
-export function createCore({ db, tg, env, root }) {
+export function createCore({ db, tg, env, root, r2 = null }) {
   const catalog = JSON.parse(fs.readFileSync(path.join(root, 'catalog.json'), 'utf8')).products;
   const byId = new Map(catalog.map((p) => [p.id, p]));
   for (const p of catalog) db.seedProduct(p);
@@ -21,12 +21,23 @@ export function createCore({ db, tg, env, root }) {
     return manifestCache.data;
   }
 
+  // packages.json (committed): paid zips stored in R2 -> { id: { key, size, sha256, fileName } }
+  const remoteFile = path.join(root, 'packages.json');
+  let remoteCache = { mtime: 0, data: {} };
+  function remote() {
+    try {
+      const st = fs.statSync(remoteFile);
+      if (st.mtimeMs !== remoteCache.mtime) remoteCache = { mtime: st.mtimeMs, data: JSON.parse(fs.readFileSync(remoteFile, 'utf8')) };
+    } catch { /* none */ }
+    return remoteCache.data;
+  }
+
   function publicUrl() {
     try {
       const t = fs.readFileSync(path.join(dataDir, 'public_url.txt'), 'utf8').trim();
       if (t) return t.replace(/\/+$/, '');
     } catch { /* ignore */ }
-    return (env.PUBLIC_URL || '').replace(/\/+$/, '');
+    return (env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || '').replace(/\/+$/, '');
   }
   const httpsUrl = () => (publicUrl().startsWith('https://') ? publicUrl() : '');
 
@@ -40,18 +51,25 @@ export function createCore({ db, tg, env, root }) {
     const c = byId.get(id);
     if (!c) return null;
     const row = db.getProduct(id);
-    const m = manifest()[id];
+    const lm = manifest()[id]?.package;
+    const rm = r2 ? remote()[id] : null;
+    const localFile = lm?.file && fs.existsSync(lm.file) ? lm.file : '';
+    const meta = rm || lm || {};
+    const previewFile = path.join(dataDir, 'previews', `${id}.mp4`);
+    const posterFile = path.join(dataDir, 'previews', `${id}.jpg`);
+    const hasPreview = fs.existsSync(previewFile) && fs.existsSync(posterFile);
     return {
       ...c,
       price_stars: row.price_stars,
       price_uzs: row.price_uzs,
-      available: !!(row.active && m?.package && m?.preview),
-      size: m?.package?.size || 0,
-      sha256: m?.package?.sha256 || '',
-      fileName: m?.package?.fileName || '',
-      packageFile: m?.package?.file || '',
-      previewFile: m?.preview?.file || '',
-      posterFile: m?.preview?.poster || '',
+      available: !!(row.active && hasPreview && (localFile || rm?.key)),
+      size: meta.size || 0,
+      sha256: meta.sha256 || '',
+      fileName: meta.fileName || '',
+      packageFile: localFile,
+      remoteKey: rm?.key || '',
+      previewFile,
+      posterFile,
     };
   }
   const products = () => catalog.map((c) => product(c.id)).filter((p) => p.available);
@@ -112,9 +130,18 @@ export function createCore({ db, tg, env, root }) {
     if (p.size <= DOC_LIMIT) {
       const cacheKey = `pkg:${p.id}:${p.sha256}`;
       const cached = db.getCache(cacheKey);
-      const r = await tgSafe('sendDocument', { chat_id: order.user_id, document: cached || undefined, caption: text, parse_mode: 'HTML', reply_markup: kb },
-        cached ? null : { document: { path: p.packageFile, filename: p.fileName } });
-      if (r?.document?.file_id) { db.putCache(cacheKey, r.document.file_id); sent = true; }
+      let files = null;
+      if (!cached) {
+        if (p.packageFile) files = { document: { path: p.packageFile, filename: p.fileName } };
+        else if (r2 && p.remoteKey) {
+          const buf = await r2.getBuffer(p.remoteKey).catch((e) => { console.error('[r2]', e.message); return null; });
+          if (buf) files = { document: { buffer: buf, filename: p.fileName } };
+        }
+      }
+      if (cached || files) {
+        const r = await tgSafe('sendDocument', { chat_id: order.user_id, document: cached || undefined, caption: text, parse_mode: 'HTML', reply_markup: kb }, files);
+        if (r?.document?.file_id) { db.putCache(cacheKey, r.document.file_id); sent = true; }
+      }
     }
     if (!sent) {
       const r = await tgSafe('sendMessage', { chat_id: order.user_id, text: link ? text : text + `\n\n⏳ Yuklab olish havolasi tayyorlanmoqda, admin yuboradi.`, parse_mode: 'HTML', reply_markup: kb });
@@ -139,7 +166,7 @@ export function createCore({ db, tg, env, root }) {
   }
 
   return {
-    catalog, product, products, manifest, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
+    catalog, product, products, manifest, r2, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
     starsOrderFor, invoiceLink, sendInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, notifyAdmins, tgSafe,
     DOC_LIMIT,
   };
