@@ -49,7 +49,7 @@ assert.equal((await fetch(weak.url + '/telegram-plugin')).status, 404);
 weak.server.close();
 ok('weak password (<10) keeps panel disabled');
 
-const { server, url, core } = await boot({ BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery' });
+const { server, url, core } = await boot({ BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1' });
 let cookie = '';
 const call = async (p, body, hdr = {}) => {
   const r = await fetch(url + '/telegram-plugin/api' + p, {
@@ -298,6 +298,28 @@ ok('dashboard and broadcast');
     assert.equal(core.product('format-long').format, 'long');
     assert.equal((await call('/products/format-long/delete', {})).status, 200);
     ok('video type (long / shorts / adaptive): seeded, editable, validated, listed');
+  }
+
+  // ---- Mini App polling: /api/state answers "unchanged" until something really changes ----
+  {
+    const st = async (sig) => (await fetch(`${url}/api/state${sig ? `?sig=${sig}` : ''}`, { headers: { 'x-dev-user': '5005' } })).json();
+    const a = await st();
+    assert.ok(a.sig && a.products.length > 0 && a.me.balance === 0);
+    assert.deepEqual(await st(a.sig), { unchanged: true, sig: a.sig }, 'nothing changed -> tiny answer');
+    // money added by the admin shows up on the next poll
+    assert.equal((await call('/users/5005/balance', { delta: '12345', note: 'poll test' })).status, 200);
+    const b = await st(a.sig);
+    assert.ok(!b.unchanged && b.me.balance === 12345 && b.sig !== a.sig, 'balance change detected');
+    assert.deepEqual(await st(b.sig), { unchanged: true, sig: b.sig });
+    // a product hidden / shown by the admin shows up too
+    assert.equal((await call('/products/stickman-studio', { active: false })).status, 200);
+    const c = await st(b.sig);
+    assert.ok(!c.unchanged && !c.products.some((p) => p.id === 'stickman-studio'), 'hidden product disappears');
+    assert.equal((await call('/products/stickman-studio', { active: true })).status, 200);
+    const d = await st(c.sig);
+    assert.ok(!d.unchanged && d.products.some((p) => p.id === 'stickman-studio'), 'shown product appears');
+    assert.equal((await st('garbage')).unchanged, undefined, 'a wrong signature always returns the full state');
+    ok('Mini App polling: unchanged -> tiny answer; balance / product changes are picked up');
   }
 
   // archive, then delete rules

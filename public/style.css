@@ -337,3 +337,6 @@ body.lock{overflow:hidden}
 .fm i.mono{font-family:var(--f-mono);background:#fff}
 .fm i.k-shorts{background:#FFB4C2}.fm i.k-long{background:#9ED8FF}.fm i.k-adaptive{background:#B9F3C8}
 .fm.lg{margin:8px 0 0}.fm.lg i{font-size:12px;line-height:16px;padding:2px 10px;border-radius:9px;border-width:2px}
+
+/* background refreshes must not replay entrance animations */
+.noanim .sh,.noanim.sh{animation:none}

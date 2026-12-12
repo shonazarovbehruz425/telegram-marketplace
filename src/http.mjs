@@ -64,6 +64,8 @@ async function readJson(req, limit = 65536) {
 export function createHttp({ db, core, bot, env, root, admin }) {
   const pub = path.join(root, 'public');
   const buckets = new Map();
+  const touchCache = new Map();
+  setInterval(() => { const old = Date.now() - 600000; for (const [k, v] of touchCache) if (v.t < old) touchCache.delete(k); }, 60000).unref();
   const limited = (key, max = 120, windowMs = 60000) => {
     const now = Date.now();
     const b = buckets.get(key) || { n: 0, t: now };
@@ -99,14 +101,17 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     const user = authUser(req);
     if (!user) return json(res, 401, { error: "Telegram ichida oching (initData tasdiqlanmadi)" });
     if (limited(`u${user.id}`)) return json(res, 429, { error: 'Juda ko\'p so\'rov' });
-    const row = await db.touchUser(user);
+    // the Mini App polls every few seconds: write "last seen" at most once a minute per user
+    const tc = touchCache.get(user.id);
+    let row = tc && Date.now() - tc.t < 60000 ? tc.row : null;
+    if (!row) { row = await db.touchUser(user); touchCache.set(user.id, { t: Date.now(), row }); }
     if (row.is_blocked) return json(res, 403, { error: 'Akkaunt bloklangan' });
     const route = `${req.method} ${url.pathname}`;
 
     if (route === 'GET /api/state') {
       const [paid, prof] = await Promise.all([db.userPaid(user.id), db.profile(user.id)]);
       const paidMap = new Map(paid.map((o) => [o.product_id, o]));
-      return json(res, 200, {
+      const state = {
         user: { id: user.id, name: user.first_name },
         bot: bot.me?.username || null,
         payments: { stars: true, card: !!core.cardText(), balance: true },
@@ -115,7 +120,11 @@ export function createHttp({ db, core, bot, env, root, admin }) {
           referral: { code: prof?.referral_code, link: bot.me ? bot.refLink(prof?.referral_code) : '', count: prof?.referrals_count || 0, earned: prof?.referral_earned || 0, percent: core.refPercent() },
         },
         products: core.products().map((p) => view(p, paidMap)),
-      });
+      };
+      // polling: when nothing changed since the client's last copy, answer with a tiny "unchanged"
+      const sig = crypto.createHash('sha1').update(JSON.stringify(state)).digest('hex').slice(0, 16);
+      if (url.searchParams.get('sig') === sig) return json(res, 200, { unchanged: true, sig });
+      return json(res, 200, { ...state, sig });
     }
     if (req.method !== 'POST') return json(res, 404, { error: 'not found' });
     const body = await readJson(req);

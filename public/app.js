@@ -135,23 +135,25 @@ function renderHeader() {
   $('.dock').style.setProperty('--i', Math.max(0, ['catalog', 'mine', 'profile'].indexOf(state.tab)));
 }
 const settleImages = () => $$('img.ph').forEach((i) => { if (i.complete) i.classList.add('ld'); });
-function render() {
+function render(quiet = false) {
   stopPreview();
   const y = window.scrollY;
   const views = { catalog: viewCatalog, mine: viewMine, profile: viewProfile };
   const main = $('#main');
   const first = !state.rendered && state.loaded;
+  main.classList.toggle('noanim', quiet);
   main.innerHTML = state.loaded ? views[state.tab]() : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
   if (first) { state.rendered = true; restart(main, 'page-in'); }
   renderHeader(); wireDynamic(); settleImages();
   if (y) window.scrollTo(0, y);
 }
-function renderList() {
+function renderList(quiet = false) {
   stopPreview();
   const items = filtered();
+  $('#plist').classList.toggle('noanim', quiet);
   $('#plist').innerHTML = listHtml(items); settleImages();
   const cnt = $('#cnt'); if (cnt) cnt.textContent = `${items.length} ta plagin`;
-  const ch = $('#chips'); if (ch) ch.outerHTML = chipsBar();
+  const ch = $('#chips'); if (ch) { const x = ch.scrollLeft; ch.outerHTML = chipsBar(); $('#chips').scrollLeft = x; }
 }
 function wireDynamic() {
   $('#q')?.addEventListener('input', (e) => { state.q = e.target.value; renderList(); });
@@ -325,13 +327,42 @@ function openPay(p) {
     <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
   showAnimated($('#pay'));
 }
-async function refresh() {
-  const d = await api('/api/state');
-  const sig = JSON.stringify([d.products, d.payments, d.me, d.user]);
-  const changed = sig !== state.sig; state.sig = sig;
-  Object.assign(state, { products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true });
+async function refresh({ quiet = false } = {}) {
+  const d = await api('/api/state' + (state.sig ? `?sig=${encodeURIComponent(state.sig)}` : ''));
+  if (d.unchanged) return false;
+  const prev = { loaded: state.loaded, balance: state.me.balance, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)) };
+  Object.assign(state, { products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true, sig: d.sig });
   if (state.cat !== 'Hammasi' && !cats().includes(state.cat)) state.cat = 'Hammasi';
-  if (!state.open) { if (changed || !state.rendered) render(); else renderHeader(); } else { renderHeader(); state.open = state.products.find((x) => x.id === state.open.id) || null; if (state.open) buyBar(state.open); }
+  if (quiet && prev.loaded) notifyChanges(prev);
+  if (state.open) { renderHeader(); state.open = state.products.find((x) => x.id === state.open.id) || null; if (state.open) buyBar(state.open); return true; }
+  if (!state.rendered) { render(); return true; }
+  renderHeader();
+  if (state.tab === 'catalog') { if (pv) state.dirty = true; else renderList(true); } else render(quiet);
+  return true;
+}
+// things that changed while the customer was looking at the app: tell them
+function notifyChanges(prev) {
+  const diff = state.me.balance - prev.balance;
+  if (diff > 0) toast(`💰 Balansingizga +${fmt(diff)} so'm qo'shildi`);
+  else {
+    const added = state.products.filter((p) => !prev.ids.has(p.id));
+    const got = state.products.filter((p) => p.owned && !prev.owned.has(p.id));
+    if (got.length) toast(`✓ ${got[0].name} - xaridingiz tasdiqlandi`);
+    else if (added.length) toast(`🆕 Yangi plagin: ${added.map((p) => p.name).slice(0, 2).join(', ')}${added.length > 2 ? '…' : ''}`);
+  }
+}
+// background refresh every 5 s while the app is visible (a tiny "unchanged" answer when nothing happened)
+let pollBusy = false;
+function startPolling() {
+  setInterval(async () => {
+    if (document.hidden || pollBusy || !state.loaded) return;
+    pollBusy = true;
+    try {
+      await refresh({ quiet: true });
+      if (state.dirty && !pv && !state.open && state.tab === 'catalog') { state.dirty = false; renderList(true); }
+    } catch { /* offline: try again on the next tick */ }
+    pollBusy = false;
+  }, 5000);
 }
 async function waitOwned(id) {
   for (let i = 0; i < 25; i++) {
@@ -418,7 +449,7 @@ document.addEventListener('load', (e) => {
   if (t && i.naturalWidth && i.naturalHeight) { t.style.setProperty('--ar', clampAr(i.naturalWidth / i.naturalHeight)); t.dataset.known = '1'; }
 }, true);
 tg?.BackButton?.onClick(closeSheet);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && state.loaded) refresh().catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state.loaded) refresh({ quiet: true }).catch(() => {}); });
 
 // ---------- boot ----------
 (async () => {
@@ -429,6 +460,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
   }
   try {
     await refresh();
+    startPolling();
     const want = new URLSearchParams(location.search).get('p');
     if (want) openProduct(want);
   } catch (e) {
