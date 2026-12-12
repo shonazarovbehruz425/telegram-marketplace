@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { aspectOf } from './imgsize.mjs';
+import { FORMATS, guessFormat } from './format.mjs';
 
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 export const fmt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
@@ -64,6 +65,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     const legacyPoster = path.join(dataDir, 'previews', `${id}.jpg`);
     const hasLegacy = fs.existsSync(legacyPrev) && fs.existsSync(legacyPoster);
     const hasUp = !!(row.preview_key && row.poster_key);
+    const aspect = Number(row.aspect) || (!hasUp && hasLegacy ? fileAspect(legacyPoster) : 0) || 0;
     const packageFile = upKey ? '' : localFile;
     const remoteKey = upKey || rm?.key || '';
     return {
@@ -91,7 +93,8 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
       previewFile: !hasUp && hasLegacy ? legacyPrev : '',
       posterFile: !hasUp && hasLegacy ? legacyPoster : '',
       previewSize: Number(row.preview_size) || 0,
-      aspect: Number(row.aspect) || (!hasUp && hasLegacy ? fileAspect(legacyPoster) : 0) || 0,
+      format: FORMATS.includes(row.format) ? row.format : (FORMATS.includes(c.format) ? c.format : guessFormat(aspect)),
+      aspect,
       mediaVer: Math.floor(new Date(row.updated_at || 0).getTime() / 1000),
     };
   }

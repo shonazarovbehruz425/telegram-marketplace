@@ -281,15 +281,26 @@ async function orders(el) {
 
 // ---------- products ----------
 const mediaUrl = (p, ext) => `${BASE}/api/media/${encodeURIComponent(p.id)}.${ext}?v=${p.mediaVer || 0}`;
-let pfilter = { q: '', cat: '' };
+let pfilter = { q: '', cat: '', kind: '' };
+// what a plugin makes: long-form, shorts (vertical) or both
+const KIND = { long: 'Long videolar', shorts: 'Shorts videolar', adaptive: 'Moslashuvchan' };
+const KIND_S = { long: 'Long', shorts: 'Shorts', adaptive: 'Moslashuvchan' };
+const AR_KNOWN = [[0.5625, '9:16'], [0.75, '3:4'], [0.8, '4:5'], [1, '1:1'], [1.3333, '4:3'], [1.7778, '16:9'], [2.3333, '21:9']];
+function arText(a) {
+  a = Number(a); if (!(a > 0)) return '';
+  let best = AR_KNOWN[0]; for (const k of AR_KNOWN) if (Math.abs(k[0] - a) < Math.abs(best[0] - a)) best = k;
+  return Math.abs(best[0] - a) / best[0] < 0.06 ? best[1] : a.toFixed(2);
+}
+const kindOf = (p) => (KIND[p.format] ? p.format : 'adaptive');
 
 function productCards() {
   const q = pfilter.q.toLowerCase();
-  const list = productsCache.filter((p) => (!pfilter.cat || p.category === pfilter.cat) && (!q || `${p.name} ${p.id} ${p.category} ${p.tagline}`.toLowerCase().includes(q)));
+  const list = productsCache.filter((p) => (!pfilter.cat || p.category === pfilter.cat) && (!pfilter.kind || kindOf(p) === pfilter.kind) && (!q || `${p.name} ${p.id} ${p.category} ${p.tagline}`.toLowerCase().includes(q)));
   if (!list.length) return `<div class="card" style="grid-column:1/-1">${emptyState('Mahsulot topilmadi', "Boshqa so'z bilan qidiring yoki yangi mahsulot qo'shing")}</div>`;
   return list.map((p) => `<div class="card pc ${p.active ? '' : 'off'}" data-pid="${esc(p.id)}">
     <div class="pc-media" ${p.hasPreview ? `data-pplay="${esc(p.id)}" title="Videoni ko'rish"` : ''} style="${p.hasPreview ? `background-image:url('${mediaUrl(p, 'jpg')}')` : ''}">
       ${p.hasPreview ? `<span class="play">${ic('play')}</span>` : `<span class="noprev">${ic('image')}Video yo'q</span>`}
+      <span class="fmtb k-${kindOf(p)}">${esc(KIND_S[kindOf(p)])}${p.aspect ? ` · ${arText(p.aspect)}` : ''}</span>
       <div class="badges">${!p.active ? '<span class="tag">Yashirin</span>' : ''}${p.active && !p.available ? `<span class="tag bad">${!p.hasPackage ? 'ZIP yo\'q' : 'Video yo\'q'}</span>` : ''}${p.custom ? '<span class="tag acc">Yangi</span>' : ''}</div>
     </div>
     <div class="pc-body"><div class="pc-title"><b>${esc(p.name)}</b><span class="muted">v${esc(p.version)}</span></div>
@@ -305,6 +316,7 @@ async function products(el) {
   const cats = [...new Set(productsCache.map((p) => p.category))].sort();
   el.innerHTML = `<div class="toolbar"><label class="gsearch grow" style="width:auto">${ic('search')}<input id="pq" placeholder="Mahsulot qidirish…" value="${esc(pfilter.q)}" autocomplete="off"></label>
     <button class="btn primary" data-pnew>${ic('plus')}Yangi mahsulot</button></div>
+    <div class="toolbar"><div class="chips"><button data-pkind="" class="${!pfilter.kind ? 'on' : ''}">Barcha turlar</button>${Object.entries(KIND).map(([k, l]) => `<button data-pkind="${k}" class="${pfilter.kind === k ? 'on' : ''}">${l} (${productsCache.filter((p) => kindOf(p) === k).length})</button>`).join('')}</div></div>
     <div class="toolbar"><div class="chips"><button data-pcat="" class="${!pfilter.cat ? 'on' : ''}">Hammasi (${productsCache.length})</button>${cats.map((c) => `<button data-pcat="${esc(c)}" class="${pfilter.cat === c ? 'on' : ''}">${esc(c)}</button>`).join('')}</div></div>
     <div class="grid pgrid" id="pgrid">${productCards()}</div>`;
   $('#pq').addEventListener('input', (e) => { pfilter.q = e.target.value; $('#pgrid').innerHTML = productCards(); });
@@ -363,7 +375,7 @@ function openEditor(id) {
   const p = id ? productsCache.find((x) => x.id === id) : null;
   ed = { id, isNew: !p, files: { package: null, preview: null, poster: null }, keys: {}, idTouched: false, blobs: [] };
   const cats = [...new Set(productsCache.map((x) => x.category))];
-  const v = p || { name: '', id: '', category: '', version: '1.0.0', tagline: '', description: '', features: [], price_stars: 500, price_uzs: 100000, active: true, sort_order: 0 };
+  const v = p || { name: '', id: '', category: '', version: '1.0.0', tagline: '', description: '', features: [], price_stars: 500, price_uzs: 100000, active: true, sort_order: 0, format: 'adaptive' };
   $('#editor').innerHTML = `<div class="ed-card"><form id="pform" autocomplete="off">
     <header class="ed-h"><div><h2>${p ? 'Mahsulotni tahrirlash' : 'Yangi mahsulot'}</h2><div class="muted">${p ? esc(p.name) + ' · ' + esc(p.id) : "Barcha maydonlarni to'ldiring va fayllarni yuklang"}</div></div><button type="button" class="icon-btn" data-ecancel aria-label="Yopish">${ic('x')}</button></header>
     <div class="ed-body">
@@ -372,6 +384,8 @@ function openEditor(id) {
         <label class="field"><span>ID (havola nomi) *</span><input name="slug" value="${esc(v.id)}" maxlength="40" ${p ? 'readonly' : ''} placeholder="masalan: my-plugin" required></label>
         <label class="field"><span>Kategoriya</span><input name="category" list="catlist" value="${esc(v.category)}" maxlength="30" placeholder="Animatsiya, 3D video…"><datalist id="catlist">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
         <label class="field"><span>Versiya</span><input name="version" value="${esc(v.version)}" maxlength="20"></label>
+        <label class="field" style="grid-column:1/-1"><span>Video turi * <em class="muted">(plagin qanday video yasaydi - Mini App'da alohida bo'limda ko'rinadi)</em></span>
+          <select name="format"><option value="long" ${v.format === 'long' ? 'selected' : ''}>Long video - uzun, yotiq (16:9)</option><option value="shorts" ${v.format === 'shorts' ? 'selected' : ''}>Shorts - qisqa, tik (9:16)</option><option value="adaptive" ${!['long', 'shorts'].includes(v.format) ? 'selected' : ''}>Moslashuvchan - ikkala formatda ham</option></select></label>
       </div></section>
       <section class="ed-sec"><h4>Narx va holat</h4><div class="two-f">
         <label class="field"><span>Narx, Stars *</span><input name="price_stars" type="number" min="1" max="100000" value="${v.price_stars}" required></label>
@@ -438,7 +452,7 @@ async function saveEditor(form) {
   setErr('');
   const fd = Object.fromEntries(new FormData(form));
   const body = {
-    name: fd.name, category: fd.category, version: fd.version, tagline: fd.tagline, description: fd.description, features: fd.features,
+    name: fd.name, category: fd.category, format: fd.format, version: fd.version, tagline: fd.tagline, description: fd.description, features: fd.features,
     price_stars: fd.price_stars, price_uzs: fd.price_uzs, sort_order: fd.sort_order, active: form.active.checked,
   };
   if (ed.isNew) {
@@ -531,6 +545,7 @@ document.addEventListener('click', async (e) => {
   if (t.closest('[data-pnew]')) return openEditor(null);
   if ((x = t.closest('[data-pedit]'))) return openEditor(x.dataset.pedit);
   if ((x = t.closest('[data-pcat]'))) { pfilter.cat = x.dataset.pcat; return show('products'); }
+  if ((x = t.closest('[data-pkind]'))) { pfilter.kind = x.dataset.pkind; return show('products'); }
   if (t.closest('[data-ecancel]')) { if (ed && (ed.files.package || ed.files.preview) && !(await confirmDlg('Yopilsinmi?', 'Tanlangan fayllar yuklanmagan, yopsangiz yo\'qoladi.', 'Yopish', true))) return; return closeEditor(); }
   if ((x = t.closest('[data-pdelete]'))) {
     const id = x.dataset.pdelete;

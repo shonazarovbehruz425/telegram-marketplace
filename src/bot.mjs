@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { esc, fmt } from './core.mjs';
+import { FORMAT_LABEL, aspectLabel } from './format.mjs';
 
 const PAGE = 8;
 // "where did the customer come from": a screen's back button returns there. Only known screens are accepted from callback data.
@@ -23,7 +24,7 @@ export function createBot({ db, tg, core, env }) {
   function caption(p, owned) {
     const feats = p.features.map((f) => `✅ ${esc(f)}`).join('\n');
     const tail = owned ? '✔️ <b>Siz sotib olgansiz</b>' : `💰 <b>⭐ ${fmt(p.price_stars)}</b> Stars  yoki  <b>${fmt(p.price_uzs)}</b> so'm`;
-    const head = `🎬 <b>${esc(p.name)}</b> · <i>v${p.version}</i>\n<i>${esc(p.tagline)}</i>`;
+    const head = `🎬 <b>${esc(p.name)}</b> · <i>v${p.version}</i>\n<i>${esc(p.tagline)}</i>\n🎞 <b>${FORMAT_LABEL[p.format] || 'Moslashuvchan'}</b>${p.aspect ? ` · ${aspectLabel(p.aspect)}` : ''}`;
     let c = `${head}\n\n<blockquote>${esc(p.description)}</blockquote>\n\n<b>Nimalar bor:</b>\n<blockquote>${feats}</blockquote>\n\n${tail}`;
     if (c.length > 1000) c = `${head}\n\n<b>Nimalar bor:</b>\n<blockquote>${feats}</blockquote>\n\n${tail}`;
     return c;

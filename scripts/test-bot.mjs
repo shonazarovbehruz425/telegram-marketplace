@@ -217,6 +217,18 @@ ok('catalog, product card, back buttons');
   ok('style rejected by Telegram -> retried without style');
 }
 
+// 5d. product card shows the video type and format
+{
+  clear();
+  await cbq(bob, 'p:casefile-video', { message_id: 140, chat: { id: 2002 }, text: 'cat' });
+  const v = log.find((l) => l.method === 'sendVideo');
+  assert.match(v.params.caption, /Long video/);
+  clear();
+  await cbq(bob, 'p:reelforge', { message_id: 141, chat: { id: 2002 }, text: 'cat' });
+  assert.match(log.find((l) => l.method === 'sendVideo').params.caption, /Shorts/);
+  ok('product card caption shows the video type (Long / Shorts)');
+}
+
 // 6. Stars purchase by bob via successful_payment -> delivered + alice gets 10% bonus
 clear();
 await cbq(bob, 'bs:stickman-studio', { message_id: 6, chat: { id: 2002 }, video: {} });

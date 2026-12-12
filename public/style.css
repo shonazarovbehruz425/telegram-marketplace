@@ -323,3 +323,17 @@ body.lock{overflow:hidden}
 /* chips + buttons feel */
 .chips button{transition:background .15s,color .15s,transform .12s,box-shadow .12s}
 @media (prefers-reduced-motion: reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}
+
+/* ---------- video format: sections (Long / Shorts / Moslashuvchan) + format pills on cards ---------- */
+.chips button em{font-style:normal;font:700 11px/14px var(--f-mono);opacity:.65;margin-left:2px}
+.chips button.kind{gap:6px}
+.chips button.on em{opacity:.85}
+.k-ic{display:inline-block;flex:none;border:2px solid currentColor;border-radius:3px}
+.k-ic.k-long{width:16px;height:10px}
+.k-ic.k-shorts{width:9px;height:16px}
+.k-ic.k-adaptive{width:12px;height:12px;border-radius:50%;background:conic-gradient(currentColor 0 25%,transparent 0 50%,currentColor 0 75%,transparent 0)}
+.fm{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px}
+.fm i{font-style:normal;padding:1px 7px;border-radius:7px;border:1.5px solid var(--ink);background:var(--yellow);color:var(--ink);font:700 10.5px/14px var(--f-body)}
+.fm i.mono{font-family:var(--f-mono);background:#fff}
+.fm i.k-shorts{background:#FFB4C2}.fm i.k-long{background:#9ED8FF}.fm i.k-adaptive{background:#B9F3C8}
+.fm.lg{margin:8px 0 0}.fm.lg i{font-size:12px;line-height:16px;padding:2px 10px;border-radius:9px;border-width:2px}

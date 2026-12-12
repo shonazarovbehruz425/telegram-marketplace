@@ -285,6 +285,21 @@ ok('dashboard and broadcast');
     ok('video aspect ratio detected (png/jpeg), stored, validated, exposed');
   }
 
+  // ---- video type: long / shorts / adaptive ----
+  {
+    assert.equal(core.product('casefile-video').format, 'long'); assert.equal(core.product('reelforge').format, 'shorts'); assert.equal(core.product('voxeltale').format, 'adaptive');
+    assert.equal(core.product('my-new-plugin').format, 'adaptive', 'created without a type -> adaptive');
+    assert.equal((await call('/products/my-new-plugin', { format: 'shorts' })).status, 200);
+    assert.equal(core.product('my-new-plugin').format, 'shorts');
+    assert.equal((await call('/products/my-new-plugin', { format: 'weird' })).status, 400);
+    assert.equal((await call('/products')).body.find((x) => x.id === 'my-new-plugin').format, 'shorts');
+    const kz = await upload('package', 'f.zip', zipBytes), km = await upload('preview', 'f.mp4', mp4Bytes), kp = await upload('poster', 'f.jpg', jpgBytes);
+    assert.equal((await call('/products', { ...body, id: 'format-long', name: 'Format Long', format: 'long', package_key: kz, preview_key: km, poster_key: kp })).status, 200);
+    assert.equal(core.product('format-long').format, 'long');
+    assert.equal((await call('/products/format-long/delete', {})).status, 200);
+    ok('video type (long / shorts / adaptive): seeded, editable, validated, listed');
+  }
+
   // archive, then delete rules
   assert.equal((await call('/products/my-new-plugin', { active: false })).status, 200);
   assert.equal(core.product('my-new-plugin').available, false);

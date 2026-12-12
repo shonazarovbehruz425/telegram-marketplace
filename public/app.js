@@ -56,10 +56,23 @@ function toast(msg, err = false) {
 
 // ---------- derived data ----------
 const owned = () => state.products.filter((p) => p.owned);
-const cats = () => ['Hammasi', ...new Set(state.products.map((p) => p.category))];
+// sections by what the plugin makes (Long / Shorts / Moslashuvchan) + categories
+const KIND_LABEL = { long: 'Long videolar', shorts: 'Shorts videolar', adaptive: 'Moslashuvchan' };
+const KIND_SHORT = { long: 'Long', shorts: 'Shorts', adaptive: 'Moslashuvchan' };
+const KIND_ICON = { long: 'wide', shorts: 'tall', adaptive: 'flex' };
+const KNOWN_AR = [[0.5625, '9:16'], [0.75, '3:4'], [0.8, '4:5'], [1, '1:1'], [1.3333, '4:3'], [1.7778, '16:9'], [2.3333, '21:9']];
+function aspectText(a) {
+  a = Number(a); if (!(a > 0)) return '';
+  let best = KNOWN_AR[0]; for (const k of KNOWN_AR) if (Math.abs(k[0] - a) < Math.abs(best[0] - a)) best = k;
+  return Math.abs(best[0] - a) / best[0] < 0.06 ? best[1] : a.toFixed(2);
+}
+const kindOf = (p) => (KIND_LABEL[p.format] ? p.format : 'adaptive');
+const sections = () => ['Hammasi', ...Object.keys(KIND_LABEL).map((k) => 'kind:' + k), ...new Set(state.products.map((p) => p.category))];
+const cats = sections;
+const matchSection = (p, c) => c === 'Hammasi' || (c.startsWith('kind:') ? kindOf(p) === c.slice(5) : p.category === c);
 function filtered() {
   const q = state.q.trim().toLowerCase();
-  return state.products.filter((p) => (state.cat === 'Hammasi' || p.category === state.cat) && (!q || `${p.name} ${p.tagline} ${p.category}`.toLowerCase().includes(q)));
+  return state.products.filter((p) => matchSection(p, state.cat) && (!q || `${p.name} ${p.tagline} ${p.category} ${KIND_LABEL[kindOf(p)]}`.toLowerCase().includes(q)));
 }
 // video shape: 9:16 (0.5625) ... 16:9 (1.778) ... 4:3 (1.333); clamped so extreme files still fit the layout
 const clampAr = (a) => Math.min(2.2, Math.max(0.5625, Number(a) || 1.7778));
@@ -78,11 +91,16 @@ function thumb(p, { small = false } = {}) {
 function shortsCard(p, i = 0) {
   return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="--i:${Math.min(i, 10)}">
     <img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async"><span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
-    <div class="txt"><b>${esc(p.name)}</b><span>${esc(p.category)} · v${esc(p.version)}</span></div></article>`;
+    <div class="txt"><div class="fm"><i class="k-${kindOf(p)}">${esc(KIND_SHORT[kindOf(p)])}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div><b>${esc(p.name)}</b><span>${esc(p.category)} · v${esc(p.version)}</span></div></article>`;
 }
 const emptyBox = (icon, title, text) => `<div class="empty glass">${ic(icon)}<b>${esc(title)}</b><span>${esc(text)}</span></div>`;
 const searchBar = () => `<form class="search glass-pill" role="search" onsubmit="return false"><svg class="ic"><use href="#i-search"/></svg><input id="q" type="search" placeholder="Plagin, AI yoki kategoriya qidiring…" value="${esc(state.q)}" autocomplete="off" aria-label="Qidirish"></form>`;
-const chipsBar = () => `<nav class="chips" id="chips" aria-label="Kategoriyalar">${cats().map((c) => `<button data-cat="${esc(c)}" class="${c === state.cat ? 'on' : ''}">${esc(c)}</button>`).join('')}</nav>`;
+const chipLabel = (c) => (c.startsWith('kind:') ? KIND_LABEL[c.slice(5)] : c);
+const chipsBar = () => `<nav class="chips" id="chips" aria-label="Bo'limlar">${sections().map((c) => {
+  const n = state.products.filter((p) => matchSection(p, c)).length;
+  const kind = c.startsWith('kind:');
+  return `<button data-cat="${esc(c)}" class="${c === state.cat ? 'on' : ''}${kind ? ' kind' : ''}">${kind ? `<span class="k-ic k-${c.slice(5)}"></span>` : ''}${esc(chipLabel(c))}${c === 'Hammasi' ? '' : ` <em>${n}</em>`}</button>`;
+}).join('')}</nav>`;
 const noResult = () => emptyBox('search-off', 'Hech narsa topilmadi', "Boshqa kalit so'z yoki kategoriya tanlab ko'ring.");
 
 // ---------- views ----------
@@ -269,6 +287,7 @@ function openProduct(id) {
     <div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player vp" id="pbox" style="--ar:${ar}">${playerHtml(p)}</div></div>
     <div class="pad">
       <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${esc(p.category)} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ' · <b>✓ Sizniki</b>' : ''}</p>
+        <div class="fm lg"><i class="k-${kindOf(p)}">${esc(KIND_LABEL[kindOf(p)])}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div>
         <p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p></div>
       <div class="acts">
         ${p.owned ? `<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button><button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}Botga yuborish</button>`

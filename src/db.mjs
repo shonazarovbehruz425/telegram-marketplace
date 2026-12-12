@@ -38,7 +38,7 @@ export async function createDb(conn) {
     for (const col of [
       'category TEXT', 'version TEXT', 'tagline TEXT', 'description TEXT', 'features JSONB', 'sort_order INTEGER NOT NULL DEFAULT 0',
       'pkg_key TEXT', 'pkg_size BIGINT', 'pkg_sha256 TEXT', 'pkg_name TEXT', 'preview_key TEXT', 'preview_size BIGINT', 'poster_key TEXT',
-      'aspect REAL', 'custom BOOLEAN NOT NULL DEFAULT FALSE', 'updated_at TIMESTAMPTZ NOT NULL DEFAULT now()',
+      'aspect REAL', 'format TEXT', 'custom BOOLEAN NOT NULL DEFAULT FALSE', 'updated_at TIMESTAMPTZ NOT NULL DEFAULT now()',
     ]) await query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS ${col}`);
   }
 
@@ -114,15 +114,15 @@ export async function createDb(conn) {
       for (const p of list) {
         i += 1;
         await query(
-          `INSERT INTO products (id, name, price_stars, price_uzs, category, version, tagline, description, features, sort_order)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)
+          `INSERT INTO products (id, name, price_stars, price_uzs, category, version, tagline, description, features, sort_order, format)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
            ON CONFLICT (id) DO UPDATE SET
              category = COALESCE(products.category, EXCLUDED.category), version = COALESCE(products.version, EXCLUDED.version),
              tagline = COALESCE(products.tagline, EXCLUDED.tagline), description = COALESCE(products.description, EXCLUDED.description),
-             features = COALESCE(products.features, EXCLUDED.features),
+             features = COALESCE(products.features, EXCLUDED.features), format = COALESCE(products.format, EXCLUDED.format),
              sort_order = CASE WHEN products.sort_order = 0 THEN EXCLUDED.sort_order ELSE products.sort_order END`,
           [p.id, p.name, p.price_stars, p.price_uzs ?? Math.round((p.price_stars * 200) / 1000) * 1000, p.category || null, p.version || null,
-            p.tagline || null, p.description || null, JSON.stringify(p.features || []), i]);
+            p.tagline || null, p.description || null, JSON.stringify(p.features || []), i, p.format || null]);
       }
       await reload();
     },
@@ -132,15 +132,15 @@ export async function createDb(conn) {
     async createProduct(p) {
       await query(
         `INSERT INTO products (id, name, price_stars, price_uzs, active, category, version, tagline, description, features, sort_order,
-           pkg_key, pkg_size, pkg_sha256, pkg_name, preview_key, preview_size, poster_key, aspect, custom)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,TRUE)`,
+           pkg_key, pkg_size, pkg_sha256, pkg_name, preview_key, preview_size, poster_key, aspect, format, custom)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,TRUE)`,
         [p.id, p.name, p.price_stars, p.price_uzs, p.active !== false, p.category, p.version, p.tagline, p.description, JSON.stringify(p.features || []),
-          p.sort_order || 0, p.pkg_key, p.pkg_size, p.pkg_sha256, p.pkg_name, p.preview_key, p.preview_size, p.poster_key, p.aspect ?? null]);
+          p.sort_order || 0, p.pkg_key, p.pkg_size, p.pkg_sha256, p.pkg_name, p.preview_key, p.preview_size, p.poster_key, p.aspect ?? null, p.format || 'adaptive']);
       await reload();
     },
     async updateProduct(id, patch) {
       const allowed = ['name', 'price_stars', 'price_uzs', 'active', 'category', 'version', 'tagline', 'description', 'features', 'sort_order',
-        'pkg_key', 'pkg_size', 'pkg_sha256', 'pkg_name', 'preview_key', 'preview_size', 'poster_key', 'aspect'];
+        'pkg_key', 'pkg_size', 'pkg_sha256', 'pkg_name', 'preview_key', 'preview_size', 'poster_key', 'aspect', 'format'];
       const sets = []; const vals = [id];
       for (const k of allowed) {
         if (patch[k] === undefined) continue;

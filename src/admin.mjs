@@ -6,6 +6,7 @@ import { fmt } from './core.mjs';
 import { LIMITS, keyKind, isUploadKey } from './storage.mjs';
 import { serveFile } from './http.mjs';
 import { aspectOf } from './imgsize.mjs';
+import { FORMATS } from './format.mjs';
 
 const BASE = '/telegram-plugin';
 const SESSION_TTL = 12 * 3600;
@@ -76,6 +77,7 @@ export function createAdmin({ db, core, tg, env, root }) {
     }
     if (has('price_stars')) { const n = int(b.price_stars); if (!(n >= 1 && n <= 100000)) return { error: 'Stars narxi 1-100000 oralig\'ida bo\'lsin' }; f.price_stars = n; }
     if (has('price_uzs')) { const n = int(b.price_uzs); if (!(n >= 1000 && n <= 100000000)) return { error: 'So\'m narxi 1 000 dan 100 000 000 gacha bo\'lsin' }; f.price_uzs = n; }
+    if (has('format')) { const v = b.format === undefined || b.format === '' ? 'adaptive' : String(b.format); if (!FORMATS.includes(v)) return { error: 'Video turi noto\'g\'ri (long / shorts / adaptive)' }; f.format = v; }
     if (b.active !== undefined) f.active = !!b.active;
     if (b.sort_order !== undefined && b.sort_order !== '') { const n = int(b.sort_order); if (!(n >= 0 && n <= 9999)) return { error: 'Tartib raqami 0-9999' }; f.sort_order = n; }
     if (b.aspect !== undefined && b.aspect !== '' && b.aspect !== null) {
@@ -239,7 +241,7 @@ export function createAdmin({ db, core, tg, env, root }) {
         id: p.id, name: p.name, category: p.category, version: p.version, tagline: p.tagline, description: p.description, features: p.features,
         price_stars: p.price_stars, price_uzs: p.price_uzs, active: p.active, available: p.available, hasPreview: p.hasPreview,
         hasPackage: !!(p.packageFile || p.remoteKey), size: p.size, sha256: p.sha256, fileName: p.fileName, custom: p.custom, sort_order: p.sort_order,
-        mediaVer: p.mediaVer, aspect: p.aspect, previewSize: p.previewSize, sales: sales.get(p.id) || { n: 0, uzs: 0, stars: 0 },
+        mediaVer: p.mediaVer, aspect: p.aspect, format: p.format, previewSize: p.previewSize, sales: sales.get(p.id) || { n: 0, uzs: 0, stars: 0 },
       })));
     }
     if (route === 'GET /upload/info') {
