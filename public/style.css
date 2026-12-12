@@ -286,7 +286,7 @@ input,textarea{font:inherit;color:inherit}
 :where(button,a,[data-open],[data-tab],input){touch-action:manipulation}
 body.lock{overflow:hidden}
 /* page transitions */
-#main{transition:opacity .11s ease,transform .11s ease;will-change:opacity}
+#main{transition:opacity .11s ease,transform .11s ease}
 #main.leaving{opacity:0;transform:translateY(6px)}
 .page-in{animation:pageIn .28s cubic-bezier(.2,.8,.2,1)}
 @keyframes pageIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
@@ -400,3 +400,13 @@ body.lock{overflow:hidden}
 .me-tile{padding:8px 11px;border:1.5px solid var(--ink);border-radius:14px;background:rgba(255,255,255,.6);min-width:0}
 .me-tile span{display:block;font:600 11px/14px var(--f-body);color:var(--var)}
 .me-tile b{display:block;font:700 14px/19px var(--f-body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ======================= lite mode (weak phones): identical layout and animations, no live blur ======================= */
+html.lite *,html.lite *::before,html.lite *::after{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+html.lite .glass,html.lite .glass-pill,html.lite .btn-glass,html.lite .faq{background:linear-gradient(180deg,rgba(255,255,255,.93),rgba(255,250,242,.86))}
+html.lite .hdr{background:linear-gradient(180deg,rgba(255,229,138,.97),rgba(255,243,214,.94))}
+html.lite .dock,html.lite .buybar,html.lite .sheet-top,html.lite .vp-ctl{background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(255,248,239,.9))}
+html.lite .blob{filter:none;background:radial-gradient(circle,rgba(255,255,255,.7),rgba(255,255,255,0) 68%)!important}
+html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.15);opacity:.9}
+/* repeated blocks are cheap to skip while off-screen (layout/style only, so shadows are never clipped) */
+.card,.yt{contain:layout style}

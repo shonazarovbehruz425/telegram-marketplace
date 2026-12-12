@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 
 const MIME = {
@@ -47,6 +48,34 @@ export function serveFile(req, res, file, { type, name, cache = 'no-store' } = {
   res.writeHead(status, headers);
   if (req.method === 'HEAD') { res.end(); return; }
   pipeline(fs.createReadStream(file, { start, end }), res).catch(() => res.destroy());
+}
+
+// small text assets: gzip once (cached by mtime), ETag + 304 so revalidation costs nothing on slow phones
+const zcache = new Map();
+const TEXTY = new Set(['.html', '.js', '.css', '.svg', '.json', '.webmanifest']);
+function serveStatic(req, res, file) {
+  const ext = path.extname(file);
+  if (!TEXTY.has(ext)) return serveFile(req, res, file, { cache: 'no-cache' });
+  const st = fs.statSync(file);
+  const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+  const base = { 'Content-Type': MIME[ext], 'Cache-Control': 'no-cache', ETag: etag, 'X-Content-Type-Options': 'nosniff', Vary: 'Accept-Encoding' };
+  if (req.headers['if-none-match'] === etag) return res.writeHead(304, base).end();
+  let ent = zcache.get(file);
+  if (!ent || ent.etag !== etag) { const raw = fs.readFileSync(file); ent = { etag, raw, gz: raw.length > 600 ? zlib.gzipSync(raw, { level: 9 }) : null }; zcache.set(file, ent); }
+  const useGz = ent.gz && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+  const body = useGz ? ent.gz : ent.raw;
+  res.writeHead(200, { ...base, ...(useGz ? { 'Content-Encoding': 'gzip' } : {}), 'Content-Length': body.length });
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+// JSON answers over 1.5 KB are gzipped when the client allows it (the state payload is polled every 5 s)
+function jsonZ(req, res, code, obj) {
+  const body = Buffer.from(JSON.stringify(obj));
+  const h = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', Vary: 'Accept-Encoding' };
+  if (body.length > 1536 && /\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    const z = zlib.gzipSync(body, { level: 6 });
+    return res.writeHead(code, { ...h, 'Content-Encoding': 'gzip', 'Content-Length': z.length }).end(z);
+  }
+  return res.writeHead(code, { ...h, 'Content-Length': body.length }).end(body);
 }
 
 const json = (res, code, obj) => {
@@ -125,7 +154,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       // polling: when nothing changed since the client's last copy, answer with a tiny "unchanged"
       const sig = crypto.createHash('sha1').update(JSON.stringify(state)).digest('hex').slice(0, 16);
       if (url.searchParams.get('sig') === sig) return json(res, 200, { unchanged: true, sig });
-      return json(res, 200, { ...state, sig });
+      return jsonZ(req, res, 200, { ...state, sig });
     }
     if (req.method !== 'POST') return json(res, 404, { error: 'not found' });
     const body = await readJson(req);
@@ -222,7 +251,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');
         const file = path.resolve(pub, rel);
         if (!file.startsWith(pub + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return res.writeHead(404).end('Not found');
-        return serveFile(req, res, file, { cache: 'no-cache' });
+        return serveStatic(req, res, file);
       }
       res.writeHead(405).end();
     } catch (e) {

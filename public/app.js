@@ -182,7 +182,8 @@ function render(quiet = false) {
   const main = $('#main');
   const first = !state.rendered && state.loaded;
   main.classList.toggle('noanim', quiet);
-  main.innerHTML = state.loaded ? views[state.tab]() : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
+  const html = state.loaded ? views[state.tab]() : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
+  if (!(quiet && main.dataset.h === html)) { main.innerHTML = html; main.dataset.h = html; }
   if (first) { state.rendered = true; restart(main, 'page-in'); }
   renderHeader(); wireDynamic(); settleImages();
   if (y) window.scrollTo(0, y);
@@ -191,9 +192,10 @@ function renderList(quiet = false) {
   stopPreview();
   const items = filtered();
   $('#plist').classList.toggle('noanim', quiet);
-  $('#plist').innerHTML = listHtml(items); settleImages();
+  const lh = listHtml(items); const pl = $('#plist');
+  if (!(quiet && pl.dataset.h === lh)) { pl.innerHTML = lh; pl.dataset.h = lh; settleImages(); }
   const cnt = $('#cnt'); if (cnt) cnt.textContent = `${items.length} ta plagin`;
-  const ch = $('#chips'); if (ch) { const x = ch.scrollLeft; ch.outerHTML = chipsBar(); $('#chips').scrollLeft = x; }
+  const ch = $('#chips'); if (ch) { const cb = chipsBar(); if (ch.dataset.h !== cb) { const x = ch.scrollLeft; ch.outerHTML = cb; $('#chips').scrollLeft = x; $('#chips').dataset.h = cb; } }
 }
 function wireDynamic() {
   $('#q')?.addEventListener('input', (e) => { state.q = e.target.value; renderList(); });
@@ -516,4 +518,19 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
   } catch (e) {
     $('#main').innerHTML = `<div class="empty glass center-note">${ic('search-off')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`;
   }
+})();
+
+// frame-time probe: if the first second of animations runs below ~28 fps, switch to lite mode (and remember it)
+(() => {
+  const root = document.documentElement;
+  if (root.classList.contains('lite')) return;
+  let last = 0, n = 0, slow = 0;
+  const step = (t) => {
+    if (document.hidden) { last = 0; return requestAnimationFrame(step); }
+    if (last) { const d = t - last; if (d > 250) { last = t; return requestAnimationFrame(step); } n++; if (d > 36) slow++; }
+    last = t;
+    if (n < 60) return requestAnimationFrame(step);
+    if (slow / n > 0.35) { root.classList.add('lite'); try { localStorage.setItem('lite', '1'); } catch {} }
+  };
+  setTimeout(() => requestAnimationFrame(step), 1200);
 })();
