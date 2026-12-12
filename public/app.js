@@ -188,7 +188,7 @@ document.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse')
 
 // ---------- custom video player for the Mini App ----------
 const playerHtml = (p) => `
-  <video id="vid" playsinline webkit-playsinline loop muted preload="auto" poster="${esc(p.poster)}" src="${esc(p.video)}"></video>
+  <video id="vid" playsinline webkit-playsinline loop preload="auto" poster="${esc(p.poster)}" src="${esc(p.video)}"></video>
   <div class="vp-gest"></div>
   <span class="vp-hint l">${ic('left', 'sm')} 5s</span><span class="vp-hint r">5s ${ic('right', 'sm')}</span>
   <span class="vp-big">${ic('play', 'fill')}</span>
@@ -250,7 +250,10 @@ function initPlayer(box) {
   bar.addEventListener('pointerup', end); bar.addEventListener('pointercancel', end);
   ctl.addEventListener('click', show); box.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') show(); });
   icons(); sync(); show();
-  v.play().catch(() => {});
+  // opened by a tap -> start WITH sound; if the WebView refuses unmuted autoplay, fall back to muted (the "Ovozni yoqish" pill stays)
+  v.muted = false; v.volume = 1;
+  const started = v.play();
+  if (started?.catch) started.catch(() => { v.muted = true; v.play().catch(() => {}); });
 }
 
 const tabScroll = {}; let navTok = 0;
