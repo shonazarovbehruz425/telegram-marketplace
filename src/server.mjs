@@ -9,6 +9,7 @@ import { createCore } from './core.mjs';
 import { createBot } from './bot.mjs';
 import { createHttp } from './http.mjs';
 import { r2FromEnv } from './s3.mjs';
+import { createStorage } from './storage.mjs';
 import { createAdmin } from './admin.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -36,7 +37,9 @@ const conn = await connect(env.DATABASE_URL, { root, schemaFile: path.join(root,
 const db = await createDb(conn);
 console.log(`[db] connected (${conn.kind})`);
 const tg = createTg(env.BOT_TOKEN);
-const core = createCore({ db, tg, env, root, r2 });
+const storage = createStorage({ r2, dataDir });
+console.log(`[storage] ${storage.mode === 'r2' ? 'Cloudflare R2' : 'local folder data/uploads (set R2_* env for production)'}`);
+const core = createCore({ db, tg, env, root, r2, storage });
 await core.init();
 const bot = createBot({ db, tg, core, env });
 

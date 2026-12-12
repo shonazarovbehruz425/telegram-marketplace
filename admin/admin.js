@@ -47,7 +47,7 @@ async function api(path, body) {
   const r = await fetch(`${BASE}/api${path}`, opt);
   const d = await r.json().catch(() => ({}));
   if (r.status === 401 && d.error === 'auth') { showLogin(); throw new Error('Sessiya tugadi'); }
-  if (!r.ok) throw new Error(d.error || `Xato ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(d.error || `Xato ${r.status}`), { field: d.field });
   return d;
 }
 function toast(msg, err = false) {
@@ -94,7 +94,7 @@ $('#nav').addEventListener('click', (e) => { const b = e.target.closest('button'
 $('#gs').addEventListener('keydown', (e) => { if (e.key === 'Enter') { st.users = { q: e.target.value.trim(), page: 1 }; show('users'); } });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !$('#app').hidden) { e.preventDefault(); $('#gs').focus(); }
-  if (e.key === 'Escape') { closeDrawer(); $('#lightbox').hidden = true; if (!$('#dlg').hidden) $('#dlgNo').click(); }
+  if (e.key === 'Escape') { closeDrawer(); if (!$('#lightbox').hidden) closeLightbox(); if (ed && $('#dlg').hidden) closeEditor(); if (!$('#dlg').hidden) $('#dlgNo').click(); }
 });
 async function pollBadge() {
   if ($('#app').hidden) return;
@@ -280,12 +280,194 @@ async function orders(el) {
 }
 
 // ---------- products ----------
+const mediaUrl = (p, ext) => `${BASE}/api/media/${encodeURIComponent(p.id)}.${ext}?v=${p.mediaVer || 0}`;
+let pfilter = { q: '', cat: '' };
+
+function productCards() {
+  const q = pfilter.q.toLowerCase();
+  const list = productsCache.filter((p) => (!pfilter.cat || p.category === pfilter.cat) && (!q || `${p.name} ${p.id} ${p.category} ${p.tagline}`.toLowerCase().includes(q)));
+  if (!list.length) return `<div class="card" style="grid-column:1/-1">${emptyState('Mahsulot topilmadi', "Boshqa so'z bilan qidiring yoki yangi mahsulot qo'shing")}</div>`;
+  return list.map((p) => `<div class="card pc ${p.active ? '' : 'off'}" data-pid="${esc(p.id)}">
+    <div class="pc-media" ${p.hasPreview ? `data-pplay="${esc(p.id)}" title="Videoni ko'rish"` : ''} style="${p.hasPreview ? `background-image:url('${mediaUrl(p, 'jpg')}')` : ''}">
+      ${p.hasPreview ? `<span class="play">${ic('play')}</span>` : `<span class="noprev">${ic('image')}Video yo'q</span>`}
+      <div class="badges">${!p.active ? '<span class="tag">Yashirin</span>' : ''}${p.active && !p.available ? `<span class="tag bad">${!p.hasPackage ? 'ZIP yo\'q' : 'Video yo\'q'}</span>` : ''}${p.custom ? '<span class="tag acc">Yangi</span>' : ''}</div>
+    </div>
+    <div class="pc-body"><div class="pc-title"><b>${esc(p.name)}</b><span class="muted">v${esc(p.version)}</span></div>
+      <div class="muted pc-meta">${esc(p.category)} · ${p.hasPackage ? mb(p.size) : 'fayl yo\'q'}</div>
+      <p class="pc-tag">${esc(p.tagline)}</p>
+      <div class="pc-prices"><span class="chipx">⭐ ${fmt(p.price_stars)}</span><span class="chipx">${fmt(p.price_uzs)} so'm</span><span class="chipx dim" title="Sotuvlar">${ic('trend')}${p.sales.n}</span></div></div>
+    <div class="pc-foot"><label class="switch"><input type="checkbox" data-ptoggle="${esc(p.id)}" ${p.active ? 'checked' : ''}><i></i>Sotuvda</label>
+      <div class="row-act">${p.hasPreview ? `<button class="btn sm" data-pplay="${esc(p.id)}">${ic('play')}Ko'rish</button>` : ''}<button class="btn sm primary" data-pedit="${esc(p.id)}">${ic('edit')}Tahrirlash</button></div></div></div>`).join('');
+}
+
 async function products(el) {
-  const list = await api('/products'); productsCache = list;
-  el.innerHTML = `<div class="toolbar"><span class="muted">${list.length} ta mahsulot · o'zgartirgach "Saqlash" tugmasi yonadi</span></div><div class="grid pgrid">
-  ${list.map((p) => `<div class="card pc" data-pid="${esc(p.id)}"><div class="pc-h"><div class="pc-img" style="background-image:url('/media/${esc(p.id)}.jpg?v=${p.size}')"></div><div><b>${esc(p.name)}</b><small>${esc(p.category)} · v${esc(p.version)} · ${mb(p.size)}</small><div style="margin-top:4px;font-size:12px">${p.available ? `<span class="ok"><i class="dot ok"></i>sotuvga tayyor</span>` : `<span class="bad"><i class="dot bad"></i>do'konda ko'rinmaydi</span>`}</div></div></div>
-  <div class="pc-f"><label class="field"><span>Stars</span><input name="stars" type="number" min="1" value="${p.price_stars}"></label><label class="field"><span>So'm</span><input name="uzs" type="number" min="1000" step="1000" value="${p.price_uzs}"></label></div>
-  <div class="pc-foot"><label class="switch"><input name="active" type="checkbox" ${p.active ? 'checked' : ''}><i></i>Sotuvda</label><button class="btn primary sm" data-psave="${esc(p.id)}" disabled>Saqlash</button></div></div>`).join('')}</div>`;
+  productsCache = await api('/products');
+  const cats = [...new Set(productsCache.map((p) => p.category))].sort();
+  el.innerHTML = `<div class="toolbar"><label class="gsearch grow" style="width:auto">${ic('search')}<input id="pq" placeholder="Mahsulot qidirish…" value="${esc(pfilter.q)}" autocomplete="off"></label>
+    <button class="btn primary" data-pnew>${ic('plus')}Yangi mahsulot</button></div>
+    <div class="toolbar"><div class="chips"><button data-pcat="" class="${!pfilter.cat ? 'on' : ''}">Hammasi (${productsCache.length})</button>${cats.map((c) => `<button data-pcat="${esc(c)}" class="${pfilter.cat === c ? 'on' : ''}">${esc(c)}</button>`).join('')}</div></div>
+    <div class="grid pgrid" id="pgrid">${productCards()}</div>`;
+  $('#pq').addEventListener('input', (e) => { pfilter.q = e.target.value; $('#pgrid').innerHTML = productCards(); });
+}
+
+// ---------- video / image viewer ----------
+function playVideo(p) {
+  const v = $('#lbvid'); $('#lbimg').hidden = true; v.hidden = false;
+  v.poster = mediaUrl(p, 'jpg'); v.src = mediaUrl(p, 'mp4'); $('#lightbox').hidden = false; v.play().catch(() => {});
+}
+function closeLightbox() { const v = $('#lbvid'); v.pause(); v.removeAttribute('src'); v.load(); $('#lbimg').removeAttribute('src'); $('#lightbox').hidden = true; }
+
+// ---------- product editor (create / edit / upload) ----------
+let ed = null;
+const slug = (s) => clean(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+const sizeOf = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+
+function xhrPut(url, file, onp, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', url);
+    for (const [k, v] of Object.entries(headers)) x.setRequestHeader(k, v);
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onp(e.loaded / e.total); };
+    x.onload = () => {
+      if (x.status >= 200 && x.status < 300) return resolve();
+      let msg = `Yuklash xatosi (${x.status})`; try { msg = JSON.parse(x.responseText).error || msg; } catch {}
+      reject(Object.assign(new Error(msg), { network: false }));
+    };
+    x.onerror = () => reject(Object.assign(new Error('Tarmoq xatosi'), { network: true }));
+    x.send(file);
+  });
+}
+// browser -> R2 directly (fast, needs bucket CORS); falls back to browser -> this server -> R2
+async function uploadFile(kind, file, onp) {
+  const s = await api('/uploads/sign', { kind, filename: file.name, size: file.size });
+  if (s.direct) { try { await xhrPut(s.direct, file, onp); return s.key; } catch (e) { if (!e.network) throw e; onp(0); } }
+  await xhrPut(`${BASE}/api/uploads/proxy?key=${encodeURIComponent(s.key)}`, file, onp, { 'x-admin': '1' });
+  return s.key;
+}
+function makePoster(file) {
+  return new Promise((resolve) => {
+    const v = document.createElement('video'); const u = URL.createObjectURL(file);
+    v.muted = true; v.playsInline = true; v.preload = 'metadata'; v.src = u;
+    const done = (b) => { URL.revokeObjectURL(u); resolve(b ? new File([b], 'poster.jpg', { type: 'image/jpeg' }) : null); };
+    v.onloadedmetadata = () => { v.currentTime = Math.min(1.5, (v.duration || 2) / 2); };
+    v.onseeked = () => {
+      const w = Math.min(540, v.videoWidth || 540); const h = Math.round((w * (v.videoHeight || 720)) / (v.videoWidth || 540));
+      const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(v, 0, 0, w, h);
+      c.toBlob(done, 'image/jpeg', 0.82);
+    };
+    v.onerror = () => done(null);
+  });
+}
+
+function openEditor(id) {
+  const p = id ? productsCache.find((x) => x.id === id) : null;
+  ed = { id, isNew: !p, files: { package: null, preview: null, poster: null }, keys: {}, idTouched: false, blobs: [] };
+  const cats = [...new Set(productsCache.map((x) => x.category))];
+  const v = p || { name: '', id: '', category: '', version: '1.0.0', tagline: '', description: '', features: [], price_stars: 500, price_uzs: 100000, active: true, sort_order: 0 };
+  $('#editor').innerHTML = `<div class="ed-card"><form id="pform" autocomplete="off">
+    <header class="ed-h"><div><h2>${p ? 'Mahsulotni tahrirlash' : 'Yangi mahsulot'}</h2><div class="muted">${p ? esc(p.name) + ' · ' + esc(p.id) : "Barcha maydonlarni to'ldiring va fayllarni yuklang"}</div></div><button type="button" class="icon-btn" data-ecancel aria-label="Yopish">${ic('x')}</button></header>
+    <div class="ed-body">
+      <section class="ed-sec"><h4>Asosiy</h4><div class="two-f">
+        <label class="field"><span>Nomi *</span><input name="name" value="${esc(v.name)}" maxlength="60" required></label>
+        <label class="field"><span>ID (havola nomi) *</span><input name="slug" value="${esc(v.id)}" maxlength="40" ${p ? 'readonly' : ''} placeholder="masalan: my-plugin" required></label>
+        <label class="field"><span>Kategoriya</span><input name="category" list="catlist" value="${esc(v.category)}" maxlength="30" placeholder="Animatsiya, 3D video…"><datalist id="catlist">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+        <label class="field"><span>Versiya</span><input name="version" value="${esc(v.version)}" maxlength="20"></label>
+      </div></section>
+      <section class="ed-sec"><h4>Narx va holat</h4><div class="two-f">
+        <label class="field"><span>Narx, Stars *</span><input name="price_stars" type="number" min="1" max="100000" value="${v.price_stars}" required></label>
+        <label class="field"><span>Narx, so'm *</span><input name="price_uzs" type="number" min="1000" step="1000" value="${v.price_uzs}" required></label>
+        <label class="field"><span>Tartib raqami (kichik = tepada)</span><input name="sort_order" type="number" min="0" max="9999" value="${v.sort_order || 0}"></label>
+        <div class="field"><span>Do'konda</span><label class="switch" style="margin-top:6px"><input name="active" type="checkbox" ${v.active ? 'checked' : ''}><i></i>Sotuvda</label></div>
+      </div></section>
+      <section class="ed-sec full"><h4>Matn</h4>
+        <label class="field"><span>Qisqa shior * <em class="muted">(katalogda ko'rinadi)</em></span><input name="tagline" value="${esc(v.tagline)}" maxlength="160" required></label>
+        <label class="field"><span>Batafsil tavsif</span><textarea name="description" maxlength="1200" style="min-height:96px">${esc(v.description)}</textarea></label>
+        <label class="field"><span>Imkoniyatlar <em class="muted">(har qatorga bittadan, ko'pi bilan 8 ta)</em></span><textarea name="features" style="min-height:96px" placeholder="1080p render&#10;Ovoz va subtitr&#10;Tayyor namunalar">${esc((v.features || []).join('\n'))}</textarea></label>
+      </section>
+      <section class="ed-sec full"><h4>Fayllar</h4><div class="files">
+        <div class="fbox" data-kind="package"><div class="fh">${ic('box')}<b>Plagin fayli (ZIP) ${p ? '' : '*'}</b></div>
+          <div class="fcur" id="cur-package">${p?.hasPackage ? `<code>${esc(p.fileName || 'fayl')}</code> · ${sizeOf(p.size)}<br><span class="dim">SHA-256: ${esc((p.sha256 || '').slice(0, 20))}…</span>` : '<span class="dim">Hali yuklanmagan</span>'}</div>
+          <label class="drop"><input type="file" name="f_package" accept=".zip,application/zip" hidden>${ic('plus')}<span id="nm-package">${p ? 'Yangi ZIP tanlash (almashtirish)' : 'ZIP faylni tanlang'}</span></label>
+          <div class="prog hidden" id="pg-package"><i></i></div></div>
+        <div class="fbox" data-kind="preview"><div class="fh">${ic('play')}<b>Namuna video ${p ? '' : '*'}</b></div>
+          <div class="vwrap" id="cur-preview">${p?.hasPreview ? `<video controls preload="metadata" playsinline src="${mediaUrl(p, 'mp4')}" poster="${mediaUrl(p, 'jpg')}"></video>` : '<span class="dim">Hali yuklanmagan</span>'}</div>
+          <label class="drop"><input type="file" name="f_preview" accept="video/mp4,video/webm,video/quicktime,.mp4,.mov,.webm" hidden>${ic('plus')}<span id="nm-preview">${p ? 'Yangi video tanlash (almashtirish)' : 'MP4 videoni tanlang'}</span></label>
+          <div class="hint">MP4 (H.264), tavsiya: 720p, 50 MB dan kichik, 15-60 soniya</div>
+          <div class="prog hidden" id="pg-preview"><i></i></div></div>
+        <div class="fbox" data-kind="poster"><div class="fh">${ic('image')}<b>Poster rasm</b></div>
+          <div class="pwrap" id="cur-poster">${p?.hasPreview ? `<img alt="" src="${mediaUrl(p, 'jpg')}">` : '<span class="dim">Video tanlansa, avtomatik olinadi</span>'}</div>
+          <label class="drop"><input type="file" name="f_poster" accept="image/jpeg,image/png,image/webp" hidden>${ic('plus')}<span id="nm-poster">O'z rasmingizni tanlash (ixtiyoriy)</span></label>
+          <div class="prog hidden" id="pg-poster"><i></i></div></div>
+      </div></section>
+      <div id="ed-err" class="form-err" hidden></div>
+    </div>
+    <footer class="ed-f">${p ? `<button type="button" class="btn danger" data-pdelete="${esc(p.id)}">${ic('x')}O'chirish</button>` : '<span></span>'}<div class="row-act"><button type="button" class="btn" data-ecancel>Bekor qilish</button><button class="btn primary" id="psubmit">${ic('check')}Saqlash</button></div></footer>
+  </form></div>`;
+  $('#editor').hidden = false; document.body.classList.add('noscroll');
+}
+function closeEditor() {
+  $('#editor').hidden = true; $('#editor').innerHTML = ''; document.body.classList.remove('noscroll');
+  for (const u of ed?.blobs || []) URL.revokeObjectURL(u);
+  ed = null;
+}
+const setErr = (m) => { const e = $('#ed-err'); if (!e) return; e.textContent = m || ''; e.hidden = !m; if (m) e.scrollIntoView({ block: 'nearest' }); };
+function progress(kind, f) { const b = $(`#pg-${kind}`); if (!b) return; b.classList.remove('hidden'); b.firstElementChild.style.width = Math.round(f * 100) + '%'; }
+
+async function onFilePicked(kind, file) {
+  if (!file) return;
+  const lim = { package: [2048, ['.zip']], preview: [50, ['.mp4', '.mov', '.webm']], poster: [3, ['.jpg', '.jpeg', '.png', '.webp']] }[kind];
+  const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+  if (!lim[1].includes(ext)) return setErr(`Fayl turi noto'g'ri: ${lim[1].join(', ')}`);
+  if (file.size > lim[0] * 1048576) return setErr(`Fayl juda katta (${sizeOf(file.size)}). Ruxsat: ${lim[0]} MB gacha`);
+  setErr('');
+  ed.files[kind] = file; ed.keys[kind] = null;
+  $(`#nm-${kind}`).textContent = `${file.name} · ${sizeOf(file.size)}`;
+  $(`#pg-${kind}`).classList.add('hidden');
+  const blobUrl = URL.createObjectURL(file); ed.blobs.push(blobUrl);
+  if (kind === 'preview') {
+    $('#cur-preview').innerHTML = `<video controls preload="metadata" playsinline src="${blobUrl}"></video>`;
+    if (!ed.posterPicked) {
+      const pf = await makePoster(file);
+      if (pf && ed) { ed.files.poster = pf; ed.keys.poster = null; const u = URL.createObjectURL(pf); ed.blobs.push(u); $('#cur-poster').innerHTML = `<img alt="" src="${u}">`; $('#nm-poster').textContent = 'Videodan avtomatik olindi'; }
+    }
+  } else if (kind === 'poster') { ed.posterPicked = true; $('#cur-poster').innerHTML = `<img alt="" src="${blobUrl}">`; }
+  else $('#cur-package').innerHTML = `<code>${esc(file.name)}</code> · ${sizeOf(file.size)} <span class="tag acc">yuklanishi kutilmoqda</span>`;
+}
+
+async function saveEditor(form) {
+  setErr('');
+  const fd = Object.fromEntries(new FormData(form));
+  const body = {
+    name: fd.name, category: fd.category, version: fd.version, tagline: fd.tagline, description: fd.description, features: fd.features,
+    price_stars: fd.price_stars, price_uzs: fd.price_uzs, sort_order: fd.sort_order, active: form.active.checked,
+  };
+  if (ed.isNew) {
+    body.id = String(fd.slug || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{2,39}$/.test(body.id)) return setErr('ID: 3-40 belgi, faqat kichik lotin harflari, raqam va "-"');
+    if (!ed.files.package && !ed.keys.package) return setErr('Plagin ZIP faylini tanlang');
+    if (!ed.files.preview && !ed.keys.preview) return setErr('Namuna videoni tanlang');
+    if (!ed.files.poster && !ed.keys.poster) return setErr("Poster rasm olinmadi. O'z rasmingizni tanlang");
+  }
+  const btn = $('#psubmit'); btn.disabled = true; btn.textContent = 'Yuklanmoqda…';
+  try {
+    for (const kind of ['package', 'preview', 'poster']) {
+      if (!ed.files[kind] || ed.keys[kind]) continue;
+      progress(kind, 0);
+      ed.keys[kind] = await uploadFile(kind, ed.files[kind], (f) => progress(kind, f));
+      progress(kind, 1);
+    }
+    if (ed.keys.package) body.package_key = ed.keys.package;
+    if (ed.keys.preview) body.preview_key = ed.keys.preview;
+    if (ed.keys.poster) body.poster_key = ed.keys.poster;
+    btn.textContent = 'Tekshirilmoqda…';
+    await api(ed.isNew ? '/products' : `/products/${ed.id}`, body);
+    toast(ed.isNew ? "Mahsulot qo'shildi" : 'Saqlandi');
+    closeEditor();
+    await show('products');
+  } catch (e) {
+    if (e.field) { const k = { package_key: 'package', preview_key: 'preview', poster_key: 'poster' }[e.field]; if (k && ed) { ed.keys[k] = null; ed.files[k] = null; $(`#nm-${k}`).textContent = 'Boshqa fayl tanlang'; $(`#pg-${k}`)?.classList.add('hidden'); } }
+    if (ed) { setErr(/Tarmoq|Failed to fetch|NetworkError/i.test(e.message) ? `${e.message}. Katta fayl bo'lsa, R2 bucket CORS sozlamasini tekshiring (README).` : e.message); btn.disabled = false; btn.innerHTML = `${ic('check')}Saqlash`; }
+  }
 }
 
 // ---------- settings ----------
@@ -340,8 +522,21 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-go]'))) return show(x.dataset.go);
   if ((x = t.closest('[data-seg]'))) { chartState.metric = x.dataset.seg; return renderChart(); }
   if ((x = t.closest('[data-ost]'))) { st.orders = { ...st.orders, status: x.dataset.ost, page: 1 }; return show('orders'); }
-  if ((x = t.closest('[data-receipt]'))) { $('#lbimg').src = `${BASE}/api/receipt/${encodeURIComponent(x.dataset.receipt)}`; $('#lightbox').hidden = false; return; }
-  if (t.closest('#lightbox')) { $('#lightbox').hidden = true; return; }
+  if ((x = t.closest('[data-receipt]'))) { const v = $('#lbvid'); v.pause(); v.hidden = true; $('#lbimg').hidden = false; $('#lbimg').src = `${BASE}/api/receipt/${encodeURIComponent(x.dataset.receipt)}`; $('#lightbox').hidden = false; return; }
+  if (t.id === 'lightbox' || t.closest('#lightbox .close')) { closeLightbox(); return; }
+  if (t.closest('#lightbox')) return;
+  // ----- products -----
+  if ((x = t.closest('[data-pplay]'))) { const p = productsCache.find((q) => q.id === x.dataset.pplay); if (p) playVideo(p); return; }
+  if (t.closest('[data-pnew]')) return openEditor(null);
+  if ((x = t.closest('[data-pedit]'))) return openEditor(x.dataset.pedit);
+  if ((x = t.closest('[data-pcat]'))) { pfilter.cat = x.dataset.pcat; return show('products'); }
+  if (t.closest('[data-ecancel]')) { if (ed && (ed.files.package || ed.files.preview) && !(await confirmDlg('Yopilsinmi?', 'Tanlangan fayllar yuklanmagan, yopsangiz yo\'qoladi.', 'Yopish', true))) return; return closeEditor(); }
+  if ((x = t.closest('[data-pdelete]'))) {
+    const id = x.dataset.pdelete;
+    if (!(await confirmDlg("Mahsulot o'chirilsinmi?", "Mahsulot va uning fayllari butunlay o'chadi. Sotilgan mahsulotni o'chirib bo'lmaydi (uni yashiring).", "O'chirish", true))) return;
+    if (await act(() => api(`/products/${id}/delete`, {}), "O'chirildi")) { closeEditor(); show('products'); }
+    return;
+  }
   if ((x = t.closest('[data-copy]'))) { try { await navigator.clipboard.writeText(x.dataset.copy); toast('Nusxalandi'); } catch { toast(x.dataset.copy); } return; }
   if ((x = t.closest('[data-open-user]'))) { e.preventDefault(); return act(() => openUser(x.dataset.openUser)); }
   if ((x = t.closest('[data-dtab]'))) { dstate.tab = x.dataset.dtab; return renderDrawer(); }
@@ -365,14 +560,21 @@ document.addEventListener('click', async (e) => {
     if (r) { show(view); pollBadge(); } else x.disabled = false;
     return;
   }
-  if ((x = t.closest('[data-psave]'))) {
-    const card = x.closest('.pc');
-    const r = await act(() => api(`/products/${x.dataset.psave}`, { price_stars: card.querySelector('[name=stars]').value, price_uzs: card.querySelector('[name=uzs]').value, active: card.querySelector('[name=active]').checked }), 'Saqlandi');
-    if (r) x.disabled = true;
+});
+// editor: auto-id from the name, file pickers
+document.addEventListener('input', (e) => {
+  if (!ed) return;
+  if (e.target.name === 'slug') ed.idTouched = true;
+  if (e.target.name === 'name' && ed.isNew && !ed.idTouched) $('#pform').slug.value = slug(e.target.value);
+});
+document.addEventListener('change', async (e) => {
+  const t = e.target;
+  if (t.matches('input[type=file][name^=f_]')) { await onFilePicked(t.name.slice(2), t.files[0]); t.value = ''; return; }
+  if (t.matches('[data-ptoggle]')) {
+    const ok = await act(() => api(`/products/${t.dataset.ptoggle}`, { active: t.checked }), t.checked ? "Sotuvga qo'yildi" : 'Yashirildi');
+    if (!ok) t.checked = !t.checked; else { const p = productsCache.find((q) => q.id === t.dataset.ptoggle); if (p) { p.active = t.checked; $('#pgrid').innerHTML = productCards(); } }
   }
 });
-document.addEventListener('input', (e) => { const c = e.target.closest('.pc'); if (c) c.querySelector('[data-psave]').disabled = false; });
-document.addEventListener('change', (e) => { const c = e.target.closest('.pc'); if (c) c.querySelector('[data-psave]').disabled = false; });
 document.addEventListener('error', (e) => { const i = e.target; if (i.tagName === 'IMG' && i.dataset.fb) i.replaceWith(Object.assign(document.createElement('span'), { innerHTML: ic('image') })); }, true);
 
 document.addEventListener('submit', async (e) => {
@@ -380,6 +582,7 @@ document.addEventListener('submit', async (e) => {
   if (f.id === 'loginForm') return;
   e.preventDefault();
   const fd = Object.fromEntries(new FormData(f));
+  if (f.id === 'pform') { await saveEditor(f); return; }
   if (f.id === 'balform') {
     const r = await act(() => api(`/users/${f.dataset.uid}/balance`, { delta: fd.delta, note: fd.note }), 'Balans yangilandi');
     if (r) openUser(f.dataset.uid, 'info');

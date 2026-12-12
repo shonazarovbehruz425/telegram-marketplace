@@ -35,6 +35,11 @@ export async function createDb(conn) {
             CHECK (status IN ('pending','awaiting_receipt','review','paid','rejected','refunded','cancelled'));
         END IF;
       END $$`);
+    for (const col of [
+      'category TEXT', 'version TEXT', 'tagline TEXT', 'description TEXT', 'features JSONB', 'sort_order INTEGER NOT NULL DEFAULT 0',
+      'pkg_key TEXT', 'pkg_size BIGINT', 'pkg_sha256 TEXT', 'pkg_name TEXT', 'preview_key TEXT', 'preview_size BIGINT', 'poster_key TEXT',
+      'custom BOOLEAN NOT NULL DEFAULT FALSE', 'updated_at TIMESTAMPTZ NOT NULL DEFAULT now()',
+    ]) await query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS ${col}`);
   }
 
   const ensureUser = (q, id) => q('INSERT INTO users (telegram_id, first_name) VALUES ($1, $2) ON CONFLICT (telegram_id) DO NOTHING', [id, '']);
@@ -103,17 +108,62 @@ export async function createDb(conn) {
     balanceHistory: (id, n = 10) => query('SELECT delta, balance_after, type, note, created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT $2', [id, n]),
 
     // ---------- products (cached) ----------
+    // catalog.json only seeds products that are missing / fill empty fields; whatever was edited in the admin panel wins
     async seedProducts(list) {
+      let i = 0;
       for (const p of list) {
+        i += 1;
         await query(
-          `INSERT INTO products (id, name, price_stars, price_uzs) VALUES ($1,$2,$3,$4)
-           ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
-          [p.id, p.name, p.price_stars, p.price_uzs ?? Math.round((p.price_stars * 200) / 1000) * 1000]);
+          `INSERT INTO products (id, name, price_stars, price_uzs, category, version, tagline, description, features, sort_order)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)
+           ON CONFLICT (id) DO UPDATE SET
+             category = COALESCE(products.category, EXCLUDED.category), version = COALESCE(products.version, EXCLUDED.version),
+             tagline = COALESCE(products.tagline, EXCLUDED.tagline), description = COALESCE(products.description, EXCLUDED.description),
+             features = COALESCE(products.features, EXCLUDED.features),
+             sort_order = CASE WHEN products.sort_order = 0 THEN EXCLUDED.sort_order ELSE products.sort_order END`,
+          [p.id, p.name, p.price_stars, p.price_uzs ?? Math.round((p.price_stars * 200) / 1000) * 1000, p.category || null, p.version || null,
+            p.tagline || null, p.description || null, JSON.stringify(p.features || []), i]);
       }
       await reload();
     },
     getProduct: (id) => cache.products.get(id) || null,
-    allProducts: () => [...cache.products.values()],
+    allProducts: () => [...cache.products.values()].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || a.id.localeCompare(b.id)),
+    // admin panel: create / update / delete
+    async createProduct(p) {
+      await query(
+        `INSERT INTO products (id, name, price_stars, price_uzs, active, category, version, tagline, description, features, sort_order,
+           pkg_key, pkg_size, pkg_sha256, pkg_name, preview_key, preview_size, poster_key, custom)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,TRUE)`,
+        [p.id, p.name, p.price_stars, p.price_uzs, p.active !== false, p.category, p.version, p.tagline, p.description, JSON.stringify(p.features || []),
+          p.sort_order || 0, p.pkg_key, p.pkg_size, p.pkg_sha256, p.pkg_name, p.preview_key, p.preview_size, p.poster_key]);
+      await reload();
+    },
+    async updateProduct(id, patch) {
+      const allowed = ['name', 'price_stars', 'price_uzs', 'active', 'category', 'version', 'tagline', 'description', 'features', 'sort_order',
+        'pkg_key', 'pkg_size', 'pkg_sha256', 'pkg_name', 'preview_key', 'preview_size', 'poster_key'];
+      const sets = []; const vals = [id];
+      for (const k of allowed) {
+        if (patch[k] === undefined) continue;
+        vals.push(k === 'features' ? JSON.stringify(patch[k]) : patch[k]);
+        sets.push(`${k} = $${vals.length}${k === 'features' ? '::jsonb' : ''}`);
+      }
+      if (!sets.length) return;
+      await query(`UPDATE products SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, vals);
+      await reload();
+    },
+    async deleteProduct(id) {
+      if (Number((await query('SELECT count(*) AS c FROM orders WHERE product_id = $1', [id]))[0].c) > 0) return { error: 'has_orders' };
+      await query('DELETE FROM products WHERE id = $1', [id]);
+      await reload();
+      return { ok: true };
+    },
+    async productSales() {
+      const rows = await query(`SELECT product_id, count(*)::bigint AS n,
+        COALESCE(sum(CASE WHEN currency = 'UZS' THEN amount ELSE 0 END), 0)::bigint AS uzs,
+        COALESCE(sum(CASE WHEN currency = 'XTR' THEN amount ELSE 0 END), 0)::bigint AS stars
+        FROM orders WHERE status = 'paid' AND method <> 'grant' GROUP BY product_id`);
+      return new Map(rows.map((r) => [r.product_id, { n: Number(r.n), uzs: Number(r.uzs), stars: Number(r.stars) }]));
+    },
     async setPrice(id, stars, uzs) { await query('UPDATE products SET price_stars = $2, price_uzs = $3 WHERE id = $1', [id, stars, uzs]); await reload(); },
     async setActive(id, v) { await query('UPDATE products SET active = $2 WHERE id = $1', [id, v]); await reload(); },
 

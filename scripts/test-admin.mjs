@@ -1,5 +1,7 @@
 // Admin panel API test: real http server + admin + db (PGlite), fake Telegram. Usage: node scripts/test-admin.mjs
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connect } from '../src/pgconn.mjs';
@@ -8,13 +10,16 @@ import { createCore } from '../src/core.mjs';
 import { createBot } from '../src/bot.mjs';
 import { createHttp } from '../src/http.mjs';
 import { createAdmin } from '../src/admin.mjs';
+import { createStorage } from '../src/storage.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
 const db = await createDb(conn);
 const calls = [];
-const tg = { token: '1:test', call: async (method, params = {}) => {
-  calls.push({ method, params });
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mkt-test-'));
+const storage = createStorage({ r2: null, dataDir: tmp });
+const tg = { token: '1:test', call: async (method, params = {}, files) => {
+  calls.push({ method, params, files });
   if (method === 'getMe') return { username: 'testbot' };
   if (method === 'sendDocument') return { document: { file_id: 'd' } };
   if (method === 'getFile') return { file_path: 'photos/x.jpg' };
@@ -22,7 +27,7 @@ const tg = { token: '1:test', call: async (method, params = {}) => {
 } };
 
 async function boot(env) {
-  const core = createCore({ db, tg, env, root }); await core.init();
+  const core = createCore({ db, tg, env, root, storage }); await core.init();
   const bot = createBot({ db, tg, core, env }); await bot.init();
   const admin = createAdmin({ db, core, tg, env, root });
   const server = createHttp({ db, core, bot, env, root, admin });
@@ -43,7 +48,7 @@ assert.equal((await fetch(weak.url + '/telegram-plugin')).status, 404);
 weak.server.close();
 ok('weak password (<10) keeps panel disabled');
 
-const { server, url } = await boot({ BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery' });
+const { server, url, core } = await boot({ BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery' });
 let cookie = '';
 const call = async (p, body, hdr = {}) => {
   const r = await fetch(url + '/telegram-plugin/api' + p, {
@@ -169,6 +174,105 @@ assert.equal((await call('/broadcast', { text: '<b>Salom</b>' })).status, 200);
 await new Promise((res) => setTimeout(res, 400));
 assert.ok(calls.filter((c) => c.method === 'sendMessage' && /Salom/.test(c.params.text || '')).length >= 2);
 ok('dashboard and broadcast');
+
+// ---------- product management: upload, create, edit, delete ----------
+{
+  const zipBytes = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('PLUGIN-PAYLOAD-'.repeat(200))]);
+  const mp4Bytes = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42'), Buffer.alloc(4000, 7)]);
+  const mp4Bytes2 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypisom'), Buffer.alloc(3000, 9)]);
+  const jpgBytes = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(500, 1)]);
+  const sign = (kind, filename, size) => call('/uploads/sign', { kind, filename, size });
+  const upload = async (kind, filename, bytes) => {
+    const s = await sign(kind, filename, bytes.length);
+    assert.equal(s.status, 200, JSON.stringify(s.body));
+    const r = await fetch(`${url}/telegram-plugin/api/uploads/proxy?key=${encodeURIComponent(s.body.key)}`, { method: 'PUT', headers: { cookie, 'x-admin': '1', 'content-type': 'application/octet-stream' }, body: bytes });
+    assert.equal(r.status, 200, await r.text());
+    return s.body.key;
+  };
+
+  assert.equal((await call('/upload/info')).body.mode, 'local');
+  assert.equal((await sign('virus', 'a.zip', 10)).status, 400);
+  assert.equal((await sign('package', 'a.exe', 10)).status, 400, 'only .zip accepted');
+  assert.equal((await sign('preview', 'a.mp4', 999 * 1024 * 1024)).status, 400, 'video size limit');
+  const noAuth = await fetch(`${url}/telegram-plugin/api/uploads/proxy?key=up/package/${'a'.repeat(32)}/x.zip`, { method: 'PUT', headers: { 'x-admin': '1' }, body: zipBytes });
+  assert.equal(noAuth.status, 401, 'upload needs a session');
+  const bad = await fetch(`${url}/telegram-plugin/api/uploads/proxy?key=../../etc/passwd`, { method: 'PUT', headers: { cookie, 'x-admin': '1' }, body: zipBytes });
+  assert.equal(bad.status, 400, 'path traversal in upload key rejected');
+  ok('upload signing and validation (type, size, auth, key traversal)');
+
+  const kZip = await upload('package', 'My Plugin v1.zip', zipBytes);
+  const kMp4 = await upload('preview', 'demo.mp4', mp4Bytes);
+  const kJpg = await upload('poster', 'poster.jpg', jpgBytes);
+  const body = { id: 'my-new-plugin', name: 'My New Plugin', category: 'Test', version: '1.0.0', tagline: 'Shior', description: 'Tavsif matni', features: 'Birinchi\nIkkinchi\n\nUchinchi', price_stars: 321, price_uzs: 64000, package_key: kZip, preview_key: kMp4, poster_key: kJpg };
+
+  assert.equal((await call('/products', { ...body, id: 'Bad ID!' })).status, 400);
+  assert.equal((await call('/products', { ...body, id: 'stickman-studio' })).status, 409, 'duplicate id');
+  assert.equal((await call('/products', { ...body, package_key: undefined })).status, 400, 'zip required');
+  assert.equal((await call('/products', { ...body, price_stars: 0 })).status, 400);
+  const fakeZip = await upload('package', 'fake.zip', Buffer.from('this is not a zip file at all'));
+  const rf = await call('/products', { ...body, package_key: fakeZip });
+  assert.equal(rf.status, 400); assert.match(rf.body.error, /ZIP/);
+  assert.equal(await storage.head(fakeZip), null, 'rejected upload is cleaned up');
+
+  const cr = await call('/products', body);
+  assert.equal(cr.status, 200, JSON.stringify(cr.body));
+  const p = core.product('my-new-plugin');
+  assert.ok(p.available && p.custom);
+  assert.deepEqual(p.features, ['Birinchi', 'Ikkinchi', 'Uchinchi']);
+  assert.equal(p.size, zipBytes.length);
+  assert.equal(p.sha256, (await import('node:crypto')).createHash('sha256').update(zipBytes).digest('hex'));
+  const lst = (await call('/products')).body.find((x) => x.id === 'my-new-plugin');
+  assert.ok(lst && lst.hasPackage && lst.hasPreview && lst.sales.n === 0);
+  ok('create product: files verified, sha256 computed, appears in catalog');
+
+  // public + admin media, range requests, auth
+  const pub = await fetch(`${url}/media/my-new-plugin.mp4`, { headers: { range: 'bytes=0-9' } });
+  assert.equal(pub.status, 206); assert.equal((await pub.arrayBuffer()).byteLength, 10);
+  assert.equal((await fetch(`${url}/media/my-new-plugin.jpg`)).status, 200);
+  const adm = await fetch(`${url}/telegram-plugin/api/media/my-new-plugin.mp4`, { headers: { cookie } });
+  assert.equal(adm.status, 200); assert.equal(Buffer.compare(Buffer.from(await adm.arrayBuffer()), mp4Bytes), 0);
+  assert.equal((await fetch(`${url}/telegram-plugin/api/media/my-new-plugin.mp4`)).status, 401, 'admin media needs a session');
+  ok('preview served publicly (range) and to the admin (auth)');
+
+  // delivery of an uploaded package: Telegram document + signed download link
+  const buyer = 5005;
+  await db.touchUser({ id: buyer, first_name: 'Buyer' });
+  const oid5 = await db.createOrder(buyer, 'my-new-plugin', 'grant', 0, 'XTR', 'pending');
+  calls.length = 0;
+  const done = await core.completeOrder(oid5, null);
+  assert.ok(done.delivered);
+  const doc = calls.find((c) => c.method === 'sendDocument' && c.params.chat_id === buyer);
+  assert.equal(Buffer.compare(doc.files.document.buffer, zipBytes), 0, 'buyer receives the uploaded zip');
+  const tok = await db.createDownload(await db.getOrder(oid5));
+  const dl = await fetch(`${url}/dl/${tok}`);
+  assert.equal(dl.status, 200); assert.equal(Buffer.compare(Buffer.from(await dl.arrayBuffer()), zipBytes), 0);
+  ok('uploaded package is delivered via Telegram and /dl link');
+
+  // edit everything, replace the preview video
+  const kMp4b = await upload('preview', 'demo2.mp4', mp4Bytes2);
+  const ed = await call('/products/my-new-plugin', { name: 'Renamed Plugin', category: 'Yangi', version: '1.1.0', tagline: 'Yangi shior', description: 'Yangi tavsif', features: ['A', 'B'], price_stars: 400, price_uzs: 80000, preview_key: kMp4b, sort_order: 3 });
+  assert.equal(ed.status, 200, JSON.stringify(ed.body));
+  const p2 = core.product('my-new-plugin');
+  assert.equal(p2.name, 'Renamed Plugin'); assert.equal(p2.version, '1.1.0'); assert.deepEqual(p2.features, ['A', 'B']);
+  assert.equal(p2.price_stars, 400); assert.equal(p2.sort_order, 3); assert.equal(p2.previewKey, kMp4b);
+  assert.equal(p2.size, zipBytes.length, 'package untouched by an edit without a new zip');
+  assert.equal(await storage.head(kMp4), null, 'old preview file removed from storage');
+  assert.equal((await call('/products/my-new-plugin', { name: 'x' })).status, 400, 'name too short');
+  assert.equal((await call('/products/nope-nope', { name: 'Zzzz' })).status, 404);
+  ok('edit all fields, replace video (old file deleted), validation');
+
+  // archive, then delete rules
+  assert.equal((await call('/products/my-new-plugin', { active: false })).status, 200);
+  assert.equal(core.product('my-new-plugin').available, false);
+  assert.equal((await call('/products/my-new-plugin/delete', {})).status, 409, 'sold products cannot be deleted');
+  const kZ2 = await upload('package', 'tmp.zip', zipBytes), kM2 = await upload('preview', 'tmp.mp4', mp4Bytes), kP2 = await upload('poster', 'tmp.jpg', jpgBytes);
+  assert.equal((await call('/products', { ...body, id: 'temp-plugin', package_key: kZ2, preview_key: kM2, poster_key: kP2 })).status, 200);
+  assert.equal((await call('/products/temp-plugin/delete', {})).status, 200);
+  assert.equal(core.product('temp-plugin'), null);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(await storage.head(kZ2), null, 'files of a deleted product are removed');
+  ok('archive, delete (blocked when sold, files cleaned otherwise)');
+}
 
 // logout
 assert.equal((await call('/logout', {})).status, 200);

@@ -7,7 +7,7 @@ const DOC_LIMIT = 49 * 1024 * 1024;
 export const ORDER_TTL_SEC = 2 * 60 * 60; // unpaid orders are cancelled after 2 hours
 const ORDER_TTL_TEXT = '2 soat';
 
-export function createCore({ db, tg, env, root, r2 = null }) {
+export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
   const catalog = JSON.parse(fs.readFileSync(path.join(root, 'catalog.json'), 'utf8')).products;
   const byId = new Map(catalog.map((p) => [p.id, p]));
   const init = () => db.seedProducts(catalog);
@@ -49,32 +49,52 @@ export function createCore({ db, tg, env, root, r2 = null }) {
   }
   const isAdmin = (id) => adminIds().includes(id);
 
+  // A product = database row (name, texts, prices, uploaded files) with catalog.json / packages.json / data/previews as legacy fallbacks.
   function product(id) {
-    const c = byId.get(id);
-    const row = c && db.getProduct(id);
-    if (!c || !row) return null;
+    const row = db.getProduct(id);
+    if (!row) return null;
+    const c = byId.get(id) || {};
     const lm = manifest()[id]?.package;
     const rm = r2 ? remote()[id] : null;
     const localFile = lm?.file && fs.existsSync(lm.file) ? lm.file : '';
-    const meta = rm || lm || {};
-    const previewFile = path.join(dataDir, 'previews', `${id}.mp4`);
-    const posterFile = path.join(dataDir, 'previews', `${id}.jpg`);
-    const hasPreview = fs.existsSync(previewFile) && fs.existsSync(posterFile);
+    const upKey = row.pkg_key || '';
+    const meta = upKey ? { size: Number(row.pkg_size) || 0, sha256: row.pkg_sha256 || '', fileName: row.pkg_name || '' } : (rm || lm || {});
+    const legacyPrev = path.join(dataDir, 'previews', `${id}.mp4`);
+    const legacyPoster = path.join(dataDir, 'previews', `${id}.jpg`);
+    const hasLegacy = fs.existsSync(legacyPrev) && fs.existsSync(legacyPoster);
+    const hasUp = !!(row.preview_key && row.poster_key);
+    const packageFile = upKey ? '' : localFile;
+    const remoteKey = upKey || rm?.key || '';
     return {
-      ...c,
+      id,
+      name: row.name || c.name || id,
+      category: row.category ?? c.category ?? 'Boshqa',
+      version: row.version ?? c.version ?? '1.0.0',
+      tagline: row.tagline ?? c.tagline ?? '',
+      description: row.description ?? c.description ?? '',
+      features: Array.isArray(row.features) && row.features.length ? row.features : (c.features || []),
       price_stars: row.price_stars,
       price_uzs: row.price_uzs,
-      available: !!(row.active && hasPreview && (localFile || rm?.key)),
+      active: !!row.active,
+      sort_order: row.sort_order || 0,
+      custom: !!row.custom,
+      hasPreview: hasUp || hasLegacy,
+      available: !!(row.active && (hasUp || hasLegacy) && (packageFile || remoteKey)),
       size: meta.size || 0,
       sha256: meta.sha256 || '',
       fileName: meta.fileName || '',
-      packageFile: localFile,
-      remoteKey: rm?.key || '',
-      previewFile,
-      posterFile,
+      packageFile,
+      remoteKey,
+      previewKey: hasUp ? row.preview_key : '',
+      posterKey: hasUp ? row.poster_key : '',
+      previewFile: !hasUp && hasLegacy ? legacyPrev : '',
+      posterFile: !hasUp && hasLegacy ? legacyPoster : '',
+      previewSize: Number(row.preview_size) || 0,
+      mediaVer: Math.floor(new Date(row.updated_at || 0).getTime() / 1000),
     };
   }
-  const products = () => catalog.map((c) => product(c.id)).filter((p) => p?.available);
+  const allProducts = () => db.allProducts().map((r) => product(r.id)).filter(Boolean);
+  const products = () => allProducts().filter((p) => p.available);
   const cardText = () => db.getSetting('card_text');
   const owns = async (userId, productId) => !!(await db.paidOrderFor(userId, productId));
   const refPercent = () => Number(db.getSetting('referral_percent') ?? 10);
@@ -160,8 +180,8 @@ export function createCore({ db, tg, env, root, r2 = null }) {
       let files = null;
       if (!cached) {
         if (p.packageFile) files = { document: { path: p.packageFile, filename: p.fileName } };
-        else if (r2 && p.remoteKey) {
-          const buf = await r2.getBuffer(p.remoteKey).catch((e) => { console.error('[r2]', e.message); return null; });
+        else if (storage && p.remoteKey) {
+          const buf = await storage.getBuffer(p.remoteKey).catch((e) => { console.error('[storage]', e.message); return null; });
           if (buf) files = { document: { buffer: buf, filename: p.fileName } };
         }
       }
@@ -197,7 +217,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
     if (r.transitioned) await afterPaid(r);
     const fresh = await db.getOrder(orderId);
     if (fresh && !fresh.delivered) await deliver(fresh);
-    return fresh;
+    return db.getOrder(orderId); // re-read: `delivered` changes inside deliver()
   }
 
   async function finishBalancePurchase(r) {
@@ -208,7 +228,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
   }
 
   return {
-    catalog, init, product, products, manifest, r2, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns, refPercent,
+    catalog, init, product, products, allProducts, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns, refPercent,
     starsOrderFor, invoiceLink, sendInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
     notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, startSweeper, ORDER_TTL_SEC, ORDER_TTL_TEXT,
   };

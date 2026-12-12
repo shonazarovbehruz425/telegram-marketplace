@@ -24,3 +24,13 @@ Profile (phone, balance, purchases) and referral program live in the DB; referra
 ## Admin panel
 `https://<host>/telegram-plugin` - login with `ADMIN_LOGIN` / `ADMIN_PASSWORD` (env, 10+ char password; without them the panel is disabled and returns 404).
 Dashboard, users (search, balance, grant, block), orders (receipt review, refund, resend), products (prices, visibility), settings (card text, referral %), broadcast.
+
+## Products from the admin panel
+Admin panel → Mahsulotlar: create products, edit every field, replace the plugin ZIP / sample video / poster, play the sample video, hide or delete (sold products can only be hidden).
+Product data lives in the database (`catalog.json` only seeds missing products); uploaded files go to Cloudflare R2 (local `data/uploads` when R2 is not configured).
+Files are uploaded straight from the browser to R2 (fast, no size limit through Render). That needs a CORS rule on the bucket (Cloudflare → R2 → bucket → Settings → CORS policy):
+```json
+[{"AllowedOrigins":["https://<your-service>.onrender.com"],"AllowedMethods":["PUT","GET","HEAD"],"AllowedHeaders":["*"],"MaxAgeSeconds":3600}]
+```
+Without the rule the panel automatically falls back to uploading through the server (works for smaller files).
+Limits: ZIP ≤ 2 GB, sample video ≤ 50 MB (MP4/WebM, Telegram's upload limit), poster ≤ 3 MB.

@@ -27,7 +27,7 @@ export function verifyInitData(initData, botToken, maxAgeSec = 86400) {
   try { const u = JSON.parse(params.get('user') || ''); return u?.id ? u : null; } catch { return null; }
 }
 
-function serveFile(req, res, file, { type, name, cache = 'no-store' } = {}) {
+export function serveFile(req, res, file, { type, name, cache = 'no-store' } = {}) {
   let st;
   try { st = fs.statSync(file); } catch { res.writeHead(404).end('Not found'); return; }
   const size = st.size;
@@ -90,7 +90,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     return {
       id: p.id, name: p.name, category: p.category, version: p.version, tagline: p.tagline, description: p.description,
       features: p.features, price_stars: p.price_stars, price_uzs: p.price_uzs, size: p.size,
-      video: `/media/${p.id}.mp4?v=${p.size}`, poster: `/media/${p.id}.jpg?v=${p.size}`,
+      video: `/media/${p.id}.mp4?v=${p.mediaVer || p.size}`, poster: `/media/${p.id}.jpg?v=${p.mediaVer || p.size}`,
       owned: !!paid, orderId: paid?.id || null,
     };
   };
@@ -178,7 +178,12 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       if (m && (req.method === 'GET' || req.method === 'HEAD')) {
         const p = core.product(m[1]);
         if (!p?.available) return res.writeHead(404).end('Not found');
-        return serveFile(req, res, m[2] === 'mp4' ? p.previewFile : p.posterFile, { cache: 'public, max-age=3600' });
+        const isVideo = m[2] === 'mp4';
+        const local = isVideo ? p.previewFile : p.posterFile;
+        if (local) return serveFile(req, res, local, { cache: 'public, max-age=3600' });
+        const loc = core.storage.locate(isVideo ? p.previewKey : p.posterKey, { expires: 3600, type: isVideo ? 'video/mp4' : 'image/jpeg' });
+        if (loc.file) return serveFile(req, res, loc.file, { type: isVideo ? 'video/mp4' : 'image/jpeg', cache: 'public, max-age=3600' });
+        return res.writeHead(302, { Location: loc.redirect, 'Cache-Control': 'public, max-age=600' }).end();
       }
 
       m = /^\/dl\/([\w-]{20,64})$/.exec(url.pathname);
@@ -195,9 +200,10 @@ export function createHttp({ db, core, bot, env, root, admin }) {
           await db.useDownload(m[1]);
         }
         if (p.packageFile) return serveFile(req, res, p.packageFile, { type: 'application/zip', name: p.fileName });
-        if (core.r2 && p.remoteKey) {
-          const loc = core.r2.presignGet(p.remoteKey, { expires: 900, filename: p.fileName, type: 'application/zip' });
-          return res.writeHead(302, { Location: loc, 'Cache-Control': 'no-store' }).end();
+        if (core.storage && p.remoteKey) {
+          const loc = core.storage.locate(p.remoteKey, { expires: 900, filename: p.fileName, type: 'application/zip' });
+          if (loc.file) return serveFile(req, res, loc.file, { type: 'application/zip', name: p.fileName });
+          return res.writeHead(302, { Location: loc.redirect, 'Cache-Control': 'no-store' }).end();
         }
         return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Fayl topilmadi');
       }

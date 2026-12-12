@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fmt } from './core.mjs';
+import { LIMITS, keyKind, isUploadKey } from './storage.mjs';
+import { serveFile } from './http.mjs';
 
 const BASE = '/telegram-plugin';
 const SESSION_TTL = 12 * 3600;
@@ -45,7 +47,7 @@ export function createAdmin({ db, core, tg, env, root }) {
 
   const secHeaders = {
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.r2.cloudflarestorage.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   };
   const send = (res, code, body, headers = {}) => { res.writeHead(code, { ...secHeaders, ...headers }); res.end(body); };
   const json = (res, code, obj, headers = {}) => send(res, code, JSON.stringify(obj), { 'Content-Type': 'application/json; charset=utf-8', ...headers });
@@ -55,6 +57,54 @@ export function createAdmin({ db, core, tg, env, root }) {
     const chunks = [];
     for await (const c of req) { n += c.length; if (n > 65536) throw new Error('too large'); chunks.push(c); }
     try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; }
+  }
+
+  // ---------- product validation ----------
+  const text = (v, max) => String(v ?? '').replace(/\r/g, '').trim().slice(0, max);
+  function checkProductFields(b, creating) {
+    const f = {};
+    const has = (k) => creating || b[k] !== undefined;
+    if (has('name')) { f.name = text(b.name, 60); if (f.name.length < 2) return { error: 'Nomi kamida 2 belgidan iborat bo\'lsin' }; }
+    if (has('category')) f.category = text(b.category, 30) || 'Boshqa';
+    if (has('version')) { f.version = text(b.version, 20) || '1.0.0'; if (!/^[\w.+-]+$/.test(f.version)) return { error: 'Versiya noto\'g\'ri (masalan 1.0.0)' }; }
+    if (has('tagline')) { f.tagline = text(b.tagline, 160); if (!f.tagline) return { error: 'Qisqa tavsif (shior) kiriting' }; }
+    if (has('description')) f.description = text(b.description, 1200);
+    if (has('features')) {
+      const arr = Array.isArray(b.features) ? b.features : String(b.features ?? '').split('\n');
+      f.features = arr.map((x) => text(x, 80)).filter(Boolean).slice(0, 8);
+    }
+    if (has('price_stars')) { const n = int(b.price_stars); if (!(n >= 1 && n <= 100000)) return { error: 'Stars narxi 1-100000 oralig\'ida bo\'lsin' }; f.price_stars = n; }
+    if (has('price_uzs')) { const n = int(b.price_uzs); if (!(n >= 1000 && n <= 100000000)) return { error: 'So\'m narxi 1 000 dan 100 000 000 gacha bo\'lsin' }; f.price_uzs = n; }
+    if (b.active !== undefined) f.active = !!b.active;
+    if (b.sort_order !== undefined && b.sort_order !== '') { const n = int(b.sort_order); if (!(n >= 0 && n <= 9999)) return { error: 'Tartib raqami 0-9999' }; f.sort_order = n; }
+    return { fields: f };
+  }
+
+  const MAGIC = {
+    package: (b) => b?.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && (b[2] === 0x03 || b[2] === 0x05),
+    poster: (b) => b?.length >= 4 && ((b[0] === 0xff && b[1] === 0xd8) || (b[0] === 0x89 && b[1] === 0x50) || (b[0] === 0x52 && b[1] === 0x49)),
+    preview: (b) => b?.length >= 8 && (b.subarray(4, 8).toString() === 'ftyp' || (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3)),
+  };
+  // Verifies the files the browser uploaded (right place, right size, right file type) and returns the DB columns to store.
+  async function finalizeFiles(b, creating) {
+    const fields = {};
+    // only the offending upload is discarded; the other uploaded files stay so the admin can retry with a corrected one
+    const fail = async (error, badKey, field) => { if (badKey && isUploadKey(badKey)) await core.storage.remove(badKey); return { error, field }; };
+    const kinds = [['package', 'package_key'], ['preview', 'preview_key'], ['poster', 'poster_key']];
+    for (const [kind, prop] of kinds) {
+      const key = b[prop];
+      if (!key) { if (creating) return fail(`${{ package: 'Plagin ZIP fayli', preview: 'Namuna video', poster: 'Poster rasm' }[kind]} yuklanmagan`); continue; }
+      if (!isUploadKey(key) || keyKind(key) !== kind) return fail('Fayl kaliti noto\'g\'ri');
+      const head = await core.storage.head(key);
+      if (!head || !(head.size > 0)) return fail('Fayl omborda topilmadi - qaytadan yuklang', null, prop);
+      if (head.size > LIMITS[kind].max) return fail('Fayl hajmi chegaradan oshgan', key, prop);
+      if (!MAGIC[kind](await core.storage.firstBytes(key, 12))) return fail(`${LIMITS[kind].label} formati noto'g'ri`, key, prop);
+      if (kind === 'package') {
+        Object.assign(fields, { pkg_key: key, pkg_size: head.size, pkg_sha256: await core.storage.sha256(key), pkg_name: key.split('/').pop() });
+      } else if (kind === 'preview') Object.assign(fields, { preview_key: key, preview_size: head.size });
+      else fields.poster_key = key;
+    }
+    return { fields };
   }
 
   // ---------- broadcast ----------
@@ -176,18 +226,81 @@ export function createAdmin({ db, core, tg, env, root }) {
       return send(res, 200, Buffer.from(await up.arrayBuffer()), { 'Content-Type': type, 'Content-Disposition': 'inline' });
     }
 
+    // ---------- products: list / upload / create / edit / delete ----------
     if (route === 'GET /products') {
-      return json(res, 200, core.catalog.map((c) => { const p = core.product(c.id); return { id: p.id, name: p.name, category: p.category, version: p.version, price_stars: p.price_stars, price_uzs: p.price_uzs, active: db.getProduct(p.id).active, available: p.available, size: p.size }; }));
+      const sales = await db.productSales();
+      return json(res, 200, core.allProducts().map((p) => ({
+        id: p.id, name: p.name, category: p.category, version: p.version, tagline: p.tagline, description: p.description, features: p.features,
+        price_stars: p.price_stars, price_uzs: p.price_uzs, active: p.active, available: p.available, hasPreview: p.hasPreview,
+        hasPackage: !!(p.packageFile || p.remoteKey), size: p.size, sha256: p.sha256, fileName: p.fileName, custom: p.custom, sort_order: p.sort_order,
+        mediaVer: p.mediaVer, previewSize: p.previewSize, sales: sales.get(p.id) || { n: 0, uzs: 0, stars: 0 },
+      })));
     }
-    m = /^POST \/products\/([a-z0-9-]+)$/.exec(route);
+    if (route === 'GET /upload/info') {
+      return json(res, 200, { mode: core.storage.mode, limits: Object.fromEntries(Object.entries(LIMITS).map(([k, v]) => [k, { max: v.max, ext: v.ext, label: v.label }])) });
+    }
+    if (route === 'POST /uploads/sign') {
+      const b = await readJson(req);
+      const lim = LIMITS[b.kind];
+      const ext = path.extname(String(b.filename || '')).toLowerCase();
+      const size = int(b.size);
+      if (!lim) return json(res, 400, { error: 'Fayl turi noto\'g\'ri' });
+      if (!lim.ext.includes(ext)) return json(res, 400, { error: `${lim.label} bo'lishi kerak (${lim.ext.join(', ')})` });
+      if (!(size > 0) || size > lim.max) return json(res, 400, { error: `Fayl hajmi 1 baytdan ${Math.round(lim.max / 1048576)} MB gacha bo'lsin` });
+      const key = core.storage.newKey(b.kind, b.filename);
+      return json(res, 200, { key, direct: core.storage.presignPut(key) });
+    }
+    if (route === 'PUT /uploads/proxy') {
+      const key = url.searchParams.get('key') || '';
+      const kind = keyKind(key);
+      const size = Number(req.headers['content-length']);
+      if (!kind) return json(res, 400, { error: 'Kalit noto\'g\'ri' });
+      if (!(size > 0) || size > LIMITS[kind].max) return json(res, 413, { error: 'Fayl hajmi chegaradan oshdi' });
+      try { await core.storage.putStream(key, req, size); } catch (e) { console.error('[upload]', e.message); return json(res, 502, { error: 'Omborga yuklab bo\'lmadi' }); }
+      return json(res, 200, { ok: true });
+    }
+    m = /^GET \/media\/([a-z0-9-]+)\.(mp4|jpg)$/.exec(route);
     if (m) {
       const p = core.product(m[1]);
-      if (!p) return json(res, 404, { error: 'Mahsulot topilmadi' });
+      if (!p || !p.hasPreview) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain' });
+      const isVideo = m[2] === 'mp4';
+      const type = isVideo ? 'video/mp4' : 'image/jpeg';
+      const local = isVideo ? p.previewFile : p.posterFile;
+      if (local) return serveFile(req, res, local, { type, cache: 'private, max-age=300' });
+      const key = isVideo ? p.previewKey : p.posterKey;
+      const loc = core.storage.locate(key, { type });
+      if (loc.file) return serveFile(req, res, loc.file, { type, cache: 'private, max-age=300' });
+      await core.storage.pipeTo(req, res, key, { type });
+      return;
+    }
+    if (route === 'POST /products' || /^POST \/products\/[a-z0-9-]+$/.test(route)) {
       const b = await readJson(req);
-      const stars = int(b.price_stars), uzs = int(b.price_uzs);
-      if (!(stars >= 1 && stars <= 100000) || !(uzs >= 1000 && uzs <= 100000000)) return json(res, 400, { error: 'Narx noto\'g\'ri (Stars 1-100000, so\'m 1000+)' });
-      await db.setPrice(p.id, stars, uzs);
-      await db.setActive(p.id, !!b.active);
+      const creating = route === 'POST /products';
+      const id = creating ? String(b.id || '').toLowerCase().trim() : route.split('/').pop();
+      const existing = db.getProduct(id);
+      if (creating) {
+        if (!/^[a-z0-9][a-z0-9-]{2,39}$/.test(id)) return json(res, 400, { error: 'ID: 3-40 belgi, faqat kichik lotin harflari, raqam va "-"' });
+        if (existing) return json(res, 409, { error: 'Bu ID band, boshqasini tanlang' });
+      } else if (!existing) return json(res, 404, { error: 'Mahsulot topilmadi' });
+      const v = checkProductFields(b, creating);
+      if (v.error) return json(res, 400, { error: v.error });
+      const files = await finalizeFiles(b, creating);
+      if (files.error) return json(res, 400, { error: files.error, field: files.field });
+      if (creating) await db.createProduct({ id, active: true, ...v.fields, ...files.fields });
+      else await db.updateProduct(id, { ...v.fields, ...files.fields });
+      // uploaded files that were replaced are no longer needed (legacy seed files are never deleted)
+      for (const col of ['pkg_key', 'preview_key', 'poster_key']) {
+        if (files.fields[col] && existing?.[col] && existing[col] !== files.fields[col]) await core.storage.remove(existing[col]);
+      }
+      return json(res, 200, { ok: true, id });
+    }
+    m = /^POST \/products\/([a-z0-9-]+)\/delete$/.exec(route);
+    if (m) {
+      const p = db.getProduct(m[1]);
+      if (!p) return json(res, 404, { error: 'Mahsulot topilmadi' });
+      const r = await db.deleteProduct(m[1]);
+      if (r.error) return json(res, 409, { error: "Bu mahsulot sotilgan (buyurtmalar bor), o'chirib bo'lmaydi. Uni \"Sotuvda\" kalitini o'chirib yashiring." });
+      for (const k of [p.pkg_key, p.preview_key, p.poster_key]) if (k) await core.storage.remove(k);
       return json(res, 200, { ok: true });
     }
 

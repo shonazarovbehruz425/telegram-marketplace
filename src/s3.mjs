@@ -66,5 +66,21 @@ export function createR2({ accountId, accessKeyId, secret, bucket }) {
       const r = await fetch(presign('PUT', key, { expires: 600 }), { method: 'PUT', body: buf, headers: { 'content-type': contentType } });
       if (!r.ok) throw new Error(`R2 PUT ${r.status} ${(await r.text()).slice(0, 200)}`);
     },
+    // browser uploads straight to R2 with this URL (bucket needs a CORS rule for the admin origin)
+    presignPut: (key, expires = 3600) => presign('PUT', key, { expires }),
+    // server-side streaming upload (fallback when the browser cannot reach R2 directly)
+    async putStream(key, readable, size, contentType = 'application/octet-stream') {
+      const r = await fetch(presign('PUT', key, { expires: 3600 }), {
+        method: 'PUT', body: Readable.toWeb(readable), duplex: 'half',
+        headers: { 'content-length': String(size), 'content-type': contentType },
+      });
+      if (!r.ok) throw new Error(`R2 PUT ${r.status} ${(await r.text()).slice(0, 200)}`);
+    },
+    // raw GET response (stream / Range support)
+    getResponse: (key, headers = {}) => fetch(presign('GET', key), { headers }),
+    async del(key) {
+      const r = await fetch(presign('DELETE', key), { method: 'DELETE' });
+      if (!r.ok && r.status !== 404) throw new Error(`R2 DELETE ${r.status}`);
+    },
   };
 }

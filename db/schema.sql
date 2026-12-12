@@ -29,8 +29,39 @@ CREATE TABLE IF NOT EXISTS products (
   name        TEXT   NOT NULL,
   price_stars INTEGER NOT NULL CHECK (price_stars > 0),
   price_uzs   BIGINT  NOT NULL CHECK (price_uzs > 0),
-  active      BOOLEAN NOT NULL DEFAULT TRUE
+  active      BOOLEAN NOT NULL DEFAULT TRUE,
+  category    TEXT,
+  version     TEXT,
+  tagline     TEXT,
+  description TEXT,
+  features    JSONB,
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  pkg_key     TEXT,        -- uploaded plugin zip (object storage key)
+  pkg_size    BIGINT,
+  pkg_sha256  TEXT,
+  pkg_name    TEXT,
+  preview_key TEXT,        -- sample video
+  preview_size BIGINT,
+  poster_key  TEXT,        -- video poster image
+  custom      BOOLEAN NOT NULL DEFAULT FALSE,   -- created from the admin panel
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- migrations for databases created by an older version of this script (idempotent)
+ALTER TABLE products ADD COLUMN IF NOT EXISTS category TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS version TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS tagline TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS description TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS features JSONB;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS pkg_key TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS pkg_size BIGINT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS pkg_sha256 TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS pkg_name TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS preview_key TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS preview_size BIGINT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS poster_key TEXT;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS custom BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
 -- ============ PAYMENT PUBLIC ID (unique per payment, e.g. P-7K3F9Q2M) ============
 CREATE OR REPLACE FUNCTION gen_public_id() RETURNS TEXT LANGUAGE plpgsql AS $$
@@ -221,4 +252,4 @@ INSERT INTO products (id, name, price_stars, price_uzs) VALUES
   ('blender-object-bundle', 'Blender Object Bundle', 600,  120000),
   ('google-flow',           'Google Flow Plugin',    500,  100000),
   ('flow-studio',           'AI Flow Studio',        700,  140000)
-ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name;   -- prices stay as you edited them
+ON CONFLICT (id) DO NOTHING;   -- never overwrite what you edited in the admin panel

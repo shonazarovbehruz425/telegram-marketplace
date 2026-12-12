@@ -45,17 +45,25 @@ export function createBot({ db, tg, core, env }) {
     const p = core.product(id);
     if (!p?.available) return send(chatId, 'Bu mahsulot hozir mavjud emas.');
     const owned = await core.owns(userId, id);
-    const key = `vid:${p.id}:${p.size}:${p.sha256.slice(0, 8)}`;
+    // cache key changes whenever the preview video is replaced (new storage key / file)
+    const key = `vid:${p.id}:${p.previewKey || p.previewSize || p.size}:${p.mediaVer}`;
     const cached = db.getCache(key);
     const markup = await productKeyboard(p, userId);
-    const r = await tgSafe('sendVideo', { chat_id: chatId, video: cached || undefined, caption: caption(p, owned), parse_mode: 'HTML', supports_streaming: true, reply_markup: markup },
-      cached ? null : { video: { path: p.previewFile, filename: `${p.id}.mp4` } });
+    let files = null;
+    if (!cached) {
+      if (p.previewFile) files = { video: { path: p.previewFile, filename: `${p.id}.mp4` } };
+      else if (p.previewKey) {
+        const buf = await core.storage.getBuffer(p.previewKey).catch((e) => { console.error('[preview]', e.message); return null; });
+        if (buf) files = { video: { buffer: buf, filename: `${p.id}.mp4` } };
+      }
+    }
+    const r = (cached || files) ? await tgSafe('sendVideo', { chat_id: chatId, video: cached || undefined, caption: caption(p, owned), parse_mode: 'HTML', supports_streaming: true, reply_markup: markup }, files) : null;
     if (r?.video?.file_id) await db.putCache(key, r.video.file_id);
     else if (!r) await send(chatId, caption(p, owned), { reply_markup: markup });
   }
 
   async function catalogPage(page, userId) {
-    const all = core.catalog.map((c) => core.product(c.id)).filter(Boolean);
+    const all = core.allProducts();
     if (!all.length) return { text: '📦 Katalog hozircha bo\'sh. Tez orada yangi plaginlar qo\'shiladi.', markup: { inline_keyboard: [backRow('home')] } };
     const owned = new Set((await db.userPaid(userId)).map((o) => o.product_id));
     const pages = Math.max(1, Math.ceil(all.length / PAGE));
@@ -185,7 +193,7 @@ export function createBot({ db, tg, core, env }) {
         return send(chat, `📊 <b>Statistika</b>\n👥 Foydalanuvchilar: ${s.users} (telefon: ${s.phones})\n✅ To'langan: ${s.paid}\n⭐ Stars: ${fmt(s.stars)}\n💳 So'm: ${fmt(s.uzs)}\n🕓 Chek kutmoqda: ${s.review}\n🤝 Referallar: ${s.referrals} · foiz: ${core.refPercent()}%\n💰 Foydalanuvchilar balansi jami: ${fmt(s.balances)} so'm\n\n🏆 Top:\n${top}\n\n🌐 Mini app: ${core.publicUrl() || '<b>sozlanmagan</b>'}\n💳 Karta: ${core.cardText() ? 'yoqilgan' : "o'chiq (/setcard)"}\n\n${adminHelp}`);
       }
       case 'products': {
-        const lines = core.catalog.map((c) => { const p = core.product(c.id); return `${p.available ? '🟢' : '🔴'} <code>${p.id}</code> ⭐${fmt(p.price_stars)} / ${fmt(p.price_uzs)} so'm`; });
+        const lines = core.allProducts().map((p) => { return `${p.available ? '🟢' : '🔴'} <code>${p.id}</code> ⭐${fmt(p.price_stars)} / ${fmt(p.price_uzs)} so'm`; });
         return send(chat, lines.join('\n'));
       }
       case 'setprice': {

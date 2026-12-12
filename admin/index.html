@@ -41,6 +41,9 @@
   <symbol id="i-trend" viewBox="0 0 24 24"><path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4.5L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14 4.5L20 15"/><path d="M20 20v-5h-5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 13l2.5-8h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l1.5 2.5h5L16 13h5"/></symbol>
 </svg>
 
@@ -98,7 +101,8 @@
 </div>
 
 <div id="drawer" class="drawer" hidden><div class="scrim"></div><aside class="panel-r"><button class="icon-btn close" id="dclose" aria-label="Yopish"><svg class="ic"><use href="#i-x"/></svg></button><div id="dbody"></div></aside></div>
-<div id="lightbox" class="lightbox" hidden><button class="icon-btn close"><svg class="ic"><use href="#i-x"/></svg></button><img id="lbimg" alt=""></div>
+<div id="lightbox" class="lightbox" hidden><button class="icon-btn close"><svg class="ic"><use href="#i-x"/></svg></button><img id="lbimg" alt=""><video id="lbvid" controls playsinline hidden></video></div>
+<div id="editor" class="ed" hidden></div>
 <div id="dlg" class="dlg" hidden><div class="dlg-card"><h3 id="dlgT"></h3><p id="dlgP" class="muted"></p><div class="dlg-act"><button class="btn" id="dlgNo">Bekor qilish</button><button class="btn primary" id="dlgYes">Tasdiqlash</button></div></div></div>
 <div id="toasts" class="toasts"></div>
 <script src="/telegram-plugin/assets/admin.js"></script>
