@@ -305,6 +305,7 @@ ok('dashboard and broadcast');
     const st = async (sig) => (await fetch(`${url}/api/state${sig ? `?sig=${sig}` : ''}`, { headers: { 'x-dev-user': '5005' } })).json();
     const a = await st();
     assert.ok(a.sig && a.products.length > 0 && a.me.balance === 0);
+    assert.equal(a.user.id, 5005); assert.equal(a.user.username, 'dev'); assert.ok('photo' in a.user && 'last_name' in a.user, 'profile card data (name, @username, photo) is exposed');
     assert.deepEqual(await st(a.sig), { unchanged: true, sig: a.sig }, 'nothing changed -> tiny answer');
     // money added by the admin shows up on the next poll
     assert.equal((await call('/users/5005/balance', { delta: '12345', note: 'poll test' })).status, 200);

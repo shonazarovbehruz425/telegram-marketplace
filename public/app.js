@@ -118,7 +118,13 @@ function viewMine() {
 }
 function viewProfile() {
   const m = state.me; const r = m.referral || {};
-  return `<section class="sec"><div class="sec-h"><h2>Profil</h2><span>${esc(clean(state.user?.name))}</span></div></section>
+  const u = state.user || {};
+  const full = clean(`${u.name || ''} ${u.last_name || ''}`).trim() || 'Foydalanuvchi';
+  const initial = (full.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
+  return `<article class="card glass me-card">
+      <div class="me-av" style="background:hsl(${hue(String(u.id || 0))} 70% 70%)"><span>${esc(initial)}</span>${u.photo ? `<img src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer" decoding="async">` : ''}</div>
+      <div class="me-t"><h2>${esc(full)}</h2>${u.username ? `<p class="me-un">@${esc(u.username)}</p>` : ''}
+        <button class="me-id tnum" data-copyid="${esc(u.id)}" title="Nusxalash">ID: ${esc(u.id)} ${ic('copy', 'sm')}</button></div></article>
     <article class="card glass"><span class="sub">BALANS</span><div class="stat-big tnum">${fmt(m.balance)} <small style="font:700 14px var(--f-body)">so'm</small></div>
       <div><div class="kv"><span>Telefon</span><b>${m.phone ? esc(m.phone) + (m.phone_verified ? ' ✓' : '') : 'ulanmagan'}</b></div>
       <div class="kv"><span>Xaridlar</span><b class="tnum">${owned().length} ta</b></div></div>
@@ -456,6 +462,7 @@ document.addEventListener('click', async (e) => {
     if (tg?.openTelegramLink) tg.openTelegramLink(u); else window.open(u, '_blank'); return;
   }
   if ((x = t.closest('[data-dbox]'))) { x.classList.toggle('open'); const m = x.querySelector('.more'); m.textContent = x.classList.contains('open') ? 'Kamroq' : "…ko'proq"; return; }
+  if ((x = t.closest('[data-copyid]'))) { try { await navigator.clipboard.writeText(x.dataset.copyid); toast('ID nusxalandi'); } catch { toast(`ID: ${x.dataset.copyid}`); } return; }
   if ((x = t.closest('[data-faq]'))) {
     const it = x.closest('.faq'); const open = !it.classList.contains('open');
     $$('.faq.open').forEach((f) => { f.classList.remove('open'); f.querySelector('.faq-q').setAttribute('aria-expanded', 'false'); });
@@ -473,7 +480,10 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-open]'))) { openProduct(x.dataset.open); }
 });
 document.addEventListener('load', (e) => { if (e.target.classList?.contains('ph')) e.target.classList.add('ld'); }, true);
-document.addEventListener('error', (e) => { if (e.target.classList?.contains('ph')) e.target.classList.add('ld'); }, true);
+document.addEventListener('error', (e) => {
+  if (e.target.classList?.contains('ph')) e.target.classList.add('ld');
+  if (e.target.closest?.('.me-av')) e.target.remove();   // profile photo failed to load -> the initial letter stays
+}, true);
 // feed cards without a stored aspect take it from the poster once it has loaded
 document.addEventListener('load', (e) => {
   const i = e.target;

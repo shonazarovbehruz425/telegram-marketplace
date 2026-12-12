@@ -356,3 +356,15 @@ body.lock{overflow:hidden}
 .faq.open .faq-a{grid-template-rows:1fr}
 .faq-a>div{overflow:hidden}
 .faq-a p{margin:0;padding:0 16px 16px;color:var(--var);font:500 14px/21px var(--f-body)}
+
+/* ---------- profile header: photo, name, @username, ID ---------- */
+.me-card{flex-direction:row;align-items:center;gap:16px;padding:16px}
+.me-av{position:relative;flex:none;width:76px;height:76px;border-radius:50%;border:2px solid var(--ink);box-shadow:3px 3px 0 var(--ink);overflow:hidden;display:grid;place-items:center}
+.me-av span{font:800 30px/1 var(--f-head)}
+.me-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;animation:pageIn .35s ease}
+.me-t{min-width:0;flex:1}
+.me-t h2{margin:0;font:800 22px/26px var(--f-head);letter-spacing:-.2px;word-break:break-word}
+.me-un{margin:2px 0 0;font:600 14px/18px var(--f-body);color:var(--var)}
+.me-id{display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:2px 10px;border:1.5px solid var(--ink);border-radius:999px;background:rgba(255,255,255,.7);font:600 12px/16px var(--f-mono)}
+.me-id .ic{width:13px;height:13px}
+.me-id:active{transform:scale(.96)}

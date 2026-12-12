@@ -112,7 +112,8 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       const [paid, prof] = await Promise.all([db.userPaid(user.id), db.profile(user.id)]);
       const paidMap = new Map(paid.map((o) => [o.product_id, o]));
       const state = {
-        user: { id: user.id, name: user.first_name },
+        // from the verified Telegram initData: name, @username and the profile photo URL (shown on the Profile tab)
+        user: { id: user.id, name: user.first_name, last_name: user.last_name || '', username: user.username || '', photo: user.photo_url || '' },
         bot: bot.me?.username || null,
         payments: { stars: true, card: !!core.cardText(), balance: true },
         me: {
