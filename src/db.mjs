@@ -75,6 +75,9 @@ export async function createDb(conn) {
       VALUES (p_user, p_delta, v_new, p_type, p_order, p_note, 'XTR', p_charge);
       RETURN v_new;
     END $$`);
+    // ---- deleted products stay deleted: catalog.json / the schema seed must never bring them back on a restart ----
+    await query('CREATE TABLE IF NOT EXISTS deleted_products (id TEXT PRIMARY KEY, deleted_at TIMESTAMPTZ NOT NULL DEFAULT now())');
+
     // ---- revenue = real money only ----
     // balance_tx.paid_real: an admin credit that the customer really paid for (card transfer). Telegram Stars top-ups (charge_id) are always real.
     await query('ALTER TABLE balance_tx ADD COLUMN IF NOT EXISTS paid_real BOOLEAN NOT NULL DEFAULT FALSE');
@@ -273,9 +276,11 @@ export async function createDb(conn) {
     // ---------- products (cached) ----------
     // catalog.json only seeds products that are missing / fill empty fields; whatever was edited in the admin panel wins
     async seedProducts(list) {
+      const gone = new Set((await query('SELECT id FROM deleted_products')).map((r) => r.id));
       let i = 0;
       for (const p of list) {
         i += 1;
+        if (gone.has(p.id)) continue;   // the admin deleted it on purpose
         await query(
           `INSERT INTO products (id, name, price_stars, price_uzs, category, version, tagline, description, features, sort_order, format)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)
@@ -299,6 +304,7 @@ export async function createDb(conn) {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,TRUE)`,
         [p.id, p.name, p.price_stars, p.price_uzs, p.active !== false, p.category, p.version, p.tagline, p.description, JSON.stringify(p.features || []),
           p.sort_order || 0, p.pkg_key, p.pkg_size, p.pkg_sha256, p.pkg_name, p.preview_key, p.preview_size, p.poster_key, p.aspect ?? null, p.format || 'adaptive']);
+      await query('DELETE FROM deleted_products WHERE id = $1', [p.id]);
       await reload();
     },
     async updateProduct(id, patch) {
@@ -327,6 +333,7 @@ export async function createDb(conn) {
           await q(`DELETE FROM downloads WHERE product_id = $1`, [id]);
           await q(`DELETE FROM orders WHERE product_id = $1 AND status IN ('pending','cancelled','rejected')`, [id]);
           await q('DELETE FROM products WHERE id = $1', [id]);
+          await q('INSERT INTO deleted_products (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [id]);
         });
       } catch (e) { if (e.code === '23503') return { error: 'has_orders', sold: 0, waiting: 0 }; throw e; }
       await reload();

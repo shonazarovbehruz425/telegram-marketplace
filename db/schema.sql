@@ -263,8 +263,12 @@ SELECT o.id AS order_id, o.user_id, u.username, u.first_name, u.phone, o.product
 FROM orders o JOIN users u ON u.telegram_id = o.user_id JOIN products p ON p.id = o.product_id
 WHERE o.status = 'paid';
 
+-- ============ DELETED PRODUCTS (a deleted product must never be re-seeded) ============
+CREATE TABLE IF NOT EXISTS deleted_products (id TEXT PRIMARY KEY, deleted_at TIMESTAMPTZ NOT NULL DEFAULT now());
+
 -- ============ PRODUCT SEED (same as catalog.json) ============
-INSERT INTO products (id, name, price_stars, price_uzs) VALUES
+INSERT INTO products (id, name, price_stars, price_uzs)
+SELECT v.id, v.name, v.price_stars, v.price_uzs FROM (VALUES
   ('stickman-studio',       'Stickman Studio',       500,  100000),
   ('toonreel-video',        'ToonReel',              1500, 300000),
   ('toonworld-shorts',      'Toonworld Shorts',      1500, 300000),
@@ -285,4 +289,6 @@ INSERT INTO products (id, name, price_stars, price_uzs) VALUES
   ('blender-object-bundle', 'Blender Object Bundle', 600,  120000),
   ('google-flow',           'Google Flow Plugin',    500,  100000),
   ('flow-studio',           'AI Flow Studio',        700,  140000)
+) AS v(id, name, price_stars, price_uzs)
+WHERE NOT EXISTS (SELECT 1 FROM deleted_products d WHERE d.id = v.id)
 ON CONFLICT (id) DO NOTHING;   -- never overwrite what you edited in the admin panel

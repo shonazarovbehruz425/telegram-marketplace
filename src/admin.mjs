@@ -191,7 +191,7 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (req.method !== 'GET' && req.headers['x-admin'] !== '1') return json(res, 403, { error: 'csrf' });
 
     if (route === 'POST /logout') return json(res, 200, { ok: true }, { 'Set-Cookie': `tp_admin=; HttpOnly; SameSite=Strict; Path=${BASE}; Max-Age=0` });
-    if (route === 'GET /me') return json(res, 200, { ok: true, publicUrl: core.publicUrl() });
+    if (route === 'GET /me') return json(res, 200, { ok: true, publicUrl: core.publicUrl(), storage: core.storage.mode, ephemeral: core.storage.mode === 'local' && !!env.RENDER });
 
     if (route === 'GET /dashboard') return json(res, 200, await db.adminDashboard());
 

@@ -78,7 +78,11 @@ $('#theme').addEventListener('click', () => setTheme(document.documentElement.da
 
 // ---------- shell ----------
 function showLogin() { $('#app').hidden = true; $('#login').hidden = false; $('#pw').value = ''; }
-async function enter() { $('#login').hidden = true; $('#app').hidden = false; await show(view); pollBadge(); }
+async function enter() {
+  $('#login').hidden = true; $('#app').hidden = false; await show(view); pollBadge();
+  // uploads on Render's temporary disk vanish at the next deploy: say so loudly instead of letting products lose their files
+  api('/me').then((m) => { const w = $('#warnbar'); w.hidden = !m.ephemeral; if (m.ephemeral) w.innerHTML = `${ic('x')}<span><b>Fayllar vaqtinchalik diskda saqlanyapti.</b> Render qayta ishga tushganda yangi yuklangan video va ZIP fayllar yo'qoladi. Render → Environment bo'limida <code>R2_ACCOUNT_ID</code>, <code>R2_ACCESS_KEY_ID</code>, <code>R2_SECRET_ACCESS_KEY</code>, <code>R2_BUCKET_NAME</code> ni to'g'ri kiriting.</span>`; }).catch(() => {});
+}
 $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const err = $('#lerr'); err.hidden = true;

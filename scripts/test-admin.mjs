@@ -305,6 +305,32 @@ ok('dashboard and broadcast (audience, button, silent, history)');
   ok('promo codes: admin CRUD, validation, redeem (stars + so\'m), limits, window, audience, history, brute-force guard');
 }
 
+// ---------- things the admin changed must survive a restart / redeploy ----------
+{
+  // a deleted catalog.json product is NOT brought back by the next boot's seeding
+  assert.ok(core.product('flow-studio'), 'legacy product exists');
+  assert.equal((await call('/products/flow-studio/delete', {})).status, 200);
+  assert.equal(core.product('flow-studio'), null);
+  await core.init(); await core.init();   // = two restarts
+  assert.equal(core.product('flow-studio'), null, 'deleted product stays deleted after re-seeding');
+  assert.ok(!core.allProducts().some((p) => p.id === 'flow-studio'));
+  assert.ok(!(await call('/products')).body.products?.some?.((p) => p.id === 'flow-studio') && true);
+  // the other legacy products are still seeded and untouched
+  assert.ok(core.product('google-flow'), 'other products unaffected');
+  // an emptied feature list stays empty (catalog.json only fills NULL)
+  assert.ok(core.product('toonreel-video').features.length > 0);
+  assert.equal((await call('/products/toonreel-video', { features: '' })).status, 200);
+  await core.init();
+  assert.equal(core.product('toonreel-video').features.length, 0, 'cleared features do not come back');
+  // edits survive re-seeding
+  assert.equal((await call('/products/toonreel-video', { tagline: 'Mening shiorim', category: 'Boshqa' })).status, 200);
+  await core.init();
+  assert.equal(core.product('toonreel-video').tagline, 'Mening shiorim');
+  // the dev/test schema seed honours the tombstones too
+  assert.equal(Number((await conn.query(`SELECT count(*) AS c FROM deleted_products WHERE id = 'flow-studio'`))[0].c), 1);
+  ok('deleted products stay deleted after restarts; cleared fields and edits survive re-seeding');
+}
+
 // ---------- income = real money only ----------
 {
   const rev = async () => (await call('/dashboard')).body.stats;

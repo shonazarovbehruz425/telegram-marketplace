@@ -75,7 +75,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
       version: row.version ?? c.version ?? '1.0.0',
       tagline: row.tagline ?? c.tagline ?? '',
       description: row.description ?? c.description ?? '',
-      features: Array.isArray(row.features) && row.features.length ? row.features : (c.features || []),
+      features: Array.isArray(row.features) ? row.features : (c.features || []),   // an emptied list stays empty (catalog.json only fills NULL)
       price_stars: row.price_stars,
       price_uzs: row.price_uzs,
       active: !!row.active,

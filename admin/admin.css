@@ -332,3 +332,5 @@ td .ok{color:var(--ok)}td .bad{color:var(--bad)}
 @media(max-width:600px){.pm-grid{grid-template-columns:1fr}}
 .pm-grid input[type=checkbox]{width:auto}.pm-grid .bc-silent{margin-top:16px}
 .paidchk{align-items:flex-start;line-height:1.45;margin:10px 0 4px;font-size:13px}.paidchk input{margin-top:3px;flex:none}.paidchk em{display:block}
+
+.warnbar{display:flex;gap:10px;align-items:flex-start;margin:0 24px 0;padding:12px 14px;border-radius:12px;background:var(--bad-bg);color:var(--bad);font-size:13.5px;line-height:1.5}.warnbar[hidden]{display:none}.warnbar .ic{flex:none;margin-top:2px}.warnbar code{font-size:12px}
