@@ -234,8 +234,8 @@ input,textarea{font:inherit;color:inherit}
 .yt-thumb{--ar:1.7778;aspect-ratio:var(--ar);width:min(100%,calc(72vh * var(--ar)));align-self:center;margin-left:auto;margin-right:auto}
 .rel-i .yt-thumb{width:46%;margin:0}
 .watch .pwrap{background:#000;display:flex;justify-content:center;position:sticky;top:0;z-index:5}
-.watch .pwrap.vert{position:relative}
-.watch .player{--ar:1.7778;position:static;aspect-ratio:var(--ar);width:min(100%,calc(62vh * var(--ar)));border:0;border-radius:0;box-shadow:none;background:#000}
+.watch .pwrap.vert{position:sticky}   /* vertical video: pinned too, it just shrinks while the page scrolls (--k set from JS) */
+.watch .player{--ar:1.7778;position:static;aspect-ratio:var(--ar);width:min(100%,calc(62vh * var(--ar) * var(--k,1)));border:0;border-radius:0;box-shadow:none;background:#000}
 .watch .player video{width:100%;height:100%;max-height:none;object-fit:contain}
 
 /* ---------- touch-to-play previews (grid) ---------- */
@@ -488,3 +488,8 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 .sh.lg .txt{padding:8px 10px}.sh.lg .txt b{font-size:13.5px;line-height:17px;-webkit-line-clamp:1}.sh.lg .txt span{font-size:11px;margin-top:2px}
 .mq-static{display:flex;gap:12px;margin:0 -16px 8px;padding:2px 16px 10px;overflow-x:auto;scrollbar-width:none}.mq-static::-webkit-scrollbar{display:none}.mq-static .sh.lg{margin-right:0}
 
+
+/* shrinking pinned vertical player */
+.sheet-body{overflow-anchor:none}
+.watch .pwrap.vert .player{transition:none}
+.watch .pwrap.mini .vp-ctl,.watch .pwrap.mini .vp-snd,.watch .pwrap.mini .vp-hint{display:none}
