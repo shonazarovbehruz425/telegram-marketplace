@@ -71,7 +71,7 @@ export async function createDb(conn) {
     async profile(id) {
       const r = (await query('SELECT * FROM user_overview WHERE telegram_id = $1', [id]))[0];
       if (!r) return null;
-      for (const k of ['referrals_count', 'referral_earned', 'purchases_count', 'balance_uzs']) r[k] = Number(r[k]) || 0;
+      for (const k of ['referrals_count', 'referral_earned', 'purchases_count', 'balance_uzs', 'balance_stars']) r[k] = Number(r[k]) || 0;
       return r;
     },
     async setPhone(id, phone, verified) {
@@ -111,7 +111,47 @@ export async function createDb(conn) {
       try { return (await query('SELECT credit_balance($1, $2, $3, NULL, $4) AS b', [id, delta, type, note || null]))[0].b; }
       catch (e) { if (e.code === 'P0001') return null; throw e; }
     },
-    balanceHistory: (id, n = 10) => query('SELECT delta, balance_after, type, note, created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT $2', [id, n]),
+    balanceHistory: (id, n = 10) => query('SELECT delta, balance_after, type, note, currency, created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT $2', [id, n]),
+    // ---------- Stars wallet ----------
+    async creditStars(id, delta, type, note, { orderId = null, chargeId = null } = {}) {
+      try { return Number((await query('SELECT credit_stars($1, $2, $3, $4, $5, $6) AS b', [id, delta, type, orderId, note || null, chargeId]))[0].b); }
+      catch (e) { if (e.code === 'P0001') return null; if (e.code === '23505') return 'dup'; throw e; }
+    },
+    // Telegram Stars payment -> wallet. Idempotent per charge id. Returns { balance } | { dup: true }
+    async topupStars(userId, stars, chargeId) {
+      const r = await api.creditStars(userId, stars, 'topup', `Stars bilan to'ldirish`, { chargeId });
+      if (r === 'dup') return { dup: true };
+      return r === null ? { error: 'user' } : { balance: r };
+    },
+    async starsBalance(id) { return Number((await query('SELECT balance_stars FROM users WHERE telegram_id = $1', [id]))[0]?.balance_stars) || 0; },
+    // Refund a top-up: only if the wallet still holds those Stars. Caller then calls Telegram refundStarPayment.
+    async reverseTopup(txId, userId) {
+      const t = (await query(`SELECT * FROM balance_tx WHERE id = $1 AND user_id = $2 AND type = 'topup' AND currency = 'XTR' AND charge_id IS NOT NULL`, [txId, userId]))[0];
+      if (!t) return { error: 'notfound' };
+      const cnt = async (type, note) => Number((await query(`SELECT count(*) AS c FROM balance_tx WHERE type = $1 AND currency = 'XTR' AND note = $2`, [type, note]))[0].c);
+      if ((await cnt('refund', `topup:${t.id}`)) > (await cnt('topup', `Qaytarish bekor: topup:${t.id}`))) return { error: 'done' };
+      const r = await api.creditStars(t.user_id, -Number(t.delta), 'refund', `topup:${t.id}`);
+      if (r === null) return { error: 'spent' };
+      return { tx: t, balance: r };
+    },
+    // Buy with the Stars wallet: atomic (debit + paid order + referral bonus). Errors: 'insufficient' | 'owned'.
+    async payWithStarsBalance(userId, productId, stars) {
+      if (await api.paidOrderFor(userId, productId)) return { error: 'owned' };
+      try {
+        return await tx(async (q) => {
+          const o = (await q(`INSERT INTO orders (user_id, product_id, method, amount, currency, status) VALUES ($1,$2,'balance',$3,'XTR','pending') RETURNING *`, [userId, productId, stars]))[0];
+          await q(`SELECT credit_stars($1, $2, 'purchase', $3, $4)`, [userId, -stars, o.id, `Xarid: ${productId}`]);
+          await q(`UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1`, [o.id]);
+          const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [o.id]))[0].b) || 0;
+          const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [userId]))[0].referred_by : null;
+          return { order: o, bonus, referrerId };
+        });
+      } catch (e) {
+        if (e.code === 'P0001') return { error: 'insufficient' };
+        if (e.code === '23505') return { error: 'owned' };
+        throw e;
+      }
+    },
 
     // ---------- products (cached) ----------
     // catalog.json only seeds products that are missing / fill empty fields; whatever was edited in the admin panel wins
@@ -289,7 +329,7 @@ export async function createDb(conn) {
         `SELECT o.*, u.is_blocked, u.is_admin ${base} ORDER BY o.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, limit, offset]);
       for (const r of rows) {
-        for (const k of ['referrals_count', 'referral_earned', 'purchases_count', 'balance_uzs']) r[k] = Number(r[k]) || 0;
+        for (const k of ['referrals_count', 'referral_earned', 'purchases_count', 'balance_uzs', 'balance_stars']) r[k] = Number(r[k]) || 0;
         r.created_at = Math.floor(new Date(r.created_at).getTime() / 1000);
       }
       return { rows, total };
@@ -300,7 +340,7 @@ export async function createDb(conn) {
       const user = await api.getUser(id);
       const orders = await query(`SELECT o.id, o.public_id, o.product_id, p.name AS product_name, o.method, o.amount, o.currency, o.status, o.delivered,
         extract(epoch from o.created_at)::bigint AS created_at FROM orders o JOIN products p ON p.id = o.product_id WHERE o.user_id = $1 ORDER BY o.id DESC LIMIT 50`, [id]);
-      const tx = await query(`SELECT delta, balance_after, type, note, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 30`, [id]);
+      const tx = await query(`SELECT id, delta, balance_after, type, note, currency, (charge_id IS NOT NULL) AS has_charge, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 40`, [id]);
       const refs = await query(`SELECT u.telegram_id, u.first_name, u.username, r.total_bonus FROM referrals r JOIN users u ON u.telegram_id = r.referred_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 50`, [id]);
       return { profile, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by }, orders, tx, refs };
     },
@@ -336,7 +376,10 @@ export async function createDb(conn) {
         (SELECT COALESCE(sum(amount),0) FROM orders WHERE status = 'paid' AND currency = 'UZS')::bigint AS uzs,
         (SELECT count(*) FROM orders WHERE status = 'review') AS review,
         (SELECT count(*) FROM referrals) AS referrals,
-        (SELECT COALESCE(sum(balance_uzs),0) FROM users)::bigint AS balances`))[0];
+        (SELECT COALESCE(sum(balance_uzs),0) FROM users)::bigint AS balances,
+        (SELECT COALESCE(sum(balance_stars),0) FROM users)::bigint AS star_wallets,
+        (SELECT COALESCE(sum(delta),0) FROM balance_tx WHERE type = 'topup' AND currency = 'XTR')::bigint AS star_topups,
+        (SELECT count(*) FROM balance_tx WHERE type = 'topup' AND currency = 'XTR') AS star_topup_n`))[0];
       s.perProduct = await query(`SELECT product_id, count(*) AS n FROM orders WHERE status = 'paid' GROUP BY product_id ORDER BY n DESC`);
       return s;
     },

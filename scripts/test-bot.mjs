@@ -376,6 +376,60 @@ for (const t of allHtml) {
 }
 ok(`all ${allHtml.length} HTML messages have valid, balanced tags`);
 
+// ---------- Stars wallet: top-up, pay from wallet, refunds, idempotency ----------
+{
+  const eve = U(5005, 'Eve', 'eve');
+  await msg(eve, '/start'); clear();
+  await msg(eve, '/topup');
+  assert.ok(sent(5005, /Stars hisobini to'ldirish/), 'topup menu');
+  clear(); await cbq(eve, 'tu:100');
+  const inv = log.find((l) => l.method === 'sendInvoice');
+  assert.equal(inv.params.payload, 't:5005:100'); assert.equal(inv.params.currency, 'XTR'); assert.equal(inv.params.prices[0].amount, 100);
+  clear(); await msg(eve, '/topup 5');
+  assert.ok(!log.some((l) => l.method === 'sendInvoice') && sent(5005, /gacha butun son/), 'amount below the minimum is refused');
+  // pre-checkout: only own, exact amount
+  const pre = async (from, payload, amount) => { clear(); await bot.handle({ update_id: ++uid, pre_checkout_query: { id: 'tq' + uid, from, currency: 'XTR', total_amount: amount, invoice_payload: payload } }); return log.find((l) => l.method === 'answerPreCheckoutQuery').params.ok; };
+  assert.equal(await pre(eve, 't:5005:100', 100), true);
+  assert.equal(await pre(eve, 't:5005:100', 99), false, 'amount mismatch');
+  assert.equal(await pre(bob, 't:5005:100', 100), false, "somebody else's invoice");
+  // payment credits the wallet exactly once
+  clear();
+  const pay = () => msg(eve, '', { successful_payment: { invoice_payload: 't:5005:100', telegram_payment_charge_id: 'tch_1', currency: 'XTR', total_amount: 100 } });
+  await pay(); await pay();
+  assert.equal(await db.starsBalance(5005), 100, 'credited once, duplicate charge ignored');
+  assert.ok(sent(5005, /\+100 ⭐/) && sent(9001, /Hisob to'ldirildi/));
+  await msg(eve, '/profile');
+  assert.ok(sent(5005, /Stars hisob: 100/), 'profile shows the Stars wallet');
+  // forged payload (other user / wrong amount) never credits
+  await msg(eve, '', { successful_payment: { invoice_payload: 't:5005:100', telegram_payment_charge_id: 'tch_x', currency: 'XTR', total_amount: 5 } });
+  await msg(eve, '', { successful_payment: { invoice_payload: 't:9999:100', telegram_payment_charge_id: 'tch_y', currency: 'XTR', total_amount: 100 } });
+  assert.equal(await db.starsBalance(5005), 100);
+  // buy a 500-star plugin: not enough -> refused; add stars -> works, order is a paid wallet order
+  const prod = core.products().find((p) => p.price_stars > 100 && p.available);
+  clear(); await cbq(eve, `bw:${prod.id}`);
+  assert.ok(log.some((l) => l.method === 'answerCallbackQuery' && /yetarli emas/.test(l.params.text || '')));
+  await db.creditStars(5005, prod.price_stars, 'admin', 'test');
+  clear(); await cbq(eve, `bw:${prod.id}`);
+  assert.equal(await db.starsBalance(5005), 100, 'wallet debited by the price');
+  const po = await db.paidOrderFor(5005, prod.id);
+  assert.ok(po && po.method === 'balance' && po.currency === 'XTR' && po.amount === prod.price_stars);
+  assert.ok(log.some((l) => l.method === 'sendDocument' && l.params.chat_id === 5005), 'file delivered');
+  clear(); await cbq(eve, `bw:${prod.id}`);
+  assert.ok(log.some((l) => l.method === 'answerCallbackQuery' && /allaqachon/.test(l.params.text || '')), 'cannot buy twice');
+  // admin refund of a wallet order returns the Stars
+  clear(); await msg(admin, `/refund ${po.id}`);
+  assert.equal(await db.starsBalance(5005), 100 + prod.price_stars);
+  // ledger rows carry the currency and the charge id
+  const hist = await db.balanceHistory(5005, 10);
+  assert.ok(hist.some((h) => h.type === 'topup' && h.currency === 'XTR') && hist.every((h) => h.currency === 'XTR'));
+  // admin /addstars
+  clear(); await msg(admin, '/addstars 5005 -50 korreksiya');
+  assert.equal(await db.starsBalance(5005), 50 + prod.price_stars);
+  clear(); await msg(admin, `/addstars 5005 -${50 + prod.price_stars + 1}`);
+  assert.equal(await db.starsBalance(5005), 50 + prod.price_stars, 'wallet can never go negative');
+  ok('Stars wallet: top-up invoice, validation, idempotent credit, pay from wallet, refund, /addstars');
+}
+
 console.log(`\nALL ${n} BOT FLOWS PASSED`);
 await db.close();
 process.exit(0);

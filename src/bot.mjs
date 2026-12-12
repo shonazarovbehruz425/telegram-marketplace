@@ -37,6 +37,7 @@ export function createBot({ db, tg, core, env }) {
     else {
       rows.push([{ text: `⭐ Stars bilan sotib olish (${fmt(p.price_stars)})`, callback_data: `bs:${p.id}`, style: 'success' }]);
       const u = await db.getUser(userId);
+      if (u && u.balance_stars >= p.price_stars) rows.push([{ text: `⭐ Stars hisobidan (${fmt(p.price_stars)} / ${fmt(u.balance_stars)})`, callback_data: `bw:${p.id}`, style: 'success' }]);
       if (u && u.balance_uzs >= p.price_uzs) rows.push([{ text: `💰 Balans bilan (${fmt(p.price_uzs)} so'm)`, callback_data: `bb:${p.id}`, style: 'success' }]);
       if (core.cardText()) rows.push([{ text: `💳 Karta orqali (${fmt(p.price_uzs)} so'm)`, callback_data: `bc:${p.id}`, style: 'success' }]);
     }
@@ -138,18 +139,38 @@ export function createBot({ db, tg, core, env }) {
       + `${p.username ? '@' + esc(p.username) : '<i>username yo\'q</i>'}\n`
       + `ID: <code>${p.telegram_id}</code>\n`
       + `📱 ${p.phone ? `<code>${esc(p.phone)}</code>${p.phone_verified ? ' ✅' : ''}` : '<i>telefon ulanmagan</i>'}</blockquote>\n\n`
-      + `💰 <b>Balans: ${fmt(p.balance_uzs)} so'm</b>\n\n`
+      + `💰 <b>Balans: ${fmt(p.balance_uzs)} so'm</b>\n⭐ <b>Stars hisob: ${fmt(p.balance_stars)}</b>\n\n`
       + `🛍 <b>Xaridlar</b> (${p.purchases_count})\n<blockquote>${p.purchased_plugins ? p.purchased_plugins.split(', ').map((n) => `• ${esc(n)}`).join('\n') : '<i>hali yo\'q</i>'}</blockquote>\n\n`
       + `👥 <b>Referal</b>: ${p.referrals_count} do'st · ${fmt(p.referral_earned)} so'm\n`
       + `<blockquote><code>${link}</code></blockquote>\n`
       + `<i>Do'stingiz shu havola orqali plagin sotib olsa, siz ${core.refPercent()}% bonus olasiz.</i>`;
     const rows = [
+      [{ text: '⭐ Stars bilan hisobni to\'ldirish', callback_data: 'tu', style: 'success' }],
       [{ text: p.phone ? '📱 Raqamni yangilash' : '📱 Raqamni ulashish', callback_data: 'ph' }],
       [{ text: '🔗 Do\'stlarga yuborish', url: `https://t.me/share/url?url=${enc(link)}&text=${enc('AI video plaginlar do\'koni 🎬 - namuna videolarni ko\'ring:')}` }],
       [{ text: '🧾 Xaridlarim', callback_data: 'my:pf' }, { text: '👥 Referallar / tarix', callback_data: 'refs' }],
       backRow('home'),
     ];
     return { text, markup: { inline_keyboard: rows } };
+  }
+
+  async function topupView(userId) {
+    const bal = await db.starsBalance(userId);
+    const ps = core.TOPUP_PRESETS;
+    const rows = [];
+    for (let i = 0; i < ps.length; i += 3) rows.push(ps.slice(i, i + 3).map((n) => ({ text: `⭐ ${fmt(n)}`, callback_data: `tu:${n}` })));
+    rows.push(backRow('pf'));
+    return {
+      text: `⭐ <b>Stars hisobini to'ldirish</b>\n\n<blockquote>Hozirgi Stars hisob: <b>${fmt(bal)} ⭐</b></blockquote>\n\n`
+        + `Miqdorni tanlang yoki o'zingiz yozing: <code>/topup 300</code> (${core.TOPUP_MIN} - ${fmt(core.TOPUP_MAX)} ⭐).\n`
+        + `<i>To'lov Telegram Stars orqali, Stars darhol hisobingizga tushadi. Keyin plaginlarni shu hisobdan bir bosishda sotib olasiz.</i>`,
+      markup: { inline_keyboard: rows },
+    };
+  }
+  async function startTopup(chat, userId, n) {
+    if (!core.validTopup(n)) return send(chat, `Miqdor ${core.TOPUP_MIN} dan ${fmt(core.TOPUP_MAX)} gacha butun son bo'lsin. Masalan: <code>/topup 300</code>`);
+    const r = await core.sendTopupInvoice(chat, userId, n).catch((e) => { console.error(e.message); return null; });
+    if (!r) await send(chat, '❌ Hisob-faktura yaratib bo\'lmadi. Keyinroq urinib ko\'ring.');
   }
 
   async function refsView(userId) {
@@ -188,6 +209,7 @@ export function createBot({ db, tg, core, env }) {
 /order &lt;P-XXXXXXXX&gt; - bitta to'lovni ID bo'yicha ko'rish
 /user &lt;id|@username&gt; - foydalanuvchi profili
 /addbalance &lt;id&gt; &lt;so'm&gt; [izoh] - balans qo'shish (minus = ayirish)
+/addstars &lt;id&gt; &lt;stars&gt; [izoh] - Stars hisobga qo'shish (minus = ayirish)
 /setref &lt;foiz&gt; - referal bonus foizi
 /grant &lt;user_id&gt; &lt;id&gt; - qo'lda berish
 /refund &lt;order_id&gt; - Stars qaytarish
@@ -255,6 +277,15 @@ export function createBot({ db, tg, core, env }) {
         if (sum > 0) await send(u.telegram_id, `💰 Balansingizga <b>+${fmt(sum)} so'm</b> qo'shildi. Hozir: <b>${fmt(nb)} so'm</b>`);
         return send(chat, `✅ Balans: ${fmt(nb)} so'm`);
       }
+      case 'addstars': {
+        const u = parts[0] && await db.findUser(parts[0]);
+        const n = Number(parts[1]);
+        if (!u || !Number.isInteger(n) || n === 0) return send(chat, 'Format: /addstars &lt;id|@username&gt; &lt;stars&gt; [izoh]');
+        const nb = await db.creditStars(u.telegram_id, n, 'admin', parts.slice(2).join(' ') || 'Admin');
+        if (nb === null) return send(chat, '❌ Stars hisob manfiy bo\'lib qolardi.');
+        if (n > 0) await send(u.telegram_id, `⭐ Stars hisobingizga <b>+${fmt(n)}</b> qo'shildi. Hozir: <b>${fmt(nb)} ⭐</b>`);
+        return send(chat, `✅ Stars hisob: ${fmt(nb)} ⭐`);
+      }
       case 'grant': {
         const [uid, pid] = parts;
         if (!/^\d+$/.test(uid || '') || !core.product(pid)) return send(chat, 'Format: /grant &lt;user_id&gt; &lt;product_id&gt;');
@@ -265,6 +296,12 @@ export function createBot({ db, tg, core, env }) {
       }
       case 'refund': {
         const o = await db.getOrder(Number(parts[0]));
+        if (o && o.status === 'paid' && o.method === 'balance' && o.currency === 'XTR') {
+          const nb = await db.creditStars(o.user_id, o.amount, 'refund', `Qaytarish: #${o.public_id}`, { orderId: o.id });
+          await db.setStatus(o.id, 'refunded');
+          await send(o.user_id, `⭐ <b>${fmt(o.amount)}</b> Stars hisobingizga qaytarildi. Hozir: <b>${fmt(nb)} ⭐</b>`);
+          return send(chat, `✅ #${o.id} Stars hisobga qaytarildi (${fmt(o.amount)} ⭐).`);
+        }
         if (!o || o.status !== 'paid' || o.method !== 'stars' || !o.charge_id) return send(chat, 'Faqat to\'langan Stars buyurtmasini qaytarish mumkin.');
         const r = await tgSafe('refundStarPayment', { user_id: o.user_id, telegram_payment_charge_id: o.charge_id });
         if (!r) return send(chat, '❌ Telegram qaytarishni rad etdi.');
@@ -313,6 +350,15 @@ export function createBot({ db, tg, core, env }) {
 
     if (msg.successful_payment) {
       const sp = msg.successful_payment;
+      const tp = /^t:(\d+):(\d+)$/.exec(sp.invoice_payload || '');
+      if (tp) {
+        const stars = Number(tp[2]);
+        if (Number(tp[1]) !== uid || sp.currency !== 'XTR' || sp.total_amount !== stars) { console.error('[topup] payload mismatch', sp.invoice_payload); return core.notifyAdmins(`⚠️ Topup mos kelmadi: <code>${esc(sp.invoice_payload)}</code> · ${sp.total_amount} ${esc(sp.currency)} · <code>${esc(sp.telegram_payment_charge_id)}</code>`); }
+        const r = await db.topupStars(uid, stars, sp.telegram_payment_charge_id);
+        if (r.dup) return;
+        await send(chat, `✅ <b>+${fmt(stars)} ⭐</b> hisobingizga tushdi.\nHozirgi Stars hisob: <b>${fmt(r.balance)} ⭐</b>\n<i>Endi plaginni "⭐ Stars hisobidan" tugmasi bilan sotib oling.</i>`, { reply_markup: { inline_keyboard: [[{ text: '🛍 Katalog', callback_data: 'pg:0' }]] } });
+        return core.notifyAdmins(`⭐ <b>Hisob to'ldirildi</b> · ${fmt(stars)} ⭐\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)\nStars hisob: ${fmt(r.balance)}`);
+      }
       const m = /^o:(\d+)$/.exec(sp.invoice_payload || '');
       if (!m) return;
       const order = await core.completeOrder(Number(m[1]), sp.telegram_payment_charge_id);
@@ -351,6 +397,7 @@ export function createBot({ db, tg, core, env }) {
         await sendStart(msg);
         return; // telefon raqam avtomatik so'ralmaydi (faqat profildagi tugma orqali ixtiyoriy)
       }
+      if (cmd === 'topup') { const n = Number(String(arg).trim()); if (!arg.trim()) { const v = await topupView(uid); return send(chat, v.text, { reply_markup: v.markup }); } return startTopup(chat, uid, n); }
       if (cmd === 'catalog' || cmd === 'shop') return sendCatalog(chat, uid, 0);
       if (cmd === 'about') { const v = aboutView(); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'my' || cmd === 'purchases') return sendPurchases(chat, uid);
@@ -415,6 +462,23 @@ export function createBot({ db, tg, core, env }) {
     if (cb.data === 'refs') { await answer(cb.id); return editOrSend(cb, await refsView(uid)); }
     // "Xaridlarim": edit the current message in place (from the profile it goes back to the profile)
     if (cb.data === 'my' || cb.data === 'my:pf') { await answer(cb.id); return editOrSend(cb, await purchasesView(uid, cb.data === 'my:pf' ? 'pf' : 'home')); }
+    if (cb.data === 'tu') {
+      await answer(cb.id);
+      const v = await topupView(uid);
+      if (deletable) { await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id }); return send(chat, v.text, { reply_markup: v.markup }); }
+      return editOrSend(cb, v);
+    }
+    if (kind === 'tu') { await answer(cb.id); return startTopup(chat, uid, Number(arg)); }
+    if (kind === 'bw') {
+      const p = core.product(arg);
+      if (!p?.available) return answer(cb.id, 'Mahsulot mavjud emas', true);
+      const r = await db.payWithStarsBalance(uid, p.id, p.price_stars);
+      if (r.error === 'insufficient') return answer(cb.id, 'Stars hisobingiz yetarli emas', true);
+      if (r.error === 'owned') return answer(cb.id, 'Siz allaqachon sotib olgansiz', true);
+      await answer(cb.id, 'Stars hisobidan to\'landi ✅');
+      await core.finishBalancePurchase(r);
+      return core.notifyAdmins(`💰 <b>Yangi sotuv (Stars hisob)</b> · <code>${r.order.public_id}</code>\n${esc(p.name)} · ⭐${fmt(p.price_stars)}\n👤 ${esc(cb.from.first_name)} (<code>${uid}</code>)`);
+    }
     if (cb.data === 'ph') { await answer(cb.id); return askPhone(chat); }
 
     if (kind === 'na') return answer(cb.id, 'Bu plagin hozir sotuvda yo\'q. Keyinroq qaytib ko\'ring.', true);
@@ -506,6 +570,12 @@ export function createBot({ db, tg, core, env }) {
   }
 
   async function onPreCheckout(q) {
+    const tp = /^t:(\d+):(\d+)$/.exec(q.invoice_payload || '');
+    if (tp) {
+      const stars = Number(tp[2]);
+      const ok = Number(tp[1]) === q.from.id && q.currency === 'XTR' && q.total_amount === stars && core.validTopup(stars) && !!(await db.getUser(q.from.id));
+      return tgSafe('answerPreCheckoutQuery', ok ? { pre_checkout_query_id: q.id, ok: true } : { pre_checkout_query_id: q.id, ok: false, error_message: 'Miqdor noto\'g\'ri. Qaytadan urinib ko\'ring.' });
+    }
     const m = /^o:(\d+)$/.exec(q.invoice_payload || '');
     const o = m && await db.getOrder(Number(m[1]));
     const p = o && core.product(o.product_id);

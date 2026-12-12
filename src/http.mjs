@@ -144,9 +144,10 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         // from the verified Telegram initData: name, @username and the profile photo URL (shown on the Profile tab)
         user: { id: user.id, name: user.first_name, last_name: user.last_name || '', username: user.username || '', photo: user.photo_url || '' },
         bot: bot.me?.username || null,
-        payments: { stars: true, card: !!core.cardText(), balance: true },
+        payments: { stars: true, card: !!core.cardText(), balance: true, wallet: true },
+        topup: { min: core.TOPUP_MIN, max: core.TOPUP_MAX, presets: core.TOPUP_PRESETS },
         me: {
-          balance: prof?.balance_uzs || 0, phone: prof?.phone || null, phone_verified: !!prof?.phone_verified,
+          balance: prof?.balance_uzs || 0, stars: prof?.balance_stars || 0, phone: prof?.phone || null, phone_verified: !!prof?.phone_verified,
           referral: { code: prof?.referral_code, link: bot.me ? bot.refLink(prof?.referral_code) : '', count: prof?.referrals_count || 0, earned: prof?.referral_earned || 0, percent: core.refPercent() },
         },
         products: core.products().map((p) => view(p, paidMap)),
@@ -186,6 +187,22 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       core.finishBalancePurchase(r).catch((e) => console.error('[balance deliver]', e.message));
       core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> #${r.order.id}\n${p.name} · ${p.price_uzs} so'm\n👤 ${user.first_name} (<code>${user.id}</code>)`).catch(() => {});
       return json(res, 200, { ok: true, orderId: r.order.id });
+    }
+    if (url.pathname === '/api/buy/wallet') {
+      const p = core.product(String(body.id));
+      if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
+      const r = await db.payWithStarsBalance(user.id, p.id, p.price_stars);
+      if (r.error === 'insufficient') return json(res, 409, { error: 'Stars hisob yetarli emas' });
+      if (r.error === 'owned') return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      core.finishBalancePurchase(r).catch((e) => console.error('[wallet deliver]', e.message));
+      core.notifyAdmins(`💰 <b>Yangi sotuv (Stars hisob)</b> #${r.order.id}\n${p.name} · ⭐${p.price_stars}\n👤 ${user.first_name} (<code>${user.id}</code>)`).catch(() => {});
+      return json(res, 200, { ok: true, orderId: r.order.id });
+    }
+    if (url.pathname === '/api/topup/stars') {
+      const n = Number(body.amount);
+      if (!core.validTopup(n)) return json(res, 400, { error: `Miqdor ${core.TOPUP_MIN} dan ${core.TOPUP_MAX} gacha bo'lsin` });
+      try { return json(res, 200, { link: await core.topupLink(user.id, n) }); }
+      catch (e) { console.error('[topup]', e.message); return json(res, 502, { error: 'Hisob-faktura yaratib bo\'lmadi' }); }
     }
     if (url.pathname === '/api/download' || url.pathname === '/api/send') {
       const o = await db.getOrder(Number(body.orderId));

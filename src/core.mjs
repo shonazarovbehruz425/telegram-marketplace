@@ -144,6 +144,22 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     reply_markup: { inline_keyboard: [[{ text: `⭐ ${order.amount} Stars to'lash`, pay: true, style: 'success' }], [{ text: '⬅️ Orqaga', callback_data: `p:${order.product_id}` }]] },
   });
 
+  // ---------- Stars wallet top-up (invoice payload "t:<userId>:<stars>") ----------
+  const TOPUP_MIN = 10, TOPUP_MAX = 25000, TOPUP_PRESETS = [50, 100, 250, 500, 1000];
+  const validTopup = (n) => Number.isInteger(n) && n >= TOPUP_MIN && n <= TOPUP_MAX;
+  const topupParams = (userId, stars) => ({
+    title: "Stars hisobini to'ldirish",
+    description: `Hisobingizga ${stars} ⭐ qo'shiladi. Keyin plaginlarni shu hisobdan bir bosishda sotib olasiz.`,
+    payload: `t:${userId}:${stars}`,
+    currency: 'XTR',
+    prices: [{ label: `${stars} Stars`.slice(0, 32), amount: stars }],
+  });
+  const topupLink = (userId, stars) => tg.call('createInvoiceLink', topupParams(userId, stars));
+  const sendTopupInvoice = (chatId, userId, stars) => tg.call('sendInvoice', {
+    chat_id: chatId, ...topupParams(userId, stars),
+    reply_markup: { inline_keyboard: [[{ text: `⭐ ${stars} Stars to'lash`, pay: true, style: 'success' }], [{ text: '⬅️ Orqaga', callback_data: 'tu' }]] },
+  });
+
   async function cardOrderFor(userId, productId) {
     const p = product(productId);
     const open = await db.latestAwaiting(userId);
@@ -260,7 +276,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
 
   return {
     catalog, init, product, products, allProducts, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns, refPercent,
-    starsOrderFor, invoiceLink, sendInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
+    starsOrderFor, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
     notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, startSweeper, ORDER_TTL_SEC, ORDER_TTL_TEXT,
   };
 }

@@ -188,6 +188,50 @@ const bm = calls.find((c) => c.method === 'sendMessage' && c.params.text === 'Tu
 if (bm) { assert.equal(bm.params.reply_markup.inline_keyboard[0][0].url, 'https://t.me/bot'); assert.equal(bm.params.disable_notification, true); }
 ok('dashboard and broadcast (audience, button, silent, history)');
 
+// ---------- Stars wallet in the admin panel + Mini App API ----------
+{
+  const w = (b) => call('/users/1001/balance', b);
+  assert.equal((await w({ delta: 120, cur: 'XTR', note: 'bonus' })).body.stars, 120);
+  assert.equal((await w({ delta: -500, cur: 'XTR' })).status, 409, 'Stars wallet cannot go negative');
+  assert.equal((await w({ delta: 1000 })).body.balance >= 1000, true, "so'm balance is independent");
+  let det = (await call('/users/1001')).body;
+  assert.equal(det.profile.balance_stars, 120); assert.ok(det.tx.some((t) => t.currency === 'XTR' && t.delta === 120));
+  assert.equal((await call('/users?q=alice')).body.rows[0].balance_stars, 120, 'user list carries the Stars wallet');
+  const st = (await call('/dashboard')).body.stats; assert.ok(st.star_wallets >= 120 && 'star_topups' in st);
+  // top-up -> refund through Telegram (tg mock answers ok)
+  assert.deepEqual(await db.topupStars(1001, 80, 'ch_topup_1'), { balance: 200 });
+  assert.deepEqual(await db.topupStars(1001, 80, 'ch_topup_1'), { dup: true });
+  det = (await call('/users/1001')).body;
+  const tx = det.tx.find((t) => t.type === 'topup' && t.has_charge);
+  calls.length = 0;
+  const rf = await call('/users/1001/topup-refund', { tx: tx.id });
+  assert.equal(rf.status, 200); assert.equal(rf.body.stars, 120);
+  assert.ok(calls.some((c) => c.method === 'refundStarPayment' && c.params.telegram_payment_charge_id === 'ch_topup_1'));
+  assert.equal((await call('/users/1001/topup-refund', { tx: tx.id })).status, 409, 'cannot refund twice');
+  assert.equal((await call('/users/2002/topup-refund', { tx: tx.id })).status, 404, "other user's top-up");
+  // spent Stars cannot be refunded
+  await db.topupStars(1001, 50, 'ch_topup_2'); await w({ delta: -165, cur: 'XTR' });
+  const tx2 = (await call('/users/1001')).body.tx.find((t) => t.type === 'topup' && t.has_charge && t.delta === 50);
+  assert.equal((await call('/users/1001/topup-refund', { tx: tx2.id })).status, 409);
+  // Mini App: state shows stars; topup link; wallet purchase
+  const mini = async (p, body) => { const r = await fetch(`${url}${p}`, { method: body ? 'POST' : 'GET', headers: { 'x-dev-user': '2002', ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const stt = await mini('/api/state');
+  assert.equal(stt.status, 200); assert.equal(stt.body.me.stars, 0); assert.ok(stt.body.topup.presets.length && stt.body.payments.wallet);
+  assert.equal((await mini('/api/topup/stars', { amount: 3 })).status, 400);
+  const tl = await mini('/api/topup/stars', { amount: 150 });
+  assert.equal(tl.status, 200); assert.ok(tl.body.link);
+  assert.ok(calls.some((c) => c.method === 'createInvoiceLink' && c.params.payload === 't:2002:150' && c.params.currency === 'XTR'));
+  let pid = null;
+  for (const p of core.products().filter((x) => x.available)) if (!(await db.paidOrderFor(2002, p.id))) { pid = p.id; break; }
+  assert.equal((await mini('/api/buy/wallet', { id: pid })).status, 409, 'not enough Stars');
+  await db.creditStars(2002, 100000, 'admin', 'test');
+  const bw = await mini('/api/buy/wallet', { id: pid });
+  assert.equal(bw.status, 200);
+  assert.equal(await db.starsBalance(2002), 100000 - core.product(pid).price_stars);
+  assert.equal((await mini('/api/buy/wallet', { id: pid })).status, 409, 'already owned');
+  ok('Stars wallet: admin adjust/list/dashboard, top-up refund (once, own, unspent), Mini App topup + wallet purchase');
+}
+
 // broadcast with attachment
 const putMedia = (kind, body, name = 'a.jpg') => fetch(`${url}/telegram-plugin/api/broadcast/media?kind=${kind}&name=${name}`, { method: 'PUT', headers: { cookie, 'x-admin': '1' }, body });
 assert.equal((await putMedia('photo', Buffer.from('not an image at all'))).status, 400);

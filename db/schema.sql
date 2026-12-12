@@ -142,6 +142,17 @@ CREATE TABLE IF NOT EXISTS balance_tx (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS balance_tx_user_idx ON balance_tx (user_id, created_at DESC);
+-- ============ STARS WALLET (second balance next to so'm) ============
+ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_stars BIGINT NOT NULL DEFAULT 0;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'users'::regclass AND conname = 'users_stars_nonneg') THEN
+    ALTER TABLE users ADD CONSTRAINT users_stars_nonneg CHECK (balance_stars >= 0);
+  END IF;
+END $$;
+ALTER TABLE balance_tx ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'UZS';
+ALTER TABLE balance_tx ADD COLUMN IF NOT EXISTS charge_id TEXT;   -- Telegram payment charge (top-ups): unique => a payment can credit only once
+CREATE UNIQUE INDEX IF NOT EXISTS balance_tx_charge_uidx ON balance_tx (charge_id) WHERE charge_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS balance_tx_cur_idx ON balance_tx (currency, type);
 -- a referral bonus can be paid only once per order
 CREATE UNIQUE INDEX IF NOT EXISTS balance_tx_referral_once ON balance_tx (order_id) WHERE type = 'referral';
 
@@ -177,6 +188,23 @@ BEGIN
   END IF;
   INSERT INTO balance_tx (user_id, delta, balance_after, type, order_id, note)
   VALUES (p_user, p_delta, v_new, p_type, p_order, p_note);
+  RETURN v_new;
+END $$;
+
+-- Same as credit_balance, for the Stars wallet. p_charge makes a top-up idempotent (duplicate charge -> unique violation).
+CREATE OR REPLACE FUNCTION credit_stars(
+  p_user BIGINT, p_delta BIGINT, p_type TEXT, p_order BIGINT DEFAULT NULL, p_note TEXT DEFAULT NULL, p_charge TEXT DEFAULT NULL
+) RETURNS BIGINT LANGUAGE plpgsql AS $$
+DECLARE v_new BIGINT;
+BEGIN
+  UPDATE users SET balance_stars = balance_stars + p_delta, updated_at = now()
+   WHERE telegram_id = p_user AND balance_stars + p_delta >= 0
+   RETURNING balance_stars INTO v_new;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'insufficient stars or unknown user %', p_user USING ERRCODE = 'P0001';
+  END IF;
+  INSERT INTO balance_tx (user_id, delta, balance_after, type, order_id, note, currency, charge_id)
+  VALUES (p_user, p_delta, v_new, p_type, p_order, p_note, 'XTR', p_charge);
   RETURN v_new;
 END $$;
 
@@ -225,7 +253,8 @@ SELECT u.telegram_id, u.first_name, u.last_name, u.username, u.phone, u.phone_ve
        (SELECT count(*) FROM orders o WHERE o.user_id = u.telegram_id AND o.status = 'paid')         AS purchases_count,
        (SELECT string_agg(p.name, ', ' ORDER BY o.paid_at)
           FROM orders o JOIN products p ON p.id = o.product_id
-         WHERE o.user_id = u.telegram_id AND o.status = 'paid')                                      AS purchased_plugins
+         WHERE o.user_id = u.telegram_id AND o.status = 'paid')                                      AS purchased_plugins,
+       u.balance_stars
 FROM users u;
 
 CREATE OR REPLACE VIEW purchases AS

@@ -410,3 +410,24 @@ html.lite .blob{filter:none;background:radial-gradient(circle,rgba(255,255,255,.
 html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.15);opacity:.9}
 /* repeated blocks are cheap to skip while off-screen (layout/style only, so shadows are never clipped) */
 .card,.yt{contain:layout style}
+
+/* stars wallet */
+.me-stars{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border:2px solid var(--ink);border-radius:20px;background:linear-gradient(180deg,#fff,#FFF3C4);box-shadow:3px 3px 0 var(--ink)}
+.me-stars>div>span{display:block;font:700 11px/14px var(--f-body);letter-spacing:.12em;color:var(--var)}
+.me-stars b{display:flex;align-items:center;gap:6px;margin-top:2px;font:800 clamp(24px,8vw,30px)/1.05 var(--f-head);letter-spacing:-.5px}
+.me-stars b .star{width:1em;height:1em}
+.me-stars .btn-ink{padding:10px 14px;white-space:nowrap}
+.hstar{display:inline-flex;align-items:center;gap:3px;margin-left:8px;padding-left:8px;border-left:2px solid rgba(13,13,13,.25)}
+.hstar[hidden]{display:none}
+.pay-opt.wal{background:linear-gradient(180deg,#fff,#FFF3C4)}.pay-opt.wal.off{background:#fff;border-style:dashed;box-shadow:none}
+.tp-bal{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:2px solid var(--ink);border-radius:18px;background:var(--ink);color:#fff;margin-bottom:12px}
+.tp-bal span{font:700 12px var(--f-body);letter-spacing:.08em;color:rgba(255,255,255,.7)}.tp-bal b{display:flex;gap:6px;align-items:center;font:800 22px var(--f-head);color:var(--yellow)}
+.tp-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+.tp-b{padding:14px 6px;border:2px solid var(--ink);border-radius:18px;background:var(--yellow);box-shadow:3px 3px 0 var(--ink);transition:transform .12s,box-shadow .12s}
+.tp-b:active{transform:translate(2px,2px);box-shadow:none}.tp-b b{display:flex;gap:4px;justify-content:center;align-items:center;font:800 17px var(--f-head)}.tp-b .star{width:1.1em;height:1.1em}
+.tp-custom{display:flex;gap:10px;margin-bottom:12px}
+.tp-custom input{flex:1;min-width:0;padding:12px 14px;border:2px solid var(--ink);border-radius:16px;background:#fff;font:700 15px var(--f-body);outline:none}
+.tp-custom input:focus{box-shadow:0 0 0 3px rgba(13,13,13,.18)}
+.tp-custom .btn-ink{padding:0 18px}
+.modal-card{max-height:92vh;max-height:92dvh;overflow-y:auto;overscroll-behavior:contain}
+.modal-card>*{flex-shrink:0}

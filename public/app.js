@@ -12,7 +12,7 @@ const initData = tg?.initData || '';
 const devUser = new URLSearchParams(location.search).get('dev');
 const state = {
   products: [], payments: { stars: true, card: false, balance: true }, bot: null, loaded: false,
-  me: { balance: 0, phone: null, phone_verified: false, referral: {} },
+  me: { balance: 0, stars: 0, phone: null, phone_verified: false, referral: {} },
   tab: 'catalog', q: '', cat: 'Hammasi', open: null,
 };
 
@@ -131,6 +131,7 @@ function viewProfile() {
           <button class="me-id tnum" data-copyid="${esc(u.id)}" title="Nusxalash">ID: ${esc(u.id)} ${ic('copy', 'sm')}</button></div>
       </div>
       <div class="me-bal ${digits > 10 ? 'long' : ''}"><div><span>BALANS</span><b class="tnum">${fmt(m.balance)} <small>so'm</small></b></div><span class="me-w">${ic('wallet')}</span></div>
+      <div class="me-stars"><div><span>STARS HISOB</span><b class="tnum">${STAR} ${fmt(m.stars || 0)}</b></div><button class="btn-ink" data-topup>${ic('plus', 'sm')}To'ldirish</button></div>
       <div class="me-tiles">
         <div class="me-tile"><span>Telefon</span><b class="tnum">${m.phone ? `${esc(m.phone)}${m.phone_verified ? ' ✓' : ''}` : 'ulanmagan'}</b></div>
         <div class="me-tile"><span>Xaridlar</span><b class="tnum">${owned().length} ta</b></div>
@@ -170,6 +171,7 @@ function faqHtml() {
 
 function renderHeader() {
   $('#hBalV').textContent = fmt(state.me.balance);
+  const hs = $('#hStar'); if (hs) { hs.hidden = !state.me.stars; $('#hStarV').textContent = fmt(state.me.stars || 0); }
   const n = owned().length; const c = $('#hCount'); c.hidden = !n; c.textContent = n;
   $$('.dock button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.tab));
   $('.dock').style.setProperty('--i', Math.max(0, ['catalog', 'mine', 'profile'].indexOf(state.tab)));
@@ -362,8 +364,10 @@ function closeSheet() {
 // ---------- payment ----------
 function openPay(p) {
   const canBal = state.me.balance >= p.price_uzs;
+  const canWal = (state.me.stars || 0) >= p.price_stars;
   $('#payCard').innerHTML = `<h3>${esc(p.name)} · to'lov usuli</h3>
     <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} Telegram Stars</b><small>Telegram ichida to'lanadi, fayl darhol keladi</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>
+    ${canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} Stars hisobidan</b><small>Hisobingiz: ${fmt(state.me.stars)} ⭐ · bir bosishda</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : `<button class="pay-opt wal off" data-topup><div><b>${STAR} Stars hisobi</b><small>${state.me.stars ? `Hisobingizda ${fmt(state.me.stars)} ⭐ - yetmaydi. ` : ''}To'ldirish uchun bosing</small></div><span class="amt tnum">+</span></button>`}
     ${canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} Balans bilan</b><small>Balansingiz: ${fmt(state.me.balance)} so'm</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     ${state.payments.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} Karta orqali</b><small>Chek yuborasiz, admin tasdiqlaydi</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
@@ -372,8 +376,8 @@ function openPay(p) {
 async function refresh({ quiet = false } = {}) {
   const d = await api('/api/state' + (state.sig ? `?sig=${encodeURIComponent(state.sig)}` : ''));
   if (d.unchanged) return false;
-  const prev = { loaded: state.loaded, balance: state.me.balance, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)) };
-  Object.assign(state, { products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true, sig: d.sig });
+  const prev = { loaded: state.loaded, balance: state.me.balance, stars: state.me.stars || 0, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)) };
+  Object.assign(state, { topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true, sig: d.sig });
   if (state.cat !== 'Hammasi' && !cats().includes(state.cat)) state.cat = 'Hammasi';
   if (quiet && prev.loaded) notifyChanges(prev);
   if (state.open) { renderHeader(); state.open = state.products.find((x) => x.id === state.open.id) || null; if (state.open) buyBar(state.open); return true; }
@@ -385,7 +389,9 @@ async function refresh({ quiet = false } = {}) {
 // things that changed while the customer was looking at the app: tell them
 function notifyChanges(prev) {
   const diff = state.me.balance - prev.balance;
-  if (diff > 0) toast(`💰 Balansingizga +${fmt(diff)} so'm qo'shildi`);
+  const sd = (state.me.stars || 0) - (prev.stars || 0);
+  if (sd > 0) toast(`⭐ Stars hisobingizga +${fmt(sd)} qo'shildi`);
+  else if (diff > 0) toast(`💰 Balansingizga +${fmt(diff)} so'm qo'shildi`);
   else {
     const added = state.products.filter((p) => !prev.ids.has(p.id));
     const got = state.products.filter((p) => p.owned && !prev.owned.has(p.id));
@@ -433,6 +439,40 @@ async function payBalance(p, btn) {
   try { await api('/api/buy/balance', { id: p.id }); closePay(); toast("Balansdan to'landi! Fayl botga yuborilmoqda…"); await waitOwned(p.id); }
   catch (e) { btn.disabled = false; toast(e.message, true); }
 }
+async function payWallet(p, btn) {
+  btn.disabled = true;
+  try { await api('/api/buy/wallet', { id: p.id }); closePay(); toast("Stars hisobidan to'landi! Fayl botga yuborilmoqda…"); await waitOwned(p.id); }
+  catch (e) { btn.disabled = false; toast(e.message, true); }
+}
+// ---- Stars wallet top-up ----
+function openTopup() {
+  const t = state.topup || { min: 10, max: 25000, presets: [50, 100, 250, 500, 1000] };
+  $('#payCard').innerHTML = `<h3>${STAR} Stars hisobini to'ldirish</h3>
+    <div class="tp-bal"><span>Hozirgi Stars hisob</span><b class="tnum">${STAR} ${fmt(state.me.stars || 0)}</b></div>
+    <div class="tp-grid">${t.presets.map((n) => `<button class="tp-b" data-tp="${n}"><b class="tnum">${STAR} ${fmt(n)}</b></button>`).join('')}</div>
+    <form class="tp-custom" id="tpForm"><input id="tpIn" type="number" inputmode="numeric" min="${t.min}" max="${t.max}" step="1" placeholder="Boshqa miqdor (${t.min} - ${fmt(t.max)})" aria-label="Stars miqdori"><button class="btn-ink" type="submit">To'lash</button></form>
+    <p class="note">To'lov Telegram Stars orqali. Stars darhol hisobingizga tushadi va plaginlarni bir bosishda sotib olishingiz mumkin.</p>
+    <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
+  showAnimated($('#pay'));
+}
+async function payTopup(n, btn) {
+  const t = state.topup || { min: 10, max: 25000 };
+  if (!Number.isInteger(n) || n < t.min || n > t.max) return toast(`Miqdor ${t.min} dan ${fmt(t.max)} gacha bo'lsin`, true);
+  if (btn) btn.disabled = true;
+  try {
+    const { link } = await api('/api/topup/stars', { amount: n });
+    if (!tg?.openInvoice) { window.open(link, '_blank'); if (btn) btn.disabled = false; return; }
+    const before = state.me.stars || 0;
+    tg.openInvoice(link, async (status) => {
+      if (btn) btn.disabled = false;
+      if (status === 'paid') {
+        closePay(); toast("To'lov qabul qilindi! Stars hisobga tushmoqda…");
+        for (let i = 0; i < 20; i++) { await refresh().catch(() => {}); if ((state.me.stars || 0) > before) return; await new Promise((r) => setTimeout(r, 1000)); }
+        toast("To'lov o'tdi, Stars biroz keyin tushadi.");
+      } else if (status === 'failed') toast("To'lov amalga oshmadi", true);
+    });
+  } catch (e) { if (btn) btn.disabled = false; toast(e.message, true); }
+}
 async function payCard(p, btn) {
   btn.disabled = true;
   try {
@@ -449,12 +489,15 @@ async function download(orderId) {
 }
 
 // ---------- events ----------
+document.addEventListener('submit', (e) => { if (e.target.id === 'tpForm') { e.preventDefault(); payTopup(Number($('#tpIn').value), e.target.querySelector('button')); } });
 document.addEventListener('click', async (e) => {
   const t = e.target; let x;
   if ((x = t.closest('[data-pay]'))) {
     const p = state.products.find((q) => q.id === x.dataset.id); if (!p) return;
-    return ({ stars: payStars, balance: payBalance, card: payCard }[x.dataset.pay])(p, x);
+    return ({ stars: payStars, wallet: payWallet, balance: payBalance, card: payCard }[x.dataset.pay])(p, x);
   }
+  if (t.closest('[data-topup]')) { openTopup(); return; }
+  if ((x = t.closest('[data-tp]'))) { payTopup(Number(x.dataset.tp), x); return; }
   if (t.closest('[data-payclose]') || t.id === 'pay') { closePay(); return; }
   if (t.closest('[data-tobot]')) { tg ? tg.close() : null; return; }
   if ((x = t.closest('[data-buy]'))) { const p = state.products.find((q) => q.id === x.dataset.buy); if (p) openPay(p); return; }

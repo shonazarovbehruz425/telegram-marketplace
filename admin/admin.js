@@ -188,6 +188,8 @@ async function dash(el) {
       ${kpi('phone', 'acc', 'Telefon ulagan', s.phones, `${s.users ? Math.round((s.phones / s.users) * 100) : 0}% mijozlar`, null, '')}
       ${kpi('link', 'info', 'Referallar', s.referrals, 'taklif qilingan do\'stlar', null, '')}
       ${kpi('wallet', 'ok', 'Mijozlar balansi', s.balances, "jami so'm", null, '')}
+      ${kpi('star', 'warn', 'Stars hisoblar', s.star_wallets || 0, "mijozlar hisobidagi ⭐ jami", null, '')}
+      ${kpi('star', 'acc', "Stars to'ldirishlar", s.star_topups || 0, `${fmt(s.star_topup_n || 0)} ta to'ldirish`, null, '')}
     </div>
     <div class="grid cols-2" style="margin-bottom:16px">
       <div class="card"><div class="card-h"><h3>So'nggi 30 kun</h3><div class="seg" id="seg">${Object.entries(METRIC).map(([k, v]) => `<button data-seg="${k}">${v[0]}</button>`).join('')}</div></div>
@@ -214,8 +216,8 @@ async function users(el) {
   const { q, page } = st.users;
   const d = await api(`/users?q=${encodeURIComponent(q)}&page=${page}`);
   el.innerHTML = `<div class="toolbar"><label class="gsearch grow" style="width:auto">${ic('search')}<input id="uq" placeholder="Ism, @username, telefon yoki ID" value="${esc(q)}" autocomplete="off"></label><span class="muted">${fmt(d.total)} ta mijoz</span></div>
-    <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Mijoz</th><th>Telefon</th><th class="num">Balans</th><th class="num">Xaridlar</th><th class="num">Referal</th><th>Qo'shildi</th></tr></thead><tbody>
-    ${d.rows.map((r) => `<tr class="click" data-open-user="${r.telegram_id}"><td>${who(r)}</td><td>${r.phone ? `${esc(r.phone)} ${r.phone_verified ? `<span class="ok" title="Tasdiqlangan">${ic('check')}</span>` : ''}` : '<span class="dim">—</span>'}</td><td class="num"><b>${fmt(r.balance_uzs)}</b></td><td class="num">${r.purchases_count}</td><td class="num">${r.referrals_count}</td><td class="muted">${ago(epoch(r.created_at))} ${r.is_blocked ? '<span class="tag bad">blok</span>' : ''}${r.is_admin ? '<span class="tag acc">admin</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="6">${emptyState('Mijoz topilmadi', "Boshqa so'z bilan urinib ko'ring")}</td></tr>`}
+    <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Mijoz</th><th>Telefon</th><th class="num">Balans (so'm)</th><th class="num">Stars hisob</th><th class="num">Xaridlar</th><th class="num">Referal</th><th>Qo'shildi</th></tr></thead><tbody>
+    ${d.rows.map((r) => `<tr class="click" data-open-user="${r.telegram_id}"><td>${who(r)}</td><td>${r.phone ? `${esc(r.phone)} ${r.phone_verified ? `<span class="ok" title="Tasdiqlangan">${ic('check')}</span>` : ''}` : '<span class="dim">—</span>'}</td><td class="num"><b>${fmt(r.balance_uzs)}</b></td><td class="num">${r.balance_stars ? `<b class="starv">⭐ ${fmt(r.balance_stars)}</b>` : '<span class="dim">0</span>'}</td><td class="num">${r.purchases_count}</td><td class="num">${r.referrals_count}</td><td class="muted">${ago(epoch(r.created_at))} ${r.is_blocked ? '<span class="tag bad">blok</span>' : ''}${r.is_admin ? '<span class="tag acc">admin</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="7">${emptyState('Mijoz topilmadi', "Boshqa so'z bilan urinib ko'ring")}</td></tr>`}
     </tbody></table></div></div>${pager(d.page, d.total, d.per, 'users')}`;
   const inp = $('#uq');
   inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.users = { q: inp.value.trim(), page: 1 }; show('users').then(() => { const n = $('#uq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });
@@ -242,22 +244,25 @@ function renderDrawer() {
       <dt>Referal kodi</dt><dd><code>${esc(p.referral_code)}</code></dd>${u.referred_by ? `<dt>Taklif qilgan</dt><dd><a href="#" data-open-user="${u.referred_by}" style="color:var(--acc)">${u.referred_by}</a></dd>` : ''}
       <dt>Qo'shildi</dt><dd>${dt(epoch(p.created_at))}</dd><dt>Oxirgi faollik</dt><dd>${ago(epoch(p.last_seen))}</dd></dl>
       <h4>Balansni o'zgartirish</h4>
-      <form id="balform" class="inline-form" data-uid="${id}"><input name="delta" placeholder="+50000 yoki -20000" inputmode="numeric" required><input name="note" placeholder="Izoh (ixtiyoriy)"><button class="btn primary">Saqlash</button></form>
-      <div class="quick">${[10000, 50000, 100000, -10000].map((v) => `<button class="btn sm" type="button" data-quick="${v}">${v > 0 ? '+' : ''}${fmt(v)}</button>`).join('')}</div>
+      <form id="balform" class="inline-form" data-uid="${id}"><select name="cur" id="balcur"><option value="UZS">So'm</option><option value="XTR">⭐ Stars</option></select><input name="delta" placeholder="+50000 yoki -20000" inputmode="numeric" required><input name="note" placeholder="Izoh (ixtiyoriy)"><button class="btn primary">Saqlash</button></form>
+      <div class="quick" id="quickUzs">${[10000, 50000, 100000, -10000].map((v) => `<button class="btn sm" type="button" data-quick="${v}">${v > 0 ? '+' : ''}${fmt(v)}</button>`).join('')}</div>
+      <div class="quick" id="quickXtr" hidden>${[50, 100, 500, -50].map((v) => `<button class="btn sm" type="button" data-quick="${v}">${v > 0 ? '+' : ''}${fmt(v)} ⭐</button>`).join('')}</div>
       <h4>Plagin sovg'a qilish</h4>
       <form id="grantform" class="inline-form" data-uid="${id}"><select name="product">${productsCache.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select><button class="btn">${ic('gift')}Berish va yuborish</button></form>
       <h4>Holat</h4><button class="btn ${u.is_blocked ? 'good' : 'danger'}" data-block="${u.is_blocked ? 0 : 1}">${ic('ban')}${u.is_blocked ? 'Blokdan chiqarish' : 'Bloklash'}</button>`;
   } else if (tab === 'orders') {
     body = d.orders.length ? d.orders.map((o) => `<div class="list-i"><div class="l"><b>${esc(o.product_name)}</b><span>${pid(o)} · ${method(o.method)} · ${dt(o.created_at)}</span></div><div class="r">${money(o)}<small>${pill(o.status)}</small></div></div>`).join('') : emptyState("Buyurtma yo'q");
   } else if (tab === 'balance') {
-    body = `<div class="list-i" style="background:var(--acc-bg)"><div class="l"><b>Hozirgi balans</b></div><div class="r" style="font-size:18px">${fmt(p.balance_uzs)} so'm</div></div>`
-      + (d.tx.length ? d.tx.map((t) => `<div class="list-i"><div class="l"><b>${esc({ topup: "To'ldirish", referral: 'Referal bonus', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin' }[t.type] || t.type)}</b><span>${esc(t.note || '')} · ${dt(t.created_at)}</span></div><div class="r ${t.delta > 0 ? 'ok' : 'bad'}">${t.delta > 0 ? '+' : ''}${fmt(t.delta)}<small>qoldiq ${fmt(t.balance_after)}</small></div></div>`).join('') : emptyState("Harakat yo'q"));
+    const tm = (t) => (t.currency === 'XTR' ? `⭐ ${fmt(Math.abs(t.delta))}` : `${fmt(Math.abs(t.delta))} so'm`);
+    body = `<div class="list-i" style="background:var(--acc-bg)"><div class="l"><b>Balans</b><span>so'm hisob</span></div><div class="r" style="font-size:18px">${fmt(p.balance_uzs)} so'm</div></div>
+      <div class="list-i" style="background:var(--warn-bg)"><div class="l"><b>Stars hisob</b><span>Telegram Stars bilan to'ldirilgan</span></div><div class="r" style="font-size:18px">⭐ ${fmt(p.balance_stars)}</div></div>`
+      + (d.tx.length ? d.tx.map((t) => `<div class="list-i"><div class="l"><b>${t.currency === 'XTR' ? '⭐ ' : ''}${esc({ topup: "To'ldirish", referral: 'Referal bonus', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin' }[t.type] || t.type)}</b><span>${esc(t.note || '')} · ${dt(t.created_at)}</span>${t.type === 'topup' && t.has_charge ? `<button class="btn sm" style="margin-top:6px" data-rtopup="${t.id}">↩ Telegram orqali qaytarish</button>` : ''}</div><div class="r ${t.delta > 0 ? 'ok' : 'bad'}">${t.delta > 0 ? '+' : '-'}${tm(t)}<small>qoldiq ${fmt(t.balance_after)}${t.currency === 'XTR' ? ' ⭐' : ''}</small></div></div>`).join('') : emptyState("Harakat yo'q"));
   } else {
     body = `<div class="list-i" style="background:var(--acc-bg)"><div class="l"><b>Jami daromad</b><span>${p.referrals_count} ta taklif</span></div><div class="r">${fmt(p.referral_earned)} so'm</div></div>`
       + (d.refs.length ? d.refs.map((r) => `<div class="list-i" data-open-user="${r.telegram_id}" style="cursor:pointer"><div class="l">${who(r)}</div><div class="r">${fmt(r.total_bonus)} so'm</div></div>`).join('') : emptyState("Hali hech kimni taklif qilmagan"));
   }
   $('#dbody').innerHTML = `<div class="dh">${avatar({ ...p }, 'lg')}<div><h2>${esc(fullName(p))}</h2><div class="muted">${p.username ? '@' + esc(p.username) : 'username yo\'q'} ${u.is_blocked ? '<span class="tag bad">bloklangan</span>' : ''}${u.is_admin ? '<span class="tag acc">admin</span>' : ''}</div></div></div>
-    <div class="dstats"><div class="dstat"><span>Balans</span><b>${fmt(p.balance_uzs)}</b></div><div class="dstat"><span>Xaridlar</span><b>${p.purchases_count}</b></div><div class="dstat"><span>Referal</span><b>${p.referrals_count}</b></div></div>
+    <div class="dstats"><div class="dstat"><span>Balans (so'm)</span><b>${fmt(p.balance_uzs)}</b></div><div class="dstat star"><span>Stars hisob</span><b>⭐ ${fmt(p.balance_stars)}</b></div><div class="dstat"><span>Xaridlar</span><b>${p.purchases_count}</b></div><div class="dstat"><span>Referal</span><b>${p.referrals_count}</b></div></div>
     <div class="tabs">${tabs.map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-dtab="${k}">${l}</button>`).join('')}</div><div class="dsec">${body}</div>`;
 }
 
@@ -607,6 +612,11 @@ async function watchBroadcast() {
 }
 
 // ---------- events ----------
+document.addEventListener('change', (e) => {
+  if (e.target.id !== 'balcur') return;
+  const x = e.target.value === 'XTR'; $('#quickUzs').hidden = x; $('#quickXtr').hidden = !x;
+  $('#balform').delta.placeholder = x ? '+100 yoki -50 (Stars)' : '+50000 yoki -20000';
+});
 document.addEventListener('click', async (e) => {
   const t = e.target;
   let x;
@@ -647,6 +657,11 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-copy]'))) { try { await navigator.clipboard.writeText(x.dataset.copy); toast('Nusxalandi'); } catch { toast(x.dataset.copy); } return; }
   if ((x = t.closest('[data-open-user]'))) { e.preventDefault(); return act(() => openUser(x.dataset.openUser)); }
   if ((x = t.closest('[data-dtab]'))) { dstate.tab = x.dataset.dtab; return renderDrawer(); }
+  if ((x = t.closest('[data-rtopup]'))) {
+    if (!(await confirmDlg('Stars qaytarilsinmi?', "Stars mijozning Telegram hisobiga qaytariladi va Stars hisobidan ayiriladi. Faqat mijozda yetarli Stars bo'lsa mumkin.", 'Qaytarish', true))) return;
+    if (await act(() => api(`/users/${dstate.id}/topup-refund`, { tx: x.dataset.rtopup }), 'Qaytarildi')) openUser(dstate.id, 'balance');
+    return;
+  }
   if ((x = t.closest('[data-quick]'))) { const f = $('#balform'); f.delta.value = x.dataset.quick; f.delta.focus(); return; }
   if ((x = t.closest('[data-fmt]'))) {
     const ta = $('#bText'); const tag = x.dataset.fmt; const [a, b] = [ta.selectionStart, ta.selectionEnd];
@@ -691,7 +706,7 @@ document.addEventListener('submit', async (e) => {
   const fd = Object.fromEntries(new FormData(f));
   if (f.id === 'pform') { await saveEditor(f); return; }
   if (f.id === 'balform') {
-    const r = await act(() => api(`/users/${f.dataset.uid}/balance`, { delta: fd.delta, note: fd.note }), 'Balans yangilandi');
+    const r = await act(() => api(`/users/${f.dataset.uid}/balance`, { delta: fd.delta, note: fd.note, cur: fd.cur }), 'Balans yangilandi');
     if (r) openUser(f.dataset.uid, 'info');
   } else if (f.id === 'grantform') {
     if (!(await confirmDlg('Plagin sovg\'a qilinsinmi?', 'Fayl bepul beriladi va foydalanuvchiga botda yuboriladi.', 'Berish'))) return;

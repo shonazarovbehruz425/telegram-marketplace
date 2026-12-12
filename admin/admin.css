@@ -314,3 +314,6 @@ select{appearance:auto}
 #bPrevMedia:empty{display:none}#bPrevMedia{max-width:340px;margin-bottom:4px}
 .bmedia{display:block;width:100%;max-height:320px;object-fit:cover;border-radius:14px 14px 4px 4px;background:#000}
 .bdoc{display:flex;gap:10px;align-items:center;padding:14px;background:var(--elev2);font-size:13px;word-break:break-all;object-fit:initial}
+
+.dstats{grid-template-columns:repeat(4,1fr)}.dstat.star{background:var(--warn-bg);border-color:transparent}.starv{color:var(--warn)}
+@media(max-width:520px){.dstats{grid-template-columns:repeat(2,1fr)}}
