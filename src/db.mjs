@@ -40,6 +40,44 @@ export async function createDb(conn) {
       'pkg_key TEXT', 'pkg_size BIGINT', 'pkg_sha256 TEXT', 'pkg_name TEXT', 'preview_key TEXT', 'preview_size BIGINT', 'poster_key TEXT',
       'aspect REAL', 'format TEXT', 'custom BOOLEAN NOT NULL DEFAULT FALSE', 'updated_at TIMESTAMPTZ NOT NULL DEFAULT now()',
     ]) await query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS ${col}`);
+
+    // ---- Stars wallet (same as db/schema.sql) ----
+    await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_stars BIGINT NOT NULL DEFAULT 0');
+    await query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'users'::regclass AND conname = 'users_stars_nonneg') THEN
+        ALTER TABLE users ADD CONSTRAINT users_stars_nonneg CHECK (balance_stars >= 0);
+      END IF; END $$`);
+    await query(`ALTER TABLE balance_tx ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'UZS'`);
+    await query('ALTER TABLE balance_tx ADD COLUMN IF NOT EXISTS charge_id TEXT');
+    await query('CREATE UNIQUE INDEX IF NOT EXISTS balance_tx_charge_uidx ON balance_tx (charge_id) WHERE charge_id IS NOT NULL');
+    await query('CREATE INDEX IF NOT EXISTS balance_tx_cur_idx ON balance_tx (currency, type)');
+    await query(`CREATE OR REPLACE FUNCTION credit_stars(
+      p_user BIGINT, p_delta BIGINT, p_type TEXT, p_order BIGINT DEFAULT NULL, p_note TEXT DEFAULT NULL, p_charge TEXT DEFAULT NULL
+    ) RETURNS BIGINT LANGUAGE plpgsql AS $$
+    DECLARE v_new BIGINT;
+    BEGIN
+      UPDATE users SET balance_stars = balance_stars + p_delta, updated_at = now()
+       WHERE telegram_id = p_user AND balance_stars + p_delta >= 0
+       RETURNING balance_stars INTO v_new;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'insufficient stars or unknown user %', p_user USING ERRCODE = 'P0001';
+      END IF;
+      INSERT INTO balance_tx (user_id, delta, balance_after, type, order_id, note, currency, charge_id)
+      VALUES (p_user, p_delta, v_new, p_type, p_order, p_note, 'XTR', p_charge);
+      RETURN v_new;
+    END $$`);
+    // the view gains balance_stars as its LAST column (CREATE OR REPLACE cannot reorder columns)
+    await query(`CREATE OR REPLACE VIEW user_overview AS
+      SELECT u.telegram_id, u.first_name, u.last_name, u.username, u.phone, u.phone_verified,
+             u.balance_uzs, u.referral_code, u.referred_by, u.created_at, u.last_seen,
+             (SELECT count(*) FROM referrals r WHERE r.referrer_id = u.telegram_id)                      AS referrals_count,
+             (SELECT COALESCE(sum(r.total_bonus), 0)::BIGINT FROM referrals r WHERE r.referrer_id = u.telegram_id) AS referral_earned,
+             (SELECT count(*) FROM orders o WHERE o.user_id = u.telegram_id AND o.status = 'paid')         AS purchases_count,
+             (SELECT string_agg(p.name, ', ' ORDER BY o.paid_at)
+                FROM orders o JOIN products p ON p.id = o.product_id
+               WHERE o.user_id = u.telegram_id AND o.status = 'paid')                                      AS purchased_plugins,
+             u.balance_stars
+      FROM users u`);
   }
 
   const ensureUser = (q, id) => q('INSERT INTO users (telegram_id, first_name) VALUES ($1, $2) ON CONFLICT (telegram_id) DO NOTHING', [id, '']);
