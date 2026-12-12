@@ -50,7 +50,7 @@ export function createBot({ db, tg, core, env }) {
 
   function catalogPage(page, userId) {
     const all = core.products();
-    if (!all.length) return { text: '📦 Katalog hozircha bo\'sh. Tez orada yangi plaginlar qo\'shiladi.', markup: { inline_keyboard: [] } };
+    if (!all.length) return { text: '📦 Katalog hozircha bo\'sh. Tez orada yangi plaginlar qo\'shiladi.', markup: { inline_keyboard: [[{ text: '⬅️ Orqaga', callback_data: 'home' }]] } };
     const pages = Math.max(1, Math.ceil(all.length / PAGE));
     page = Math.min(Math.max(0, page), pages - 1);
     const slice = all.slice(page * PAGE, page * PAGE + PAGE);
@@ -62,6 +62,7 @@ export function createBot({ db, tg, core, env }) {
     rows.push(nav);
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: base } }]);
+    rows.push([{ text: '⬅️ Orqaga', callback_data: 'home' }]);
     return { text: `📦 <b>Plaginlar katalogi</b> (${all.length} ta)\nBirini tanlang - namuna videosi va narxi ko'rsatiladi.`, markup: { inline_keyboard: rows } };
   }
 
@@ -79,13 +80,21 @@ export function createBot({ db, tg, core, env }) {
     return send(chatId, `🧾 <b>Xaridlaringiz</b> (${paid.length})\nFaylni qayta olish uchun tanlang:`, { reply_markup: { inline_keyboard: rows } });
   }
 
-  async function sendStart(msg) {
+  function homeView(firstName) {
     const base = core.httpsUrl();
     const rows = [];
     if (base) rows.push([{ text: '🛒 Do\'konni ochish', web_app: { url: base } }]);
     rows.push([{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '🧾 Xaridlarim', callback_data: 'my' }]);
     const n = core.products().length;
-    await send(msg.chat.id, `Salom, <b>${esc(msg.from.first_name)}</b>! 👋\n\n🎬 Bu yerda <b>${n} ta AI video plagini</b> sotiladi (Claude, Codex, Antigravity va boshqalar uchun).\nHar bir plagin uchun <b>namuna video</b> bor - ko'rib, ishonch hosil qilib sotib oling.\n\n⭐ Telegram Stars yoki 💳 karta orqali to'lang - fayl darhol yuboriladi.`, { reply_markup: { inline_keyboard: rows } });
+    return {
+      text: `Salom, <b>${esc(firstName)}</b>! 👋\n\n🎬 Bu yerda <b>${n} ta AI video plagini</b> sotiladi (Claude, Codex, Antigravity va boshqalar uchun).\nHar bir plagin uchun <b>namuna video</b> bor - ko'rib, ishonch hosil qilib sotib oling.\n\n⭐ Telegram Stars yoki 💳 karta orqali to'lang - fayl darhol yuboriladi.`,
+      markup: { inline_keyboard: rows },
+    };
+  }
+
+  async function sendStart(msg) {
+    const v = homeView(msg.from.first_name);
+    await send(msg.chat.id, v.text, { reply_markup: v.markup });
   }
 
   // ---------- admin ----------
@@ -249,6 +258,12 @@ export function createBot({ db, tg, core, env }) {
     const [kind, arg] = [cb.data.split(':')[0], cb.data.slice(cb.data.indexOf(':') + 1)];
 
     if (cb.data === 'noop') return answer(cb.id);
+    if (cb.data === 'home') {
+      await answer(cb.id);
+      const v = homeView(cb.from.first_name);
+      if (cb.message?.text) return tgSafe('editMessageText', { chat_id: chat, message_id: cb.message.message_id, text: v.text, parse_mode: 'HTML', reply_markup: v.markup });
+      return send(chat, v.text, { reply_markup: v.markup });
+    }
     if (cb.data === 'my') { await answer(cb.id); return sendPurchases(chat, uid); }
     const m = cb.message;
     const deletable = !!(m && (m.video || m.invoice));
