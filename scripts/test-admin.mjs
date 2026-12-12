@@ -484,6 +484,20 @@ ok('broadcast attachments (validation, caption, file_id reuse, long text split)'
   assert.equal(core.product('temp-plugin'), null);
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(await storage.head(kZ2), null, 'files of a deleted product are removed');
+  // unfinished checkouts (pending / cancelled / rejected) must NOT block deleting; paid or waiting-for-review orders must
+  {
+    const kZ3 = await upload('package', 'tmp3.zip', zipBytes), kM3 = await upload('preview', 'tmp3.mp4', mp4Bytes), kP3 = await upload('poster', 'tmp3.jpg', jpgBytes);
+    assert.equal((await call('/products', { ...body, id: 'temp-three', package_key: kZ3, preview_key: kM3, poster_key: kP3 })).status, 200);
+    await db.createOrder(2002, 'temp-three', 'stars', 100, 'XTR', 'pending');
+    const oc = await db.createOrder(2002, 'temp-three', 'card', 100, 'UZS', 'awaiting_receipt'); await db.setStatus(oc, 'cancelled');
+    const ow = await db.createOrder(1001, 'temp-three', 'card', 100, 'UZS', 'awaiting_receipt'); await db.setReceipt(ow, 'rf', 'photo');
+    const blocked = await call('/products/temp-three/delete', {});
+    assert.equal(blocked.status, 409); assert.match(blocked.body.error, /1 ta chek tekshiruvi kutilmoqda/, 'says exactly why');
+    await db.setStatus(ow, 'rejected');
+    assert.equal((await call('/products/temp-three/delete', {})).status, 200, 'only unfinished checkouts left -> deletable');
+    assert.equal(core.product('temp-three'), null);
+    assert.equal(Number((await conn.query(`SELECT count(*) AS c FROM orders WHERE product_id = 'temp-three'`))[0].c), 0, 'their dead orders are gone');
+  }
   ok('archive, delete (blocked when sold, files cleaned otherwise)');
 }
 

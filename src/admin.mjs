@@ -401,7 +401,10 @@ export function createAdmin({ db, core, tg, env, root }) {
       const p = db.getProduct(m[1]);
       if (!p) return json(res, 404, { error: 'Mahsulot topilmadi' });
       const r = await db.deleteProduct(m[1]);
-      if (r.error) return json(res, 409, { error: "Bu mahsulot sotilgan (buyurtmalar bor), o'chirib bo'lmaydi. Uni \"Sotuvda\" kalitini o'chirib yashiring." });
+      if (r.error) {
+        const why = [r.sold ? `${r.sold} ta to'langan/qaytarilgan buyurtma` : '', r.waiting ? `${r.waiting} ta chek tekshiruvi kutilmoqda` : ''].filter(Boolean).join(' va ');
+        return json(res, 409, { error: `Bu mahsulotni o'chirib bo'lmaydi${why ? `: ${why} bor` : ''}. Mijozlar sotib olgan faylni qayta yuklab olishi uchun u saqlanadi. "Sotuvda" kalitini o'chirib yashiring.` });
+      }
       for (const k of [p.pkg_key, p.preview_key, p.poster_key]) if (k) await core.storage.remove(k);
       return json(res, 200, { ok: true });
     }

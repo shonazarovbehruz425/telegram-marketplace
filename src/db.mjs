@@ -276,9 +276,21 @@ export async function createDb(conn) {
       await query(`UPDATE products SET ${sets.join(', ')}, updated_at = now() WHERE id = $1`, vals);
       await reload();
     },
+    // Deleting is blocked only by real money / ownership: paid or refunded orders (incl. gifts) and receipts waiting for review.
+    // Unfinished checkouts (pending, cancelled, rejected) carry nothing of value and are removed together with the product.
     async deleteProduct(id) {
-      if (Number((await query('SELECT count(*) AS c FROM orders WHERE product_id = $1', [id]))[0].c) > 0) return { error: 'has_orders' };
-      await query('DELETE FROM products WHERE id = $1', [id]);
+      const c = (await query(`SELECT
+        count(*) FILTER (WHERE status IN ('paid','refunded')) AS sold,
+        count(*) FILTER (WHERE status IN ('review','awaiting_receipt')) AS waiting FROM orders WHERE product_id = $1`, [id]))[0];
+      const sold = Number(c.sold), waiting = Number(c.waiting);
+      if (sold || waiting) return { error: 'has_orders', sold, waiting };
+      try {
+        await tx(async (q) => {
+          await q(`DELETE FROM downloads WHERE product_id = $1`, [id]);
+          await q(`DELETE FROM orders WHERE product_id = $1 AND status IN ('pending','cancelled','rejected')`, [id]);
+          await q('DELETE FROM products WHERE id = $1', [id]);
+        });
+      } catch (e) { if (e.code === '23503') return { error: 'has_orders', sold: 0, waiting: 0 }; throw e; }
       await reload();
       return { ok: true };
     },
