@@ -20,6 +20,7 @@ const tg = {
     if (method === 'getMe') return { username: 'testbot' };
     if (method === 'sendVideo') return { message_id: 1, video: { file_id: 'vid_' + params.chat_id } };
     if (method === 'sendDocument') return { message_id: 1, document: { file_id: 'doc_' + params.chat_id } };
+    if (method === 'editMessageMedia') return globalThis.__failEdit ? null : { message_id: params.message_id, document: { file_id: 'edoc_' + params.chat_id } };
     if (method === 'createInvoiceLink') return 'https://t.me/$inv';
     return { message_id: 1 };
   },
@@ -96,6 +97,35 @@ ok('Xaridlarim edits in place (back -> home / profile)');
   await msg(alice, '/about');
   assert.ok(sent(1001, /Plagin nima\?/));
   ok('"Plagin nima?" button + /about explain what a plugin is');
+}
+
+// 3d. purchases list: pressing a plugin edits THAT message into the file (no new message)
+{
+  const bought = await db.userPaid(1001);
+  if (!bought.length) { const oid = await db.createOrder(1001, 'polystory', 'grant', 0, 'XTR', 'pending'); await core.completeOrder(oid, null); }
+  const mine = (await db.userPaid(1001))[0];
+  clear();
+  await cbq(alice, 'my', { message_id: 120, chat: { id: 1001 }, text: 'menu' });
+  const list = log.find((l) => l.method === 'editMessageText' && l.params.message_id === 120);
+  assert.ok(list.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === `dm:${mine.id}`), 'list buttons edit in place');
+  clear();
+  await cbq(alice, `dm:${mine.id}`, { message_id: 120, chat: { id: 1001 }, text: 'list' });
+  const em = log.find((l) => l.method === 'editMessageMedia');
+  assert.ok(em && em.params.message_id === 120 && em.params.media.type === 'document', 'the list message becomes the file');
+  assert.match(em.params.media.caption, /To'lov qabul qilindi/);
+  assert.ok(em.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'mb'), 'back button on the file card');
+  assert.ok(!log.some((l) => l.method === 'sendDocument' || l.method === 'sendMessage'), 'no new message was sent');
+  // back from the file card: it is replaced by a fresh list
+  clear();
+  await cbq(alice, 'mb', { message_id: 120, chat: { id: 1001 }, document: { file_id: 'x' } });
+  assert.ok(log.some((l) => l.method === 'deleteMessage' && l.params.message_id === 120));
+  assert.ok(sent(1001, /Xaridlaringiz/));
+  // if Telegram refuses to edit, the file is still delivered as a new message
+  globalThis.__failEdit = true; clear();
+  await cbq(alice, `dm:${mine.id}`, { message_id: 121, chat: { id: 1001 }, text: 'list' });
+  globalThis.__failEdit = false;
+  assert.ok(log.some((l) => l.method === 'sendDocument' && l.params.chat_id === 1001), 'fallback: new message with the file');
+  ok('Xaridlarim: plugin button edits the list message into the file; fallback to a new message');
 }
 
 // 4. bob joins via alice's link -> alice notified

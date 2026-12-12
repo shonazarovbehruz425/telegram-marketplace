@@ -93,7 +93,7 @@ export function createBot({ db, tg, core, env }) {
   async function purchasesView(userId, back = 'home') {
     const paid = await db.userPaid(userId);
     if (!paid.length) return { text: '🧾 <b>Xaridlaringiz</b>\n<i>Sizda hali xaridlar yo\'q.</i>', markup: { inline_keyboard: [[{ text: '📦 Katalog', callback_data: 'pg:0' }], backRow(back)] } };
-    const rows = paid.map((o) => [{ text: `⬇️ ${core.product(o.product_id)?.name || o.product_id}`, callback_data: `dl:${o.id}` }]);
+    const rows = paid.map((o) => [{ text: `⬇️ ${core.product(o.product_id)?.name || o.product_id}`, callback_data: `dm:${o.id}` }]);
     rows.push(backRow(back));
     return { text: `🧾 <b>Xaridlaringiz</b> · ${paid.length} ta\n<i>Faylni qayta olish uchun tanlang:</i>`, markup: { inline_keyboard: rows } };
   }
@@ -454,6 +454,20 @@ export function createBot({ db, tg, core, env }) {
       if (await db.paidOrderFor(uid, p.id)) return answer(cb.id, 'Siz allaqachon sotib olgansiz', true);
       await answer(cb.id);
       return send(chat, core.cardInstructions(await core.cardOrderFor(uid, p.id)), { reply_markup: { inline_keyboard: [backRow(`p:${p.id}`)] } });
+    }
+    // purchases list: the pressed message itself turns into the file (no new message at the bottom)
+    if (kind === 'dm') {
+      const o = await db.getOrder(Number(arg));
+      if (!o || o.user_id !== uid || o.status !== 'paid') return answer(cb.id, 'Topilmadi', true);
+      await answer(cb.id, 'Yuklanmoqda...');
+      return core.deliver(o, m ? { edit: { chat_id: chat, message_id: m.message_id } } : {});
+    }
+    // back from that file card to the list (a file message cannot become text, so it is replaced)
+    if (cb.data === 'mb') {
+      await answer(cb.id);
+      if (m?.text) return editOrSend(cb, await purchasesView(uid));
+      if (m) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
+      return sendPurchases(chat, uid);
     }
     if (kind === 'dl') {
       const o = await db.getOrder(Number(arg));
