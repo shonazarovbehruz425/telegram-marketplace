@@ -76,6 +76,8 @@ function filtered() {
 }
 // video shape: 9:16 (0.5625) ... 16:9 (1.778) ... 4:3 (1.333); clamped so extreme files still fit the layout
 const clampAr = (a) => Math.min(2.2, Math.max(0.5625, Number(a) || 1.7778));
+// fancy Unicode names (bold math letters, underline marks...) show as empty boxes in some fonts: plain text instead
+const clean = (s) => String(s ?? '').normalize('NFKC').replace(/[̀-ͯ⃐-⃿]/g, '');
 const hue = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
 const avatar = (p) => `<span class="yt-av" style="background:hsl(${hue(p.category)} 75% 72%)">${esc((p.name.trim()[0] || 'P').toUpperCase())}</span>`;
 
@@ -116,7 +118,7 @@ function viewMine() {
 }
 function viewProfile() {
   const m = state.me; const r = m.referral || {};
-  return `<section class="sec"><div class="sec-h"><h2>Profil</h2><span>${esc(state.user?.name || '')}</span></div></section>
+  return `<section class="sec"><div class="sec-h"><h2>Profil</h2><span>${esc(clean(state.user?.name))}</span></div></section>
     <article class="card glass"><span class="sub">BALANS</span><div class="stat-big tnum">${fmt(m.balance)} <small style="font:700 14px var(--f-body)">so'm</small></div>
       <div><div class="kv"><span>Telefon</span><b>${m.phone ? esc(m.phone) + (m.phone_verified ? ' ✓' : '') : 'ulanmagan'}</b></div>
       <div class="kv"><span>Xaridlar</span><b class="tnum">${owned().length} ta</b></div></div>
@@ -125,7 +127,32 @@ function viewProfile() {
       <div class="kv"><span>Taklif qilinganlar</span><b class="tnum">${r.count || 0}</b></div><div class="kv"><span>Daromad</span><b class="tnum">${fmt(r.earned || 0)} so'm</b></div>
       <p class="note">Do'stingiz havolangiz orqali plagin sotib olsa, balansingizga ${r.percent ?? 10}% tushadi. Balans bilan keyingi plaginlarni sotib olasiz.</p>
       <div class="reflink">${esc(r.link || '')}</div>
-      <div class="row-btns"><button class="btn-glass" data-copy>${ic('copy', 'sm')}Nusxalash</button><button class="btn-ink" data-share>${ic('share', 'sm')}Ulashish</button></div></article>`;
+      <div class="row-btns"><button class="btn-glass" data-copy>${ic('copy', 'sm')}Nusxalash</button><button class="btn-ink" data-share>${ic('share', 'sm')}Ulashish</button></div></article>
+    ${faqHtml()}`;
+}
+
+// ---------- FAQ (profile) ----------
+const faqItems = () => {
+  const pct = state.me.referral?.percent ?? 10;
+  return [
+    ['Plagin nima?', "Plagin - AI agentingizga (Claude, Codex, Antigravity va boshqalar) qo'shiladigan tayyor qo'shimcha. U agentga yangi qobiliyat beradi, masalan bitta buyruq bilan to'liq video yasash."],
+    ["Sotib olgan plaginni qanday o'rnataman?", "Sotib olgach fayl (ZIP) botga keladi. Uni oching va ichidagi INSTALL.md (yoki README.md) faylini AI agentingizga ko'rsating - u o'zi o'rnatadi."],
+    ['Qaysi AI agentlar bilan ishlaydi?', "Claude (Code va Desktop), Codex, Antigravity va shunga o'xshash AI agentlar bilan. Har bir plaginning o'rnatish ko'rsatmasi ZIP ichida."],
+    ["To'lovni qanday qilaman?", "Uch usul bor: Telegram Stars (Telegram ichida, fayl darhol keladi), balans bilan (agar balansingiz yetsa) va karta orqali (chek yuborasiz, admin tasdiqlaydi)."],
+    ["Karta bilan to'lasam fayl qachon keladi?", "Chek rasmini botga yuborganingizdan keyin admin tekshirib tasdiqlaydi, odatda bir necha daqiqa. To'lov 2 soat ichida qilinmasa, buyurtma avtomatik bekor qilinadi va botda xabar keladi."],
+    ["To'lov ID nima?", "Har bir to'lovning o'z ID'si bor (masalan P-7K3F9Q2M). U botda ko'rsatiladi. Karta o'tkazmasi izohiga yozing va muammo bo'lsa shu ID bilan murojaat qiling."],
+    ["Faylni yo'qotib qo'ysam nima qilaman?", "Hech narsa yo'qolmaydi. \"Xaridlar\" bo'limidan istalgan payt faylni qayta yuklab olasiz yoki botga qayta yuborasiz."],
+    ['Referal dasturi qanday ishlaydi?', `Profildagi havolangizni do'stlaringizga yuboring. Ular shu havola orqali kirib plagin sotib olsa, balansingizga ${pct}% bonus tushadi. Balans bilan keyingi plaginlarni sotib olasiz.`],
+    ["Balansimni qanday to'ldiraman?", "Hozircha balans referal bonuslari bilan to'ladi. Qo'shimcha to'ldirish kerak bo'lsa, do'kon administratori balansingizga qo'lda qo'shadi."],
+    ['Long, Shorts va Moslashuvchan nima?', "Long - uzun, yotiq (16:9) videolar yasaydigan plaginlar. Shorts - qisqa, tik (9:16) videolar uchun. Moslashuvchan - ikkala formatda ham ishlaydi. Karta ustidagi belgi namuna videoning nisbatini ham ko'rsatadi."],
+    ['Namuna video nima uchun?', "Har bir plaginning namuna videosi aynan shu plagin yordamida yasalgan. Sotib olishdan oldin natijani ko'rasiz."],
+    ['Telefon raqamim nima uchun kerak?', "Ixtiyoriy. Buyurtma va yordam uchun kerak bo'lishi mumkin, uni faqat do'kon administratori ko'radi."],
+  ];
+};
+function faqHtml() {
+  return `<section class="faq-sec"><div class="faq-h"><span class="faq-ic">${ic('help')}</span><h3>Ko'p so'raladigan savollar</h3></div>
+    ${faqItems().map(([q, a], i) => `<div class="faq"><button class="faq-q" data-faq="${i}" aria-expanded="false"><span>${esc(q)}</span>${ic('chev')}</button><div class="faq-a"><div><p>${esc(a)}</p></div></div></div>`).join('')}
+  </section>`;
 }
 
 function renderHeader() {
@@ -429,6 +456,12 @@ document.addEventListener('click', async (e) => {
     if (tg?.openTelegramLink) tg.openTelegramLink(u); else window.open(u, '_blank'); return;
   }
   if ((x = t.closest('[data-dbox]'))) { x.classList.toggle('open'); const m = x.querySelector('.more'); m.textContent = x.classList.contains('open') ? 'Kamroq' : "…ko'proq"; return; }
+  if ((x = t.closest('[data-faq]'))) {
+    const it = x.closest('.faq'); const open = !it.classList.contains('open');
+    $$('.faq.open').forEach((f) => { f.classList.remove('open'); f.querySelector('.faq-q').setAttribute('aria-expanded', 'false'); });
+    if (open) { it.classList.add('open'); x.setAttribute('aria-expanded', 'true'); setTimeout(() => it.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' }), 260); }
+    tg?.HapticFeedback?.selectionChanged(); return;
+  }
   if ((x = t.closest('[data-cat]'))) { state.cat = x.dataset.cat; renderList(); return; }
   if ((x = t.closest('[data-tab]'))) { e.preventDefault(); setTab(x.dataset.tab); return; }
   if (t.closest('#back')) { closeSheet(); return; }
