@@ -125,7 +125,7 @@ const noResult = () => emptyBox('search-off', _t('no_result'), _t('no_result_t')
 
 // ---------- views ----------
 // Long (landscape 16:9) plugins live in two slowly drifting rows, right -> left, looping for ever; everything else stays in the 2-column grid
-const LONG_W = 236, LONG_GAP = 12, LONG_SPEED = 28;   // px, px, px per second
+const LONG_W = 236, LONG_GAP = 12, LONG_SPEED = 19;   // px, px, px per second (slow drift)
 function longCard(p) {
   return `<article class="sh lg" data-open="${esc(p.id)}"><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async"><span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
     <div class="txt"><div class="fm"><i class="k-long">${esc(_t('kshort_long'))}</i><i class="mono">${p.aspect ? aspectText(p.aspect) : '16:9'}</i></div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)}</span></div></article>`;
@@ -139,7 +139,7 @@ function longRows(items) {
     const setW = list.length * (LONG_W + LONG_GAP);
     const k = Math.max(1, Math.ceil(560 / setW));          // one half must be wider than the screen, otherwise the loop would show a gap
     const half = list.map(longCard).join('').repeat(k);
-    const dur = Math.round((setW * k) / (LONG_SPEED - n * 4));   // the second row is a little slower
+    const dur = Math.round((setW * k) / (LONG_SPEED - n * 3));   // the second row is a little slower
     return `<div class="mq-track r${n + 1}" style="--dur:${dur}s">${half}${half.replace(/<article /g, '<article aria-hidden="true" ')}</div>`;
   };
   return `${head}<div class="mq">${rows.filter((r) => r.length).map((r, n) => track(r, n)).join('')}</div>`;
