@@ -77,7 +77,9 @@ function filtered() {
 // video shape: 9:16 (0.5625) ... 16:9 (1.778) ... 4:3 (1.333); clamped so extreme files still fit the layout
 const clampAr = (a) => Math.min(2.2, Math.max(0.5625, Number(a) || 1.7778));
 // fancy Unicode names (bold math letters, underline marks...) show as empty boxes in some fonts: plain text instead
-const clean = (s) => String(s ?? '').normalize('NFKC').replace(/[̀-ͯ⃐-⃿]/g, '');
+const clean = (s) => String(s ?? '').normalize('NFKC')
+  .replace(/([\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}])[\p{M}\p{Cf}]+/gu, '$1')   // decorations stuck to Latin/Cyrillic/Greek letters
+  .replace(/\p{M}{2,}/gu, '').replace(/\s+/g, ' ').trim();
 const hue = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
 const avatar = (p) => `<span class="yt-av" style="background:hsl(${hue(p.category)} 75% 72%)">${esc((p.name.trim()[0] || 'P').toUpperCase())}</span>`;
 
@@ -121,14 +123,19 @@ function viewProfile() {
   const u = state.user || {};
   const full = clean(`${u.name || ''} ${u.last_name || ''}`).trim() || 'Foydalanuvchi';
   const initial = (full.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
-  return `<article class="card glass me-card">
-      <div class="me-av" style="background:hsl(${hue(String(u.id || 0))} 70% 70%)"><span>${esc(initial)}</span>${u.photo ? `<img src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer" decoding="async">` : ''}</div>
-      <div class="me-t"><h2>${esc(full)}</h2>${u.username ? `<p class="me-un">@${esc(u.username)}</p>` : ''}
-        <button class="me-id tnum" data-copyid="${esc(u.id)}" title="Nusxalash">ID: ${esc(u.id)} ${ic('copy', 'sm')}</button></div></article>
-    <article class="card glass"><span class="sub">BALANS</span><div class="stat-big tnum">${fmt(m.balance)} <small style="font:700 14px var(--f-body)">so'm</small></div>
-      <div><div class="kv"><span>Telefon</span><b>${m.phone ? esc(m.phone) + (m.phone_verified ? ' ✓' : '') : 'ulanmagan'}</b></div>
-      <div class="kv"><span>Xaridlar</span><b class="tnum">${owned().length} ta</b></div></div>
-      ${m.phone ? '' : `<button class="btn-yellow btn-block" id="getPhone">${ic('phone', 'sm')}Raqamni ulashish</button>`}</article>
+  const digits = fmt(m.balance).length;   // long balances get a smaller font so they never overflow
+  return `<article class="card glass mecard">
+      <div class="me-top">
+        <div class="me-av" style="background:hsl(${hue(String(u.id || 0))} 70% 70%)"><span>${esc(initial)}</span>${u.photo ? `<img src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer" decoding="async">` : ''}</div>
+        <div class="me-t"><h2>${esc(full)}</h2>${u.username ? `<p class="me-un">@${esc(u.username)}</p>` : ''}
+          <button class="me-id tnum" data-copyid="${esc(u.id)}" title="Nusxalash">ID: ${esc(u.id)} ${ic('copy', 'sm')}</button></div>
+      </div>
+      <div class="me-bal ${digits > 10 ? 'long' : ''}"><div><span>BALANS</span><b class="tnum">${fmt(m.balance)} <small>so'm</small></b></div><span class="me-w">${ic('wallet')}</span></div>
+      <div class="me-tiles">
+        <div class="me-tile"><span>Telefon</span><b class="tnum">${m.phone ? `${esc(m.phone)}${m.phone_verified ? ' ✓' : ''}` : 'ulanmagan'}</b></div>
+        <div class="me-tile"><span>Xaridlar</span><b class="tnum">${owned().length} ta</b></div>
+      </div>
+      ${m.phone ? '' : `<button class="btn-yellow btn-sm btn-block" id="getPhone">${ic('phone', 'sm')}Raqamni ulashish</button>`}</article>
     <article class="card glass ref-card"><div class="ref-h"><h3>Referal dasturi</h3><span class="tag">${r.percent ?? 10}% bonus</span></div>
       <div class="ref-stats"><div><b class="tnum">${r.count || 0}</b><span>Taklif qilinganlar</span></div><div><b class="tnum">${fmt(r.earned || 0)} so'm</b><span>Daromad</span></div></div>
       <p class="ref-note">Do'stingiz havolangiz orqali plagin sotib olsa, balansingizga ${r.percent ?? 10}% tushadi.</p>

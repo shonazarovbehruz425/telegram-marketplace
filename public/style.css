@@ -382,3 +382,21 @@ body.lock{overflow:hidden}
 .ref-link code{flex:1;min-width:0;font:600 11.5px/16px var(--f-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ref-link button{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--ink);color:var(--yellow)}
 .ref-link button:active{transform:scale(.92)}
+
+/* ---------- one profile card: identity + balance + phone / purchases ---------- */
+.mecard{gap:12px;padding:14px}
+.me-top{display:flex;align-items:center;gap:14px}
+.mecard .me-av{width:68px;height:68px}
+.mecard .me-av span{font-size:26px}
+.mecard .me-t h2{font-size:20px;line-height:24px}
+.me-bal{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;border:2px solid var(--ink);border-radius:20px;background:var(--ink);color:#fff;box-shadow:3px 3px 0 rgba(13,13,13,.35)}
+.me-bal>div>span{display:block;font:700 11px/14px var(--f-body);letter-spacing:.12em;color:rgba(255,255,255,.65)}
+.me-bal b{display:block;margin-top:2px;font:800 clamp(26px,9vw,34px)/1.05 var(--f-head);letter-spacing:-.5px;color:var(--yellow)}
+.me-bal.long b{font-size:clamp(22px,7.4vw,28px)}
+.me-bal b small{font:700 13px var(--f-body);color:rgba(255,255,255,.8);letter-spacing:0}
+.me-w{flex:none;width:44px;height:44px;border-radius:14px;background:var(--yellow);color:var(--ink);display:grid;place-items:center}
+.me-w .ic{width:22px;height:22px}
+.me-tiles{display:grid;grid-template-columns:1.5fr 1fr;gap:8px}
+.me-tile{padding:8px 11px;border:1.5px solid var(--ink);border-radius:14px;background:rgba(255,255,255,.6);min-width:0}
+.me-tile span{display:block;font:600 11px/14px var(--f-body);color:var(--var)}
+.me-tile b{display:block;font:700 14px/19px var(--f-body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

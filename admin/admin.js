@@ -20,7 +20,9 @@ function ago(s) {
 const epoch = (v) => (typeof v === 'number' ? v : Math.floor(new Date(v).getTime() / 1000));
 const STATUS = { pending: 'Kutilmoqda', awaiting_receipt: 'Chek kutilmoqda', review: 'Tekshiruvda', paid: "To'langan", rejected: 'Rad etilgan', refunded: 'Qaytarilgan', cancelled: 'Bekor qilingan (2 soat)' };
 // fancy Unicode names (math/bold letters, combining underline) render as empty boxes in many fonts: show them as plain text
-const clean = (s) => String(s ?? '').normalize('NFKC').replace(/[\u0300-\u036f\u20d0-\u20ff]/g, '');
+const clean = (s) => String(s ?? '').normalize('NFKC')
+  .replace(/([\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}])[\p{M}\p{Cf}]+/gu, '$1')   // decorations stuck to Latin/Cyrillic/Greek letters
+  .replace(/\p{M}{2,}/gu, '').replace(/\s+/g, ' ').trim();
 const pid = (o) => `<code class="pid" data-copy="${esc(o.public_id)}" title="Nusxalash">${esc(o.public_id)}</code>`;
 const METHOD = { stars: ['star', 'Stars'], card: ['card', 'Karta'], balance: ['wallet', 'Balans'], grant: ['gift', "Sovg'a"] };
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
