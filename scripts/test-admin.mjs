@@ -140,6 +140,18 @@ assert.equal((await db.getOrder(oid3)).status, 'refunded');
 assert.equal((await call(`/orders/${oid}/refund`, {})).status, 409, 'card orders cannot be refunded here');
 ok('stars refund');
 
+// payment ID search + cancelled filter
+{
+  const o = await db.getOrder(oid);
+  const bySearch = await call('/orders?q=' + encodeURIComponent(o.public_id.toLowerCase()));
+  assert.equal(bySearch.body.total, 1); assert.equal(bySearch.body.rows[0].public_id, o.public_id);
+  const old = await db.createOrder(2002, 'chronicle-video', 'card', 240000, 'UZS', 'awaiting_receipt');
+  await db.setStatus(old, 'cancelled');
+  assert.equal((await call('/orders?status=cancelled')).body.total, 1);
+  assert.equal((await call('/orders?q=' + encodeURIComponent("' OR 1=1 --"))).body.total, 0);
+  ok('orders: search by payment ID, cancelled filter, injection-safe');
+}
+
 // products + settings
 assert.equal((await call('/products/stickman-studio', { price_stars: 700, price_uzs: 150000, active: true })).status, 200);
 assert.equal(db.getProduct('stickman-studio').price_stars, 700);

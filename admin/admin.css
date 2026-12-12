@@ -232,3 +232,5 @@ td.num,th.num{text-align:right}
 @media(max-width:900px){.toasts{bottom:84px;right:12px;left:12px;align-items:stretch}}
 .toast{display:flex;gap:10px;align-items:center;background:var(--elev2);border:1px solid var(--line2);box-shadow:var(--shadow);padding:11px 15px;border-radius:13px;animation:fade .2s;max-width:420px}
 .toast .ic{color:var(--ok)}.toast.err .ic{color:var(--bad)}.toast.err{border-color:color-mix(in srgb,var(--bad) 50%,transparent)}
+.pill.cancelled{background:var(--elev2);color:var(--dim)}
+.pid{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px;font-weight:700;letter-spacing:.02em;background:var(--acc-bg);color:var(--acc);padding:3px 8px;border-radius:8px;cursor:copy;white-space:nowrap}

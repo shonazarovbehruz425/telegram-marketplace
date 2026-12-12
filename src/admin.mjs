@@ -7,7 +7,7 @@ import { fmt } from './core.mjs';
 const BASE = '/telegram-plugin';
 const SESSION_TTL = 12 * 3600;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
-const STATUSES = ['pending', 'awaiting_receipt', 'review', 'paid', 'rejected', 'refunded'];
+const STATUSES = ['pending', 'awaiting_receipt', 'review', 'paid', 'rejected', 'refunded', 'cancelled'];
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const safeEq = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
@@ -131,7 +131,7 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (route === 'GET /orders') {
       const st = url.searchParams.get('status');
       const page = Math.max(1, int(url.searchParams.get('page')) || 1);
-      return json(res, 200, { ...(await db.adminOrders({ status: STATUSES.includes(st) ? st : null, limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
+      return json(res, 200, { ...(await db.adminOrders({ status: STATUSES.includes(st) ? st : null, q: url.searchParams.get('q') || '', limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
     }
     m = /^POST \/orders\/(\d+)\/(approve|reject|refund|redeliver)$/.exec(route);
     if (m) {

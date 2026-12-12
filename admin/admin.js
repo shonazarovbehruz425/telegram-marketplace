@@ -18,12 +18,15 @@ function ago(s) {
   return dt(s).slice(0, 8);
 }
 const epoch = (v) => (typeof v === 'number' ? v : Math.floor(new Date(v).getTime() / 1000));
-const STATUS = { pending: 'Kutilmoqda', awaiting_receipt: 'Chek kutilmoqda', review: 'Tekshiruvda', paid: "To'langan", rejected: 'Rad etilgan', refunded: 'Qaytarilgan' };
+const STATUS = { pending: 'Kutilmoqda', awaiting_receipt: 'Chek kutilmoqda', review: 'Tekshiruvda', paid: "To'langan", rejected: 'Rad etilgan', refunded: 'Qaytarilgan', cancelled: 'Bekor qilingan (2 soat)' };
+// fancy Unicode names (math/bold letters, combining underline) render as empty boxes in many fonts: show them as plain text
+const clean = (s) => String(s ?? '').normalize('NFKC').replace(/[\u0300-\u036f\u20d0-\u20ff]/g, '');
+const pid = (o) => `<code class="pid" data-copy="${esc(o.public_id)}" title="Nusxalash">${esc(o.public_id)}</code>`;
 const METHOD = { stars: ['star', 'Stars'], card: ['card', 'Karta'], balance: ['wallet', 'Balans'], grant: ['gift', "Sovg'a"] };
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
 const method = (m) => { const x = METHOD[m] || ['card', m]; return `<span class="muted" style="display:inline-flex;gap:6px;align-items:center">${ic(x[0])}${esc(x[1])}</span>`; };
 const money = (o) => (o.currency === 'XTR' ? `⭐ ${fmt(o.amount)}` : `${fmt(o.amount)} so'm`);
-const fullName = (r) => `${r.first_name || ''} ${r.last_name || ''}`.trim() || 'Nomsiz';
+const fullName = (r) => `${clean(r.first_name)} ${clean(r.last_name)}`.trim() || 'Nomsiz';
 const initials = (r) => (fullName(r).match(/[\p{L}\p{N}]/gu) || ['?']).slice(0, 2).join('');
 const avatar = (r, cls = '') => `<span class="av ${cls}" style="background:hsl(${(Number(r.telegram_id ?? r.user_id ?? 0) * 47) % 360} 55% 45%)">${esc(initials(r))}</span>`;
 const who = (r) => `<div class="who">${avatar({ ...r, telegram_id: r.telegram_id ?? r.user_id })}<div><b>${esc(fullName(r))}</b><span>${r.username ? '@' + esc(r.username) : 'ID ' + (r.telegram_id ?? r.user_id)}</span></div></div>`;
@@ -34,7 +37,7 @@ const TITLES = {
   broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', 'Karta rekvizitlari va referal dasturi'],
 };
 let view = 'dash';
-const st = { users: { q: '', page: 1 }, orders: { status: '', page: 1 } };
+const st = { users: { q: '', page: 1 }, orders: { status: '', page: 1, q: '' } };
 let productsCache = [];
 
 // ---------- infra ----------
@@ -243,7 +246,7 @@ function renderDrawer() {
       <form id="grantform" class="inline-form" data-uid="${id}"><select name="product">${productsCache.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select><button class="btn">${ic('gift')}Berish va yuborish</button></form>
       <h4>Holat</h4><button class="btn ${u.is_blocked ? 'good' : 'danger'}" data-block="${u.is_blocked ? 0 : 1}">${ic('ban')}${u.is_blocked ? 'Blokdan chiqarish' : 'Bloklash'}</button>`;
   } else if (tab === 'orders') {
-    body = d.orders.length ? d.orders.map((o) => `<div class="list-i"><div class="l"><b>${esc(o.product_name)}</b><span>#${o.id} · ${method(o.method)} · ${dt(o.created_at)}</span></div><div class="r">${money(o)}<small>${pill(o.status)}</small></div></div>`).join('') : emptyState("Buyurtma yo'q");
+    body = d.orders.length ? d.orders.map((o) => `<div class="list-i"><div class="l"><b>${esc(o.product_name)}</b><span>${pid(o)} · ${method(o.method)} · ${dt(o.created_at)}</span></div><div class="r">${money(o)}<small>${pill(o.status)}</small></div></div>`).join('') : emptyState("Buyurtma yo'q");
   } else if (tab === 'balance') {
     body = `<div class="list-i" style="background:var(--acc-bg)"><div class="l"><b>Hozirgi balans</b></div><div class="r" style="font-size:18px">${fmt(p.balance_uzs)} so'm</div></div>`
       + (d.tx.length ? d.tx.map((t) => `<div class="list-i"><div class="l"><b>${esc({ topup: "To'ldirish", referral: 'Referal bonus', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin' }[t.type] || t.type)}</b><span>${esc(t.note || '')} · ${dt(t.created_at)}</span></div><div class="r ${t.delta > 0 ? 'ok' : 'bad'}">${t.delta > 0 ? '+' : ''}${fmt(t.delta)}<small>qoldiq ${fmt(t.balance_after)}</small></div></div>`).join('') : emptyState("Harakat yo'q"));
@@ -258,8 +261,8 @@ function renderDrawer() {
 
 // ---------- orders ----------
 function ordersTable(rows) {
-  return `<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>#</th><th>Mijoz</th><th>Mahsulot</th><th>Usul</th><th class="num">Summa</th><th>Holat</th><th>Vaqt</th><th></th></tr></thead><tbody>
-  ${rows.map((o) => `<tr><td class="muted">#${o.id}</td><td class="click" data-open-user="${o.user_id}">${who(o)}</td><td>${esc(o.product_name)}</td><td>${method(o.method)}</td><td class="num"><b>${money(o)}</b></td><td>${pill(o.status)}</td><td class="muted" title="${dt(o.paid_at || o.created_at)}">${ago(o.paid_at || o.created_at)}</td>
+  return `<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>To'lov ID</th><th>Mijoz</th><th>Mahsulot</th><th>Usul</th><th class="num">Summa</th><th>Holat</th><th>Vaqt</th><th></th></tr></thead><tbody>
+  ${rows.map((o) => `<tr><td>${pid(o)}</td><td class="click" data-open-user="${o.user_id}">${who(o)}</td><td>${esc(o.product_name)}</td><td>${method(o.method)}</td><td class="num"><b>${money(o)}</b></td><td>${pill(o.status)}</td><td class="muted" title="${dt(o.paid_at || o.created_at)}">${ago(o.paid_at || o.created_at)}</td>
   <td><div class="row-act">${o.has_receipt ? `<button class="btn sm" data-receipt="${o.id}" title="Chekni ko'rish">${ic('image')}Chek</button>` : ''}
   ${o.status === 'review' ? `<button class="btn sm good" data-oact="approve:${o.id}" title="Tasdiqlash">${ic('check')}</button><button class="btn sm danger" data-oact="reject:${o.id}" title="Rad etish">${ic('x')}</button>` : ''}
   ${o.status === 'paid' ? `<button class="icon-btn sm" data-oact="redeliver:${o.id}" title="Faylni qayta yuborish">${ic('send')}</button>` : ''}
@@ -267,10 +270,13 @@ function ordersTable(rows) {
   </tbody></table></div></div>`;
 }
 async function orders(el) {
-  const { status, page } = st.orders;
-  const d = await api(`/orders?status=${encodeURIComponent(status)}&page=${page}`);
-  const filters = [['', 'Hammasi'], ['review', 'Tekshiruvda'], ['paid', "To'langan"], ['awaiting_receipt', 'Chek kutilmoqda'], ['pending', 'Kutilmoqda'], ['rejected', 'Rad etilgan'], ['refunded', 'Qaytarilgan']];
-  el.innerHTML = `<div class="toolbar"><div class="chips">${filters.map(([k, l]) => `<button data-ost="${k}" class="${k === status ? 'on' : ''}">${l}</button>`).join('')}</div></div>${ordersTable(d.rows)}${pager(d.page, d.total, d.per, 'orders')}`;
+  const { status, page, q } = st.orders;
+  const d = await api(`/orders?status=${encodeURIComponent(status)}&q=${encodeURIComponent(q)}&page=${page}`);
+  const filters = [['', 'Hammasi'], ['review', 'Tekshiruvda'], ['paid', "To'langan"], ['awaiting_receipt', 'Chek kutilmoqda'], ['pending', 'Kutilmoqda'], ['cancelled', 'Bekor qilingan'], ['rejected', 'Rad etilgan'], ['refunded', 'Qaytarilgan']];
+  el.innerHTML = `<div class="toolbar"><label class="gsearch grow" style="width:auto">${ic('search')}<input id="oq" placeholder="To'lov ID (P-XXXXXXXX), mijoz yoki ID" value="${esc(q)}" autocomplete="off"></label></div>
+    <div class="toolbar"><div class="chips">${filters.map(([k, l]) => `<button data-ost="${k}" class="${k === status ? 'on' : ''}">${l}</button>`).join('')}</div></div>${ordersTable(d.rows)}${pager(d.page, d.total, d.per, 'orders')}`;
+  const inp = $('#oq');
+  inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.orders = { ...st.orders, q: inp.value.trim(), page: 1 }; show('orders').then(() => { const n = $('#oq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });
 }
 
 // ---------- products ----------
@@ -333,7 +339,7 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-pg]'))) { const [k, p] = x.dataset.pg.split(':'); st[k].page = Math.max(1, Number(p)); return show(view); }
   if ((x = t.closest('[data-go]'))) return show(x.dataset.go);
   if ((x = t.closest('[data-seg]'))) { chartState.metric = x.dataset.seg; return renderChart(); }
-  if ((x = t.closest('[data-ost]'))) { st.orders = { status: x.dataset.ost, page: 1 }; return show('orders'); }
+  if ((x = t.closest('[data-ost]'))) { st.orders = { ...st.orders, status: x.dataset.ost, page: 1 }; return show('orders'); }
   if ((x = t.closest('[data-receipt]'))) { $('#lbimg').src = `${BASE}/api/receipt/${encodeURIComponent(x.dataset.receipt)}`; $('#lightbox').hidden = false; return; }
   if (t.closest('#lightbox')) { $('#lightbox').hidden = true; return; }
   if ((x = t.closest('[data-copy]'))) { try { await navigator.clipboard.writeText(x.dataset.copy); toast('Nusxalandi'); } catch { toast(x.dataset.copy); } return; }

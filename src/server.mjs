@@ -50,6 +50,7 @@ const admin = createAdmin({ db, core, tg, env, root });
 const server = createHttp({ db, core, bot, env, root, admin });
 const port = Number(env.PORT || 8787);
 server.listen(port, '0.0.0.0', () => console.log(`[http] listening on :${port}  products: ${core.products().length}`));
+if (env.NO_BOT !== '1') core.startSweeper(); // cancels unpaid orders after 2 hours and tells the customer
 (env.NO_BOT === '1' ? bot.init() : bot.start({ webhook: !!env.RENDER || env.WEBHOOK === '1' })).catch((e) => { console.error('[bot] fatal', e); process.exit(1); });
 
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => { try { await db.close?.(); } catch {} process.exit(0); });

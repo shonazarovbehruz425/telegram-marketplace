@@ -190,6 +190,65 @@ await msg(bob, '/addbalance 2002 999999');
 assert.equal((await db.getUser(2002)).balance_uzs, 0);
 ok('admin /user works, non-admin blocked');
 
+// 10b. unique payment IDs + 2-hour payment window
+{
+  const dave = U(4004, 'Dave', 'dave');
+  await msg(dave, '/start');
+  clear();
+  await cbq(dave, 'bc:geomap-video');
+  const instr = log.find((l) => /Karta orqali/.test(l.params.text || ''));
+  const cardPid = /<code>(P-[A-HJ-NP-Z2-9]{8})<\/code>/.exec(instr.params.text)[1];
+  assert.match(instr.params.text, /2 soat/); assert.match(instr.params.text, /avtomatik bekor/);
+  const cardOrder = await db.latestAwaiting(4004);
+  assert.equal(cardOrder.public_id, cardPid);
+  clear();
+  await cbq(dave, 'bs:geoglobe', { message_id: 8, chat: { id: 4004 }, video: {} });
+  const inv2 = log.find((l) => l.method === 'sendInvoice');
+  const starsOrder = await db.getOrder(Number(/^o:(\d+)$/.exec(inv2.params.payload)[1]));
+  assert.ok(inv2.params.description.includes(starsOrder.public_id) && /soat/.test(inv2.params.description), 'invoice shows the payment ID and the 2h window');
+  assert.notEqual(starsOrder.public_id, cardPid, 'every payment has its own ID');
+
+  // nothing is cancelled while the window is open; a receipt under review is never auto-cancelled
+  const rv = await db.createOrder(1001, 'reelforge', 'card', 300000, 'UZS', 'awaiting_receipt');
+  await db.setReceipt(rv, 'r', 'photo');
+  assert.equal((await core.sweepExpired()).length, 0);
+  await conn.query(`UPDATE orders SET created_at = now() - interval '2 hours 5 minutes' WHERE user_id IN (4004, 1001) AND status IN ('pending','awaiting_receipt','review')`);
+  clear();
+  const cancelled = await core.sweepExpired();
+  assert.equal(cancelled.length, 2, 'only the two unpaid orders are cancelled');
+  assert.equal((await db.getOrder(rv)).status, 'review', 'receipt under review is kept');
+  assert.equal((await db.getOrder(cardOrder.id)).status, 'cancelled');
+  const note = log.filter((l) => l.params.chat_id === 4004 && /Buyurtma bekor qilindi/.test(l.params.text || ''));
+  assert.equal(note.length, 2, 'customer is told about each cancellation');
+  assert.ok(note.some((l) => l.params.text.includes(cardPid)) && note.some((l) => l.params.text.includes(starsOrder.public_id)));
+  assert.ok(note[0].params.reply_markup.inline_keyboard.flat().some((b) => /^p:/.test(b.callback_data)), 'reorder button');
+
+  // paying a cancelled Stars invoice is refused with a clear message
+  clear();
+  await bot.handle({ update_id: ++uid, pre_checkout_query: { id: 'pq9', from: dave, currency: 'XTR', total_amount: starsOrder.amount, invoice_payload: `o:${starsOrder.id}` } });
+  const pc = log.find((l) => l.method === 'answerPreCheckoutQuery');
+  assert.equal(pc.params.ok, false); assert.match(pc.params.error_message, /bekor qilingan/);
+
+  // a receipt for the cancelled order is explained, not silently accepted
+  clear();
+  await msg(dave, '', { photo: [{ file_id: 'late' }] });
+  assert.ok(sent(4004, /bekor qilingan[\s\S]*admin bilan/), 'late receipt explained');
+
+  // coming back restarts the window; receipt may name the payment ID in its caption
+  await cbq(dave, 'bc:geomap-video');
+  const again = await db.latestAwaiting(4004);
+  assert.notEqual(again.public_id, cardPid, 'a cancelled order is never reused');
+  await conn.query(`UPDATE orders SET created_at = now() - interval '1 hour 58 minutes' WHERE id = ${again.id}`);
+  await cbq(dave, 'bc:geomap-video');
+  assert.equal((await db.latestAwaiting(4004)).id, again.id, 'open order is reused');
+  const age = (await conn.query(`SELECT extract(epoch from now() - created_at)::int AS s FROM orders WHERE id = ${again.id}`))[0].s;
+  assert.ok(age < 60, 'window restarted on return');
+  clear();
+  await msg(dave, '', { photo: [{ file_id: 'ph9' }], caption: `to'lov ${again.public_id}` });
+  assert.ok(sent(9001, new RegExp(again.public_id)), 'admin sees the payment ID on the receipt');
+  ok('unique payment IDs; 2h expiry cancels, notifies customer, blocks late payment');
+}
+
 // 11. blocked users are ignored
 await msg(admin, '/ban 2002');
 clear();

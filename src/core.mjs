@@ -4,6 +4,8 @@ import path from 'node:path';
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 export const fmt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const DOC_LIMIT = 49 * 1024 * 1024;
+export const ORDER_TTL_SEC = 2 * 60 * 60; // unpaid orders are cancelled after 2 hours
+const ORDER_TTL_TEXT = '2 soat';
 
 export function createCore({ db, tg, env, root, r2 = null }) {
   const catalog = JSON.parse(fs.readFileSync(path.join(root, 'catalog.json'), 'utf8')).products;
@@ -85,7 +87,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
   async function starsOrderFor(userId, productId) {
     const p = product(productId);
     const open = await db.openStarsOrder(userId, productId);
-    if (open && open.amount === p.price_stars) return open;
+    if (open && open.amount === p.price_stars) { await db.renewOrder(open.id); return open; }
     const id = await db.createOrder(userId, productId, 'stars', p.price_stars, 'XTR', 'pending');
     return db.getOrder(id);
   }
@@ -94,7 +96,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
     const p = product(order.product_id);
     return {
       title: p.name.slice(0, 32),
-      description: `${p.tagline}`.slice(0, 255),
+      description: `${p.tagline}\n🆔 To'lov ID: ${order.public_id}\n⏳ ${ORDER_TTL_TEXT} ichida to'lang, aks holda bekor qilinadi.`.slice(0, 255),
       payload: `o:${order.id}`,
       currency: 'XTR',
       prices: [{ label: `${p.name} v${p.version}`.slice(0, 32), amount: order.amount }],
@@ -109,14 +111,35 @@ export function createCore({ db, tg, env, root, r2 = null }) {
   async function cardOrderFor(userId, productId) {
     const p = product(productId);
     const open = await db.latestAwaiting(userId);
-    if (open && open.product_id === productId && open.amount === p.price_uzs) return open;
+    if (open && open.product_id === productId && open.amount === p.price_uzs) { await db.renewOrder(open.id); return open; }
     const id = await db.createOrder(userId, productId, 'card', p.price_uzs, 'UZS', 'awaiting_receipt');
     return db.getOrder(id);
   }
 
   function cardInstructions(order) {
     const p = product(order.product_id);
-    return `💳 <b>Karta orqali to'lov</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i>\n💰 Summa: <b>${fmt(order.amount)} so'm</b>\n🧾 Buyurtma: <b>#${order.id}</b>\n\n<blockquote>${esc(cardText())}</blockquote>\n\n<b>Qanday to'lanadi:</b>\n1️⃣ Kartaga <b>${fmt(order.amount)} so'm</b> o'tkazing\n2️⃣ <b>Chek rasmini</b> shu chatga yuboring\n3️⃣ Admin tasdiqlaydi - fayl avtomatik keladi\n\n<i>Odatda bir necha daqiqa ketadi.</i>`;
+    return `💳 <b>Karta orqali to'lov</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i>\n💰 Summa: <b>${fmt(order.amount)} so'm</b>\n🆔 To'lov ID: <code>${order.public_id}</code>\n\n<blockquote>${esc(cardText())}</blockquote>\n\n<b>Qanday to'lanadi:</b>\n1️⃣ Kartaga <b>${fmt(order.amount)} so'm</b> o'tkazing (izohga <code>${order.public_id}</code> yozing)\n2️⃣ <b>Chek rasmini</b> shu chatga yuboring\n3️⃣ Admin tasdiqlaydi - fayl avtomatik keladi\n\n⏳ <b>${ORDER_TTL_TEXT}</b> ichida to'lanmasa, buyurtma <b>avtomatik bekor qilinadi</b>.`;
+  }
+
+  // ---------- payment timeout (2 hours) ----------
+  async function sweepExpired() {
+    const rows = await db.expireStale(ORDER_TTL_SEC);
+    for (const o of rows) {
+      const p = product(o.product_id);
+      const why = o.method === 'card' ? `Chek ${ORDER_TTL_TEXT} ichida yuborilmadi` : `${ORDER_TTL_TEXT} ichida to'lov qilinmadi`;
+      await tgSafe('sendMessage', {
+        chat_id: o.user_id, parse_mode: 'HTML',
+        text: `⏰ <b>Buyurtma bekor qilindi</b>\n\n🆔 To'lov ID: <code>${o.public_id}</code>\n📦 <b>${p ? esc(p.name) : esc(o.product_id)}</b>\n<blockquote>${why}, shuning uchun buyurtma avtomatik bekor qilindi.</blockquote>\n<i>Xohlasangiz, qaytadan buyurtma bering. Agar to'lov qilgan bo'lsangiz, admin bilan bog'lanib shu ID ni ayting.</i>`,
+        reply_markup: { inline_keyboard: [[{ text: '🔄 Qayta buyurtma berish', callback_data: `p:${o.product_id}`, style: 'success' }], [{ text: '📦 Katalog', callback_data: 'pg:0' }]] },
+      });
+    }
+    if (rows.length) console.log(`[orders] cancelled ${rows.length} expired order(s)`);
+    return rows;
+  }
+  function startSweeper() {
+    const run = () => sweepExpired().catch((e) => console.error('[sweeper]', e.message));
+    run();
+    setInterval(run, 60000).unref();
   }
 
   // ---------- delivery ----------
@@ -127,7 +150,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
     const base = httpsUrl();
     const link = base ? `${base}/dl/${token}` : '';
     const sizeMb = (p.size / 1048576).toFixed(1);
-    let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i> · ${sizeMb} MB\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b>\n<blockquote>1. Zipni oching\n2. Ichidagi <code>INSTALL.md</code> yoki <code>README.md</code> ni o'qing\n3. Yoki shu faylni AI agentingizga ko'rsating</blockquote>`;
+    let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i> · ${sizeMb} MB\n🆔 To'lov ID: <code>${order.public_id}</code>\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b>\n<blockquote>1. Zipni oching\n2. Ichidagi <code>INSTALL.md</code> yoki <code>README.md</code> ni o'qing\n3. Yoki shu faylni AI agentingizga ko'rsating</blockquote>`;
     if (link) text += `\n\n⬇️ <i>Havola 7 kun amal qiladi (10 martagacha).</i>`;
     const kb = { inline_keyboard: [...(link ? [[{ text: '⬇️ Yuklab olish', url: link }]] : []), [{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '🧾 Xaridlarim', callback_data: 'my' }]] };
     let sent = false;
@@ -187,6 +210,6 @@ export function createCore({ db, tg, env, root, r2 = null }) {
   return {
     catalog, init, product, products, manifest, r2, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns, refPercent,
     starsOrderFor, invoiceLink, sendInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
-    notifyAdmins, tgSafe, DOC_LIMIT,
+    notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, startSweeper, ORDER_TTL_SEC, ORDER_TTL_TEXT,
   };
 }

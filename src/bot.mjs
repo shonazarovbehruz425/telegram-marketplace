@@ -159,7 +159,8 @@ export function createBot({ db, tg, core, env }) {
 /products - mahsulotlar va narxlar
 /setprice &lt;id&gt; &lt;stars&gt; [so'm] - narx
 /setcard &lt;matn&gt; - karta rekvizitlari (karta to'lovini yoqadi)
-/orders - oxirgi buyurtmalar
+/orders - oxirgi buyurtmalar (to'lov ID bilan)
+/order &lt;P-XXXXXXXX&gt; - bitta to'lovni ID bo'yicha ko'rish
 /user &lt;id|@username&gt; - foydalanuvchi profili
 /addbalance &lt;id&gt; &lt;so'm&gt; [izoh] - balans qo'shish (minus = ayirish)
 /setref &lt;foiz&gt; - referal bonus foizi
@@ -205,8 +206,14 @@ export function createBot({ db, tg, core, env }) {
         return send(chat, `✅ Referal bonus: ${n}%`);
       }
       case 'orders': {
-        const rows = (await db.recentOrders(15)).map((o) => `#${o.id} ${o.status} · ${o.method} · ${fmt(o.amount)} ${o.currency} · u${o.user_id} · ${esc(o.product_id)}`);
+        const rows = (await db.recentOrders(15)).map((o) => `<code>${o.public_id}</code> ${o.status} · ${o.method} · ${fmt(o.amount)} ${o.currency} · u${o.user_id} · ${esc(o.product_id)}`);
         return send(chat, rows.join('\n') || 'Buyurtma yo\'q');
+      }
+      case 'order': {
+        const o = parts[0] && await db.findOrder(parts[0]);
+        if (!o) return send(chat, 'Format: /order &lt;P-XXXXXXXX | raqam&gt; (topilmadi)');
+        const u = await db.getUser(o.user_id);
+        return send(chat, `🆔 <code>${o.public_id}</code> (#${o.id})\n📦 ${esc(core.product(o.product_id)?.name || o.product_id)}\n💰 ${fmt(o.amount)} ${o.currency} · ${o.method}\n📌 Holat: <b>${o.status}</b>${o.delivered ? ' · yuborilgan' : ''}\n👤 ${esc(u?.first_name || '')} ${u?.username ? '@' + esc(u.username) : ''} (<code>${o.user_id}</code>)${o.note ? `\n📝 ${esc(o.note)}` : ''}`);
       }
       case 'user': {
         const u = parts[0] && await db.findUser(parts[0]);
@@ -286,7 +293,7 @@ export function createBot({ db, tg, core, env }) {
       const order = await core.completeOrder(Number(m[1]), sp.telegram_payment_charge_id);
       if (order) {
         const p = core.product(order.product_id);
-        await core.notifyAdmins(`💰 <b>Yangi sotuv</b> #${order.id}\n${esc(p?.name)} · ⭐${fmt(order.amount)}\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)`);
+        await core.notifyAdmins(`💰 <b>Yangi sotuv</b> · <code>${order.public_id}</code>\n${esc(p?.name)} · ⭐${fmt(order.amount)}\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)`);
       }
       return;
     }
@@ -341,14 +348,22 @@ export function createBot({ db, tg, core, env }) {
     const photo = msg.photo?.at(-1);
     const doc = msg.document && /^(image\/|application\/pdf)/.test(msg.document.mime_type || '') ? msg.document : null;
     if (photo || doc) {
-      const order = await db.latestAwaiting(uid);
-      if (!order) return send(chat, 'Avval mahsulotni tanlang va "💳 Karta orqali" tugmasini bosing. /catalog');
+      // the customer may name the payment ID in the caption; otherwise the latest unpaid card order is used
+      const named = /P-[A-Z0-9]{8}/i.exec(msg.caption || '');
+      let order = named ? await db.getOrderByPublicId(named[0]) : null;
+      if (order && (order.user_id !== uid || order.status !== 'awaiting_receipt')) order = null;
+      order = order || await db.latestAwaiting(uid);
+      if (!order) {
+        const old = await db.recentCancelled(uid);
+        if (old) return send(chat, `⏰ <b>${esc(core.product(old.product_id)?.name || 'Buyurtma')}</b> buyurtmasi (<code>${old.public_id}</code>) ${core.ORDER_TTL_TEXT} ichida to'lanmagani uchun bekor qilingan.\n<i>To'lov qilgan bo'lsangiz, admin bilan bog'lanib shu ID ni ayting. Yangi buyurtma uchun /catalog.</i>`);
+        return send(chat, 'Avval mahsulotni tanlang va "💳 Karta orqali" tugmasini bosing. /catalog');
+      }
       const fileId = photo ? photo.file_id : doc.file_id;
       const kind = photo ? 'photo' : 'document';
       await db.setReceipt(order.id, fileId, kind);
       const p = core.product(order.product_id);
-      await send(chat, `🕓 Chek qabul qilindi (buyurtma #${order.id}). Admin tekshirib tasdiqlaydi - odatda bir necha daqiqa.`);
-      const cap = `🧾 <b>Yangi chek</b> #${order.id}\n📦 ${esc(p?.name)}\n💰 ${fmt(order.amount)} so'm\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)`;
+      await send(chat, `🕓 <b>Chek qabul qilindi</b>\n🆔 To'lov ID: <code>${order.public_id}</code>\n<i>Admin tekshirib tasdiqlaydi - odatda bir necha daqiqa.</i>`);
+      const cap = `🧾 <b>Yangi chek</b> · <code>${order.public_id}</code>\n📦 ${esc(p?.name)}\n💰 ${fmt(order.amount)} so'm\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)`;
       const markup = { inline_keyboard: [[{ text: '✅ Tasdiqlash', callback_data: `ap:${order.id}`, style: 'success' }, { text: '❌ Rad etish', callback_data: `rj:${order.id}`, style: 'danger' }]] };
       for (const a of core.adminIds()) {
         await tgSafe(kind === 'photo' ? 'sendPhoto' : 'sendDocument', { chat_id: a, [kind]: fileId, caption: cap, parse_mode: 'HTML', reply_markup: markup });
@@ -407,7 +422,7 @@ export function createBot({ db, tg, core, env }) {
       if (r.error === 'owned') return answer(cb.id, 'Siz allaqachon sotib olgansiz', true);
       await answer(cb.id, 'Balansdan to\'landi ✅');
       await core.finishBalancePurchase(r);
-      return core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> #${r.order.id}\n${esc(p.name)} · ${fmt(p.price_uzs)} so'm\n👤 ${esc(cb.from.first_name)} (<code>${uid}</code>)`);
+      return core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> · <code>${r.order.public_id}</code>\n${esc(p.name)} · ${fmt(p.price_uzs)} so'm\n👤 ${esc(cb.from.first_name)} (<code>${uid}</code>)`);
     }
     if (kind === 'bc') {
       const p = core.product(arg);
@@ -450,6 +465,7 @@ export function createBot({ db, tg, core, env }) {
     const m = /^o:(\d+)$/.exec(q.invoice_payload || '');
     const o = m && await db.getOrder(Number(m[1]));
     const p = o && core.product(o.product_id);
+    if (o && o.status === 'cancelled' && o.user_id === q.from.id) return tgSafe('answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok: false, error_message: `Buyurtma (${o.public_id}) ${core.ORDER_TTL_TEXT} ichida to'lanmagani uchun bekor qilingan. Iltimos, qaytadan buyurtma bering.` });
     let ok = !!(o && p?.available && o.user_id === q.from.id && o.method === 'stars' && o.status === 'pending' && q.currency === 'XTR' && q.total_amount === o.amount);
     if (ok && await db.paidOrderFor(o.user_id, o.product_id)) return tgSafe('answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok: false, error_message: 'Siz bu plaginni allaqachon sotib olgansiz.' });
     return tgSafe('answerPreCheckoutQuery', ok

@@ -14,6 +14,29 @@ export async function createDb(conn) {
     cache.admins = new Set((await query('SELECT telegram_id FROM users WHERE is_admin')).map((r) => r.telegram_id));
   }
 
+  // Same statements as the migration block in db/schema.sql, so an already-provisioned database upgrades itself on boot.
+  async function migrate() {
+    await query(`CREATE OR REPLACE FUNCTION gen_public_id() RETURNS TEXT LANGUAGE plpgsql AS $$
+      DECLARE chars TEXT := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; s TEXT := ''; i INT;
+      BEGIN FOR i IN 1..8 LOOP s := s || substr(chars, 1 + floor(random() * 32)::INT, 1); END LOOP; RETURN 'P-' || s; END $$`);
+    await query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS public_id TEXT');
+    await query('UPDATE orders SET public_id = gen_public_id() WHERE public_id IS NULL');
+    await query('ALTER TABLE orders ALTER COLUMN public_id SET DEFAULT gen_public_id()');
+    await query('ALTER TABLE orders ALTER COLUMN public_id SET NOT NULL');
+    await query('CREATE UNIQUE INDEX IF NOT EXISTS orders_public_id_uidx ON orders (public_id)');
+    await query(`DO $$
+      DECLARE c RECORD;
+      BEGIN
+        FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = 'orders'::regclass AND contype = 'c'
+                 AND pg_get_constraintdef(oid) LIKE '%awaiting_receipt%' AND pg_get_constraintdef(oid) NOT LIKE '%cancelled%'
+        LOOP EXECUTE format('ALTER TABLE orders DROP CONSTRAINT %I', c.conname); END LOOP;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'orders'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%cancelled%') THEN
+          ALTER TABLE orders ADD CONSTRAINT orders_status_check
+            CHECK (status IN ('pending','awaiting_receipt','review','paid','rejected','refunded','cancelled'));
+        END IF;
+      END $$`);
+  }
+
   const ensureUser = (q, id) => q('INSERT INTO users (telegram_id, first_name) VALUES ($1, $2) ON CONFLICT (telegram_id) DO NOTHING', [id, '']);
 
   const api = {
@@ -21,6 +44,7 @@ export async function createDb(conn) {
     now,
     close: conn.close,
     reload,
+    migrate,
 
     // ---------- users ----------
     async touchUser(u) {
@@ -109,6 +133,24 @@ export async function createDb(conn) {
     setReceipt: (id, fileId, kind) => query(`UPDATE orders SET receipt_file_id = $2, receipt_kind = $3, status = 'review' WHERE id = $1`, [id, fileId, kind]),
     setDelivered: (id, v) => query('UPDATE orders SET delivered = $2 WHERE id = $1', [id, v]),
     recentOrders: (n) => query('SELECT * FROM orders ORDER BY id DESC LIMIT $1', [n]),
+    // customer came back to an unpaid order: restart its payment window
+    renewOrder: (id) => query(`UPDATE orders SET created_at = now() WHERE id = $1 AND status IN ('pending', 'awaiting_receipt')`, [id]),
+    getOrderByPublicId: async (pid) => (await query('SELECT * FROM orders WHERE public_id = $1', [String(pid).toUpperCase()]))[0] || null,
+    // 'P-XXXXXXXX' or a plain numeric id
+    async findOrder(ref) {
+      const r = String(ref).trim();
+      if (/^\d+$/.test(r)) return (await query('SELECT * FROM orders WHERE id = $1', [Number(r)]))[0] || null;
+      return (await query('SELECT * FROM orders WHERE public_id = $1', [r.toUpperCase()]))[0] || null;
+    },
+    // orders still waiting for the customer's payment for longer than ttl are cancelled; returns what was cancelled
+    expireStale: (ttlSec) => query(
+      `UPDATE orders SET status = 'cancelled', note = COALESCE(note || ' · ', '') || 'Vaqt tugadi'
+       WHERE status IN ('pending', 'awaiting_receipt') AND created_at < now() - ($1::int * interval '1 second')
+       RETURNING id, public_id, user_id, product_id, method, amount, currency`, [ttlSec]),
+    async recentCancelled(userId, withinSec = 86400) {
+      return (await query(`SELECT id, public_id, product_id FROM orders WHERE user_id = $1 AND status = 'cancelled' AND method = 'card'
+        AND created_at > now() - ($2::int * interval '1 second') ORDER BY id DESC LIMIT 1`, [userId, withinSec]))[0] || null;
+    },
 
     // Marks an order paid exactly once and pays the referral bonus. Returns { transitioned, bonus, referrerId }.
     markPaid: (id, chargeId) => tx(async (q) => {
@@ -200,18 +242,27 @@ export async function createDb(conn) {
       const profile = await api.profile(id);
       if (!profile) return null;
       const user = await api.getUser(id);
-      const orders = await query(`SELECT o.id, o.product_id, p.name AS product_name, o.method, o.amount, o.currency, o.status, o.delivered,
+      const orders = await query(`SELECT o.id, o.public_id, o.product_id, p.name AS product_name, o.method, o.amount, o.currency, o.status, o.delivered,
         extract(epoch from o.created_at)::bigint AS created_at FROM orders o JOIN products p ON p.id = o.product_id WHERE o.user_id = $1 ORDER BY o.id DESC LIMIT 50`, [id]);
       const tx = await query(`SELECT delta, balance_after, type, note, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 30`, [id]);
       const refs = await query(`SELECT u.telegram_id, u.first_name, u.username, r.total_bonus FROM referrals r JOIN users u ON u.telegram_id = r.referred_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 50`, [id]);
       return { profile, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by }, orders, tx, refs };
     },
-    async adminOrders({ status = null, limit = 25, offset = 0 }) {
-      const where = status ? 'WHERE o.status = $1' : '';
-      const params = status ? [status] : [];
-      const total = Number((await query(`SELECT count(*) AS c FROM orders o ${where}`, params))[0].c);
+    async adminOrders({ status = null, limit = 25, offset = 0, q = '' }) {
+      const conds = [];
+      const params = [];
+      if (status) { params.push(status); conds.push(`o.status = $${params.length}`); }
+      const qq = String(q).trim();
+      if (qq) {
+        const like = `%${qq.toLowerCase().replace(/^@/, '').replace(/[\\%_]/g, (m) => '\\' + m)}%`;
+        params.push(like, qq.replace(/\D/g, '') || 'x');
+        const a = params.length - 1, b = params.length;
+        conds.push(`(lower(o.public_id) LIKE $${a} OR lower(coalesce(u.username,'')) LIKE $${a} OR lower(u.first_name) LIKE $${a} OR o.id::text = $${b} OR o.user_id::text = $${b})`);
+      }
+      const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+      const total = Number((await query(`SELECT count(*) AS c FROM orders o JOIN users u ON u.telegram_id = o.user_id ${where}`, params))[0].c);
       const rows = await query(
-        `SELECT o.id, o.user_id, u.first_name, u.username, o.product_id, p.name AS product_name, o.method, o.amount, o.currency, o.status, o.delivered,
+        `SELECT o.id, o.public_id, o.user_id, u.first_name, u.username, o.product_id, p.name AS product_name, o.method, o.amount, o.currency, o.status, o.delivered,
            (o.receipt_file_id IS NOT NULL) AS has_receipt, extract(epoch from o.created_at)::bigint AS created_at, extract(epoch from o.paid_at)::bigint AS paid_at
          FROM orders o JOIN users u ON u.telegram_id = o.user_id JOIN products p ON p.id = o.product_id ${where}
          ORDER BY o.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, limit, offset]);
@@ -235,6 +286,7 @@ export async function createDb(conn) {
     },
   };
 
+  await migrate();
   await reload();
   setInterval(() => reload().catch((e) => console.error('[db reload]', e.message)), 60000).unref();
   return api;

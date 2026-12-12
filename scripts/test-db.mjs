@@ -106,6 +106,26 @@ assert.equal(s.users, 3);
 assert.equal(s.referrals, 1);
 ok('settings, cache, admin, stats');
 
+// migration: an older database (no public_id, no 'cancelled') upgrades itself
+await conn.query('DROP VIEW IF EXISTS purchases');
+await conn.query('ALTER TABLE orders DROP COLUMN public_id');
+await conn.query('ALTER TABLE orders DROP CONSTRAINT orders_status_check');
+await conn.query("ALTER TABLE orders ADD CONSTRAINT orders_status_check CHECK (status IN ('pending','awaiting_receipt','review','paid','rejected','refunded'))");
+await assert.rejects(() => conn.query("INSERT INTO orders (user_id, product_id, method, amount, currency, status) VALUES (1001,'geoglobe','card',1,'UZS','cancelled')"), (e) => e.code === '23514');
+await db.migrate();
+await db.migrate(); // idempotent
+const ids = (await conn.query('SELECT public_id FROM orders')).map((r) => r.public_id);
+assert.ok(ids.length >= 3 && ids.every((x) => /^P-[A-HJ-NP-Z2-9]{8}$/.test(x)), 'existing orders got payment IDs');
+assert.equal(new Set(ids).size, ids.length, 'payment IDs are unique');
+const nid = await db.createOrder(1001, 'geoglobe', 'card', 160000, 'UZS', 'awaiting_receipt');
+assert.match((await db.getOrder(nid)).public_id, /^P-[A-HJ-NP-Z2-9]{8}$/, 'new orders get an ID by default');
+await conn.query(`UPDATE orders SET created_at = now() - interval '3 hours' WHERE id = ${nid}`);
+const gone = await db.expireStale(7200);
+assert.deepEqual(gone.map((o) => o.id), [nid]);
+assert.equal((await db.getOrder(nid)).status, 'cancelled');
+assert.equal((await db.findOrder((await db.getOrder(nid)).public_id.toLowerCase())).id, nid, 'lookup by payment ID (any case)');
+ok('migration adds public_id + cancelled; 2h expiry cancels only stale unpaid orders');
+
 console.log(`\nALL ${n} CHECK GROUPS PASSED`);
 await db.close();
 process.exit(0);

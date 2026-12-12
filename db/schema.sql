@@ -32,15 +32,24 @@ CREATE TABLE IF NOT EXISTS products (
   active      BOOLEAN NOT NULL DEFAULT TRUE
 );
 
+-- ============ PAYMENT PUBLIC ID (unique per payment, e.g. P-7K3F9Q2M) ============
+CREATE OR REPLACE FUNCTION gen_public_id() RETURNS TEXT LANGUAGE plpgsql AS $$
+DECLARE chars TEXT := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; s TEXT := ''; i INT;
+BEGIN
+  FOR i IN 1..8 LOOP s := s || substr(chars, 1 + floor(random() * 32)::INT, 1); END LOOP;
+  RETURN 'P-' || s;
+END $$;
+
 -- ============ ORDERS ============
 CREATE TABLE IF NOT EXISTS orders (
   id               BIGSERIAL PRIMARY KEY,
+  public_id        TEXT   NOT NULL DEFAULT gen_public_id(),   -- the payment's own unique ID shown to the customer
   user_id          BIGINT NOT NULL REFERENCES users(telegram_id),
   product_id       TEXT   NOT NULL REFERENCES products(id),
   method           TEXT   NOT NULL CHECK (method IN ('stars','card','balance','grant')),
   amount           BIGINT NOT NULL CHECK (amount >= 0),
   currency         TEXT   NOT NULL CHECK (currency IN ('XTR','UZS')),
-  status           TEXT   NOT NULL CHECK (status IN ('pending','awaiting_receipt','review','paid','rejected','refunded')),
+  status           TEXT   NOT NULL CHECK (status IN ('pending','awaiting_receipt','review','paid','rejected','refunded','cancelled')),
   charge_id        TEXT,
   receipt_file_id  TEXT,
   receipt_kind     TEXT,
@@ -51,6 +60,25 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE INDEX IF NOT EXISTS orders_user_idx ON orders (user_id, status);
 CREATE INDEX IF NOT EXISTS orders_status_idx ON orders (status);
+-- ===== migrations for databases created by an older version of this script (idempotent) =====
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS public_id TEXT;
+UPDATE orders SET public_id = gen_public_id() WHERE public_id IS NULL;
+ALTER TABLE orders ALTER COLUMN public_id SET DEFAULT gen_public_id();
+ALTER TABLE orders ALTER COLUMN public_id SET NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS orders_public_id_uidx ON orders (public_id);
+DO $$
+DECLARE c RECORD;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint
+           WHERE conrelid = 'orders'::regclass AND contype = 'c'
+             AND pg_get_constraintdef(oid) LIKE '%awaiting_receipt%' AND pg_get_constraintdef(oid) NOT LIKE '%cancelled%'
+  LOOP EXECUTE format('ALTER TABLE orders DROP CONSTRAINT %I', c.conname); END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'orders'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%cancelled%') THEN
+    ALTER TABLE orders ADD CONSTRAINT orders_status_check
+      CHECK (status IN ('pending','awaiting_receipt','review','paid','rejected','refunded','cancelled'));
+  END IF;
+END $$;
+
 -- a user can own a product only once
 CREATE UNIQUE INDEX IF NOT EXISTS orders_one_paid_per_product ON orders (user_id, product_id) WHERE status = 'paid';
 CREATE UNIQUE INDEX IF NOT EXISTS orders_charge_uidx ON orders (charge_id) WHERE charge_id IS NOT NULL;
@@ -167,7 +195,7 @@ FROM users u;
 
 CREATE OR REPLACE VIEW purchases AS
 SELECT o.id AS order_id, o.user_id, u.username, u.first_name, u.phone, o.product_id, p.name AS product_name,
-       o.method, o.amount, o.currency, o.paid_at
+       o.method, o.amount, o.currency, o.paid_at, o.public_id
 FROM orders o JOIN users u ON u.telegram_id = o.user_id JOIN products p ON p.id = o.product_id
 WHERE o.status = 'paid';
 
