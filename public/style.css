@@ -452,3 +452,8 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 .promo-f input::placeholder{letter-spacing:.08em;color:rgba(13,13,13,.35)}.promo-f input:focus{box-shadow:0 0 0 3px rgba(13,13,13,.18)}
 .promo-f .btn-ink{padding:0 18px}
 .promo-msg{margin:0;padding:10px 12px;border:2px solid var(--ink);border-radius:14px;font:700 13px/18px var(--f-body)}.promo-msg.ok{background:var(--mint)}.promo-msg.bad{background:#ffd5cf}.promo-msg[hidden]{display:none}
+
+/* profile sub-tabs */
+.ptabs{padding-top:2px;padding-bottom:6px;margin-bottom:-6px}
+.ptabs button{flex:1;justify-content:center}
+.pbody{display:flex;flex-direction:column;gap:20px}

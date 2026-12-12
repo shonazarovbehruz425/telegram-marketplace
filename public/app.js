@@ -11,7 +11,7 @@ const ic = (n, c = '') => `<svg class="ic ${c}"><use href="#i-${n}"/></svg>`;
 const initData = tg?.initData || '';
 const devUser = new URLSearchParams(location.search).get('dev');
 const state = {
-  history: [], products: [], payments: { stars: true, card: false, balance: true }, bot: null, loaded: false,
+  history: [], ptab: (() => { try { return localStorage.getItem('ptab') || 'acc'; } catch { return 'acc'; } })(), products: [], payments: { stars: true, card: false, balance: true }, bot: null, loaded: false,
   me: { balance: 0, stars: 0, phone: null, phone_verified: false, referral: {} },
   tab: 'catalog', q: '', cat: 'Hammasi', open: null,
 };
@@ -124,7 +124,7 @@ function viewProfile() {
   const full = clean(`${u.name || ''} ${u.last_name || ''}`).trim() || 'Foydalanuvchi';
   const initial = (full.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
   const digits = fmt(m.balance).length;   // long balances get a smaller font so they never overflow
-  return `<article class="card glass mecard">
+  const accHtml = `<article class="card glass mecard">
       <div class="me-top">
         <div class="me-av" style="background:hsl(${hue(String(u.id || 0))} 70% 70%)"><span>${esc(initial)}</span>${u.photo ? `<img src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer" decoding="async">` : ''}</div>
         <div class="me-t"><h2>${esc(full)}</h2>${u.username ? `<p class="me-un">@${esc(u.username)}</p>` : ''}
@@ -137,14 +137,16 @@ function viewProfile() {
         <div class="me-tile"><span>Xaridlar</span><b class="tnum">${owned().length} ta</b></div>
       </div>
       ${m.phone ? '' : `<button class="btn-yellow btn-sm btn-block" id="getPhone">${ic('phone', 'sm')}Raqamni ulashish</button>`}</article>
-    <article class="card glass ref-card"><div class="ref-h"><h3>Referal dasturi</h3><span class="tag">${r.percent ?? 10}% bonus</span></div>
+    ${promoHtml()}`;
+  const refHtml = `<article class="card glass ref-card"><div class="ref-h"><h3>Referal dasturi</h3><span class="tag">${r.percent ?? 10}% bonus</span></div>
       <div class="ref-stats"><div><b class="tnum">${r.count || 0}</b><span>Taklif qilinganlar</span></div><div><b class="tnum">${fmt(r.earned || 0)} so'm</b><span>Daromad</span></div></div>
       <p class="ref-note">Do'stingiz havolangiz orqali plagin sotib olsa, balansingizga ${r.percent ?? 10}% tushadi.</p>
       <div class="ref-link"><code>${esc(String(r.link || '').replace(/^https?:\/\//, ''))}</code><button data-copy aria-label="Nusxalash">${ic('copy', 'sm')}</button></div>
-      <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}Do'stlarga ulashish</button></article>
-    ${promoHtml()}
-    ${historyHtml()}
-    ${faqHtml()}`;
+      <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}Do'stlarga ulashish</button></article>`;
+  const tabs = [['acc', 'Hisob'], ['hist', `Tarix${(state.history || []).length ? ` (${state.history.length})` : ''}`], ['ref', 'Referal'], ['help', 'Yordam']];
+  const cur = tabs.some(([k]) => k === state.ptab) ? state.ptab : 'acc';
+  const body = { acc: accHtml, hist: historyHtml(true), ref: refHtml, help: faqHtml() }[cur];
+  return `<nav class="chips ptabs" aria-label="Profil bo'limlari">${tabs.map(([k, l]) => `<button data-ptab="${k}" class="${k === cur ? 'on' : ''}">${l}</button>`).join('')}</nav><div class="pbody" id="pbody">${body}</div>`;
 }
 
 // ---------- promo code (profile) ----------
@@ -188,11 +190,11 @@ function historyRow(h) {
   return `<li class="hi"><span class="hi-ic">${em}</span><div class="hi-t"><b>${esc(label)}</b><small>${histDate(h.ts)}${h.sub && (h.title === 'admin' || h.title === 'promo') ? ` · ${esc(h.sub)}` : ''}</small></div>
     <div class="hi-r"><b class="tnum ${pos ? 'pos' : 'neg'}">${pos ? '+' : '−'}${histAmt(h.currency, h.amount)}</b></div></li>`;
 }
-function historyHtml() {
+function historyHtml(full = false) {
   const h = state.history || [];
-  const shown = state.histAll ? h : h.slice(0, 6);
+  const shown = full || state.histAll ? h : h.slice(0, 6);
   return `<article class="card glass hist"><div class="ref-h"><h3>To'lovlar tarixi</h3>${h.length ? `<span class="tag">${h.length}</span>` : ''}</div>
-    ${h.length ? `<ul class="hlist">${shown.map(historyRow).join('')}</ul>${h.length > 6 ? `<button class="btn-glass btn-sm btn-block" data-histall>${state.histAll ? 'Yashirish' : `Hammasini ko'rsatish (${h.length})`}</button>` : ''}`
+    ${h.length ? `<ul class="hlist">${shown.map(historyRow).join('')}</ul>${!full && h.length > 6 ? `<button class="btn-glass btn-sm btn-block" data-histall>${state.histAll ? 'Yashirish' : `Hammasini ko'rsatish (${h.length})`}</button>` : ''}`
       : `<p class="ref-note">Hali to'lovlar yo'q. Plagin sotib olganingizda yoki hisobni to'ldirganingizda shu yerda ko'rinadi.</p>`}</article>`;
 }
 
@@ -552,6 +554,11 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-pay]'))) {
     const p = state.products.find((q) => q.id === x.dataset.id); if (!p) return;
     return ({ stars: payStars, wallet: payWallet, balance: payBalance, card: payCard }[x.dataset.pay])(p, x);
+  }
+  if ((x = t.closest('[data-ptab]'))) {
+    if (x.dataset.ptab === state.ptab) return;
+    state.ptab = x.dataset.ptab; try { localStorage.setItem('ptab', state.ptab); } catch {}
+    render(true); const pb = $('#pbody'); if (pb) restart(pb, 'page-in'); return;
   }
   if (t.closest('[data-histall]')) { state.histAll = !state.histAll; render(true); return; }
   if ((x = t.closest('[data-topup]'))) { openTopup(Number(x.dataset.topup) || 0); return; }
