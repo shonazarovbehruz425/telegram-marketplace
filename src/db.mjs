@@ -86,6 +86,12 @@ export async function createDb(conn) {
     },
     setBlocked: (id, v) => query('UPDATE users SET is_blocked = $2 WHERE telegram_id = $1', [id, v]),
     allUserIds: async () => (await query('SELECT telegram_id FROM users WHERE NOT is_blocked')).map((r) => r.telegram_id),
+    // audience: all | buyers (>=1 paid order) | nobuyers
+    async audienceIds(seg = 'all') {
+      const paid = `EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.telegram_id AND o.status = 'paid')`;
+      const where = seg === 'buyers' ? ` AND ${paid}` : seg === 'nobuyers' ? ` AND NOT ${paid}` : '';
+      return (await query(`SELECT u.telegram_id FROM users u WHERE NOT u.is_blocked${where}`)).map((r) => r.telegram_id);
+    },
     adminIds: () => [...cache.admins],
     async setAdmin(id, v) {
       await query('INSERT INTO users (telegram_id, first_name, is_admin) VALUES ($1, $3, $2) ON CONFLICT (telegram_id) DO UPDATE SET is_admin = $2', [id, v, '']);

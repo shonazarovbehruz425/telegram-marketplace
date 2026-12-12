@@ -174,7 +174,18 @@ assert.ok(dsh.body.stats.users >= 2 && Array.isArray(dsh.body.sales));
 assert.equal((await call('/broadcast', { text: '<b>Salom</b>' })).status, 200);
 await new Promise((res) => setTimeout(res, 400));
 assert.ok(calls.filter((c) => c.method === 'sendMessage' && /Salom/.test(c.params.text || '')).length >= 2);
-ok('dashboard and broadcast');
+const aud = await call('/broadcast/audience');
+assert.equal(aud.status, 200); assert.ok(aud.body.all >= aud.body.buyers && aud.body.all === aud.body.buyers + aud.body.nobuyers);
+assert.equal((await call('/broadcast', { text: 'x', btnText: 'Go', btnUrl: 'javascript:alert(1)' })).status, 400);
+assert.equal((await call('/broadcast', { text: 'x', btnText: '', btnUrl: 'https://a.bc/x' })).status, 400);
+const bh = await call('/broadcast');
+assert.ok(Array.isArray(bh.body.history) && bh.body.history[0]?.text.includes('Salom'));
+calls.length = 0;
+assert.equal((await call('/broadcast', { text: 'Tugmali', seg: 'nobuyers', btnText: 'Ochish', btnUrl: 'https://t.me/bot', silent: true })).status, 200);
+await new Promise((res) => setTimeout(res, 400));
+const bm = calls.find((c) => c.method === 'sendMessage' && c.params.text === 'Tugmali');
+if (bm) { assert.equal(bm.params.reply_markup.inline_keyboard[0][0].url, 'https://t.me/bot'); assert.equal(bm.params.disable_notification, true); }
+ok('dashboard and broadcast (audience, button, silent, history)');
 
 // ---------- product management: upload, create, edit, delete ----------
 {

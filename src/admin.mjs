@@ -116,19 +116,33 @@ export function createAdmin({ db, core, tg, env, root }) {
   }
 
   // ---------- broadcast ----------
-  const bc = { running: false, total: 0, sent: 0, failed: 0 };
-  async function startBroadcast(text) {
+  const bc = { running: false, total: 0, sent: 0, failed: 0, cancelled: false, seg: 'all', startedAt: 0 };
+  const SEGS = ['all', 'buyers', 'nobuyers'];
+  const loadHist = () => { try { return JSON.parse(db.getSetting('bc_history') || '[]'); } catch { return []; } };
+  const msgExtra = (o) => ({
+    link_preview_options: { is_disabled: true },
+    ...(o.silent ? { disable_notification: true } : {}),
+    ...(o.button ? { reply_markup: { inline_keyboard: [[{ text: o.button.text, url: o.button.url }]] } } : {}),
+  });
+  async function sendOne(id, o) {
+    const extra = msgExtra(o);
+    let r = await core.tgSafe('sendMessage', { chat_id: id, text: o.text, parse_mode: 'HTML', ...extra });
+    if (!r) { const { reply_markup, ...rest } = extra; r = await core.tgSafe('sendMessage', { chat_id: id, text: o.text, ...rest, ...(reply_markup ? { reply_markup } : {}) }); } // bad HTML -> plain
+    return r;
+  }
+  async function startBroadcast(o) {
     if (bc.running) return false;
-    const ids = await db.allUserIds();
-    Object.assign(bc, { running: true, total: ids.length, sent: 0, failed: 0 });
+    const ids = await db.audienceIds(o.seg);
+    Object.assign(bc, { running: true, total: ids.length, sent: 0, failed: 0, cancelled: false, seg: o.seg, startedAt: Date.now() });
     (async () => {
       for (const id of ids) {
-        let r = await core.tgSafe('sendMessage', { chat_id: id, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
-        if (!r) r = await core.tgSafe('sendMessage', { chat_id: id, text }); // bad HTML -> plain
-        if (r) bc.sent++; else bc.failed++;
+        if (bc.cancelled) break;
+        if (await sendOne(id, o)) bc.sent++; else bc.failed++;
         await new Promise((ok) => setTimeout(ok, 45));
       }
       bc.running = false;
+      const h = [{ at: bc.startedAt, seg: o.seg, total: bc.total, sent: bc.sent, failed: bc.failed, cancelled: bc.cancelled, text: o.text.slice(0, 160) }, ...loadHist()].slice(0, 10);
+      await db.setSetting('bc_history', JSON.stringify(h)).catch(() => {});
     })().catch((e) => { console.error('[broadcast]', e); bc.running = false; });
     return true;
   }
@@ -323,12 +337,32 @@ export function createAdmin({ db, core, tg, env, root }) {
       return json(res, 200, { ok: true });
     }
 
-    if (route === 'GET /broadcast') return json(res, 200, bc);
-    if (route === 'POST /broadcast') {
+    if (route === 'GET /broadcast') return json(res, 200, { ...bc, history: loadHist() });
+    if (route === 'GET /broadcast/audience') {
+      const [all, buyers, nobuyers] = await Promise.all(SEGS.map((s) => db.audienceIds(s).then((a) => a.length)));
+      return json(res, 200, { all, buyers, nobuyers });
+    }
+    if (route === 'POST /broadcast/cancel') { bc.cancelled = true; return json(res, 200, { ok: true }); }
+    if (route === 'POST /broadcast' || route === 'POST /broadcast/test') {
       const b = await readJson(req);
       const text = String(b.text || '').trim();
       if (!text || text.length > 4000) return json(res, 400, { error: 'Matn 1-4000 belgi bo\'lsin' });
-      if (!(await startBroadcast(text))) return json(res, 409, { error: 'Oldingi yuborish tugamagan' });
+      const seg = SEGS.includes(b.seg) ? b.seg : 'all';
+      let button = null;
+      const bt = String(b.btnText || '').trim(), bu = String(b.btnUrl || '').trim();
+      if (bt || bu) {
+        if (!bt || bt.length > 32) return json(res, 400, { error: 'Tugma matni 1-32 belgi bo\'lsin' });
+        if (!/^https:\/\/[^\s]{3,500}$/i.test(bu)) return json(res, 400, { error: 'Tugma havolasi https:// bilan boshlansin' });
+        button = { text: bt, url: bu };
+      }
+      const o = { text, seg, button, silent: !!b.silent };
+      if (route.endsWith('/test')) {
+        const to = core.adminIds(); let n = 0;
+        for (const id of to) if (await sendOne(id, o)) n++;
+        if (!n) return json(res, 502, { error: 'Test yuborilmadi (botni /start qilganmisiz?)' });
+        return json(res, 200, { ok: true, sent: n });
+      }
+      if (!(await startBroadcast(o))) return json(res, 409, { error: 'Oldingi yuborish tugamagan' });
       return json(res, 200, { ok: true, total: bc.total });
     }
     return json(res, 404, { error: 'not found' });
