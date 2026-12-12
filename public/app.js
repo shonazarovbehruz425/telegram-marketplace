@@ -254,7 +254,7 @@ const faqItems = () => _t('faq', state.me.referral?.percent ?? 10);
 function faqHtml() {
   return `<section class="faq-sec"><div class="faq-h"><span class="faq-ic">${ic('help')}</span><h3>${_t('faq_title')}</h3></div>
     ${faqItems().map(([q, a], i) => `<div class="faq"><button class="faq-q" data-faq="${i}" aria-expanded="false"><span>${esc(q)}</span>${ic('chev')}</button><div class="faq-a"><div><p>${esc(a)}</p></div></div></div>`).join('')}
-  <p class="build-tag">${_t('version')} ${esc(document.querySelector('meta[name=build]')?.content || '')}</p></section>`;
+  <p class="build-tag">${_t('version')} ${esc(document.querySelector('meta[name=build]')?.content || '')} · autoplay: ${esc(apInfo.state)}${apInfo.err ? ` (${esc(apInfo.err)})` : ''}</p></section>`;
 }
 
 function renderHeader() {
@@ -297,8 +297,19 @@ function wireDynamic() {
   });
 }
 
-// ---------- touch-to-play previews in the grid (like a video feed) ----------
-let pv = null; let pvIO = null;
+// ---------- previews in the grid: autoplay while scrolling + touch / hover (like a video feed) ----------
+// ONE <video> element is reused for every preview. Some WebViews only let an element play without a gesture after a touch has
+// "unlocked" it once; a fresh element per card would stay locked for ever (that is why only tapping worked there before).
+let pv = null; let pvIO = null; let pvEl = null;
+const apInfo = { state: 'idle', err: '' };   // shown in Profile > Help as a diagnostic line
+function sharedVideo() {
+  if (!pvEl) {
+    pvEl = document.createElement('video');
+    pvEl.muted = true; pvEl.defaultMuted = true; pvEl.loop = true; pvEl.playsInline = true; pvEl.preload = 'auto'; pvEl.disablePictureInPicture = true;
+    for (const k of ['playsinline', 'webkit-playsinline', 'muted']) pvEl.setAttribute(k, '');
+  }
+  return pvEl;
+}
 function stopPreview() {
   pvIO?.disconnect(); pvIO = null;
   if (!pv) return;
@@ -307,29 +318,34 @@ function stopPreview() {
   card.classList.remove('playing', 'loading'); pv = null;
 }
 function startPreview(card) {
-  if (pv?.card === card || navigator.connection?.saveData) return;
+  if (pv?.card === card) return;
   stopPreview();
-  const v = document.createElement('video');
-  v.muted = true; v.loop = true; v.playsInline = true; v.setAttribute('webkit-playsinline', ''); v.preload = 'auto'; v.src = card.dataset.vid;
+  const v = sharedVideo();
+  v.muted = true; v.src = card.dataset.vid;
   card.prepend(v); card.classList.add('playing', 'loading');
   v.addEventListener('playing', () => card.classList.remove('loading'), { once: true });
-  v.play().catch(() => {});
   pv = { card, video: v };
+  const pr = v.play();   // must run synchronously inside a gesture on the strictest WebViews
+  if (pr?.then) pr.then(() => { apInfo.state = 'playing'; apInfo.err = ''; }).catch((e) => {
+    apInfo.state = 'blocked'; apInfo.err = e?.name || String(e);   // retried on the next touch
+    if (pv?.card === card) stopPreview();
+  });
   // keep playing while the finger scrolls; stop once the card has left the screen
   pvIO = new IntersectionObserver(([e]) => { if (!e.isIntersecting || e.intersectionRatio < 0.2) stopPreview(); }, { threshold: [0, 0.2] });
   pvIO.observe(card);
 }
 document.addEventListener('pointerdown', (e) => { const c = e.target.closest('.sh[data-vid]'); if (c) startPreview(c); }, { passive: true });
-// YouTube-style autoplay while scrolling: the card nearest the middle of the visible area plays (muted), the rest stay still
-let apTimer = 0;
+
+// YouTube-style autoplay: the card nearest the middle of the visible area plays (muted), the rest stay still
+let apTimer = 0; let lastScroll = 0;
 function pickAutoplay() {
-  if (state.tab !== 'catalog' || state.open || document.hidden || navigator.connection?.saveData || !$('#pay')?.hidden) return stopPreview();
-  const top = 64, bottom = innerHeight - 96, mid = (top + bottom) / 2;   // sticky header and floating dock hide the edges
+  if (state.tab !== 'catalog' || state.open || document.hidden || !$('#pay')?.hidden || !$('#plist')) return stopPreview();
+  const top = 64, bottom = innerHeight - 96, mid = (top + bottom) / 2;   // the sticky header and the floating dock hide the edges
   let best = null, bd = 1e9;
   for (const c of document.querySelectorAll('#plist .sh[data-vid]')) {
     const r = c.getBoundingClientRect();
     const vis = Math.min(r.bottom, bottom) - Math.max(r.top, top);
-    if (vis < r.height * 0.7) continue;
+    if (vis < Math.min(r.height * 0.7, (bottom - top) * 0.6)) continue;
     const d = Math.abs((r.top + r.bottom) / 2 - mid);
     if (d < bd - 6) { best = c; bd = d; }   // ties (two cards in one row) keep the left one
   }
@@ -337,7 +353,15 @@ function pickAutoplay() {
   if (pv?.card !== best) startPreview(best);
 }
 const schedAutoplay = (ms = 260) => { clearTimeout(apTimer); apTimer = setTimeout(pickAutoplay, ms); };
-addEventListener('scroll', () => schedAutoplay(), { passive: true });
+const onScroll = () => { lastScroll = Date.now(); schedAutoplay(); };
+// capture: the scrolling element may be the page or a wrapper; wheel / touchmove cover WebViews that do not send scroll events reliably
+addEventListener('scroll', onScroll, { passive: true, capture: true });
+addEventListener('wheel', onScroll, { passive: true }); addEventListener('touchmove', onScroll, { passive: true });
+// safety net: if no scroll event ever arrives the picker still runs, just not while a scroll is in progress
+setInterval(() => { if (!document.hidden && Date.now() - lastScroll > 400) pickAutoplay(); }, 900);
+// first touch: start the centred card right inside the gesture, which unlocks playback for the shared video element
+const gesturePick = () => { if (apInfo.state !== 'playing') pickAutoplay(); };
+for (const ev of ['touchstart', 'pointerdown', 'click']) document.addEventListener(ev, gesturePick, { passive: true, capture: true });
 document.addEventListener('visibilitychange', () => (document.hidden ? stopPreview() : schedAutoplay(400)));
 document.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse') { const c = e.target.closest('.sh[data-vid]'); if (c) startPreview(c); } }, { passive: true });
 
