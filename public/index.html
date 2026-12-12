@@ -3,60 +3,67 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#0d0f14">
-<title>AI Plugin Market</title>
+<meta name="theme-color" content="#FFE17C">
+<title>Plugin Market</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Afacad+Flux:wght@600;700;800&family=Commissioner:wght@400;500;600;700&family=Source+Code+Pro:wght@600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
-<div id="app">
-  <header class="top">
-    <div class="brand"><span class="logo">🎬</span><div><b>AI Plugin Market</b><small id="sub">Video plaginlar do'koni</small></div></div>
-    <nav class="tabs" id="tabs">
-      <button data-tab="shop" class="on">Do'kon</button>
-      <button data-tab="mine">Xaridlarim</button>
-      <button data-tab="prof">Profil</button>
-    </nav>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
+  <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-tune" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-store" viewBox="0 0 24 24"><path d="M4 9 5.5 4h13L20 9"/><path d="M4 9a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0A2.7 2.7 0 0 0 20 9"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20c.6-3.6 3.6-5.5 7.5-5.5s6.9 1.9 7.5 5.5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 11 4.5 4.5 4.5-4.5"/><path d="M5 20h14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+  <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h13v4"/><path d="M3 7v11a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z"/><circle cx="16.5" cy="14" r="1.2"/></symbol>
+  <symbol id="i-card" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6 15h4"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m21 3-9.5 18-2.2-7.8L2 11z"/><path d="M21 3 9.3 13.2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M3.5 7.5 12 3l8.5 4.5v9L12 21l-8.5-4.5z"/><path d="M3.5 7.5 12 12l8.5-4.5M12 12v9"/></symbol>
+  <symbol id="i-search-off" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5M9 9l4 4M13 9l-4 4"/></symbol>
+</svg>
+
+<div class="canvas" id="app">
+  <i class="blob a"></i><i class="blob b"></i><i class="blob c"></i><i class="blob d"></i>
+
+  <header class="hdr">
+    <a class="brand" href="#" data-tab="home"><span class="lg"><svg class="ic fill"><use href="#i-bolt"/></svg></span><b>Plagin</b></a>
+    <div class="hdr-r">
+      <button class="bal glass-pill" data-tab="profile" id="hBal" aria-label="Balans"><svg class="ic sm"><use href="#i-wallet"/></svg><span id="hBalV">0</span></button>
+      <button class="icon-btn ink" data-tab="mine" aria-label="Xaridlarim"><svg class="ic"><use href="#i-bag"/></svg><i class="badge" id="hCount" hidden>0</i></button>
+    </div>
   </header>
 
-  <section id="shop">
-    <div class="search"><input id="q" type="search" placeholder="Plagin qidirish..." autocomplete="off"></div>
-    <div class="chips" id="chips"></div>
-    <div class="grid" id="grid"></div>
-  </section>
+  <main class="main" id="main"></main>
 
-  <section id="mine" hidden>
-    <div class="list" id="mineList"></div>
-  </section>
-
-  <section id="prof" hidden></section>
-
-  <div id="empty" class="empty" hidden></div>
+  <nav class="dock" aria-label="Asosiy navigatsiya">
+    <button data-tab="home" class="on"><svg class="ic"><use href="#i-store"/></svg><span>Vitrina</span></button>
+    <button data-tab="catalog"><svg class="ic"><use href="#i-grid"/></svg><span>Katalog</span></button>
+    <button data-tab="mine"><svg class="ic"><use href="#i-bag"/></svg><span>Xaridlar</span></button>
+    <button data-tab="profile"><svg class="ic"><use href="#i-person"/></svg><span>Profil</span></button>
+  </nav>
 </div>
 
 <div id="sheet" class="sheet" hidden>
-  <div class="sheet-body">
-    <button class="back" id="back" aria-label="Orqaga">‹ Orqaga</button>
-    <div class="player"><video id="vid" playsinline loop muted controls preload="metadata"></video></div>
-    <div class="info">
-      <div class="meta"><span id="dCat" class="tag"></span><span id="dVer" class="tag ghost"></span><span id="dSize" class="tag ghost"></span></div>
-      <h1 id="dName"></h1>
-      <p class="tagline" id="dTag"></p>
-      <p id="dDesc" class="desc"></p>
-      <ul id="dFeat" class="feat"></ul>
-    </div>
-  </div>
+  <div class="sheet-top"><button class="icon-btn glass-pill" id="back" aria-label="Orqaga"><svg class="ic"><use href="#i-left"/></svg></button><b id="sTitle"></b></div>
+  <div class="sheet-body" id="sBody"></div>
   <div class="buybar" id="buybar"></div>
 </div>
 
-<div id="pay" class="modal" hidden>
-  <div class="modal-card">
-    <h3 id="payTitle"></h3>
-    <div id="payBtns"></div>
-    <button class="ghost-btn" id="payClose">Yopish</button>
-  </div>
-</div>
-<div id="toast" class="toast" hidden></div>
+<div id="pay" class="modal" hidden><div class="modal-card" id="payCard"></div></div>
+<div id="toast" class="toast" hidden><i></i><span id="toastT"></span></div>
 <script src="/app.js" type="module"></script>
 </body>
 </html>
