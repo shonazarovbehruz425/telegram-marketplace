@@ -1,0 +1,168 @@
+// End-to-end bot logic test: real bot + core + db (PGlite), fake Telegram. Usage: node scripts/test-bot.mjs
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { connect } from '../src/pgconn.mjs';
+import { createDb } from '../src/db.mjs';
+import { createCore } from '../src/core.mjs';
+import { createBot } from '../src/bot.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
+const db = await createDb(conn);
+
+const log = [];
+const tg = {
+  call: async (method, params = {}, files) => {
+    log.push({ method, params, files: !!files });
+    if (method === 'getMe') return { username: 'testbot' };
+    if (method === 'sendVideo') return { message_id: 1, video: { file_id: 'vid_' + params.chat_id } };
+    if (method === 'sendDocument') return { message_id: 1, document: { file_id: 'doc_' + params.chat_id } };
+    if (method === 'createInvoiceLink') return 'https://t.me/$inv';
+    return { message_id: 1 };
+  },
+};
+const env = { BOT_TOKEN: '1:test', ADMIN_IDS: '9001', PUBLIC_URL: 'https://example.test' };
+const core = createCore({ db, tg, env, root });
+await core.init();
+const bot = createBot({ db, tg, core, env });
+await bot.init();
+
+const sent = (to, re) => log.some((l) => l.params.chat_id === to && re.test(`${l.params.text || ''}${l.params.caption || ''}`));
+const clear = () => (log.length = 0);
+let uid = 0;
+const U = (id, name, username) => ({ id, first_name: name, username, is_bot: false });
+const msg = (from, text, extra = {}) => bot.handle({ update_id: ++uid, message: { message_id: uid, chat: { id: from.id, type: 'private' }, from, text, ...extra } });
+const cbq = (from, data, message = { message_id: 5, chat: { id: from.id }, text: 'x' }) => bot.handle({ update_id: ++uid, callback_query: { id: 'c' + uid, from, data, message } });
+let n = 0;
+const ok = (s) => console.log(`ok ${++n} ${s}`);
+
+const alice = U(1001, 'Alice', 'alice');
+const bob = U(2002, 'Bob', 'bob');
+const admin = U(9001, 'Admin', 'boss');
+
+// 1. alice starts, is new -> welcome + phone prompt
+await msg(alice, '/start');
+assert.ok(sent(1001, /Salom/));
+assert.ok(log.some((l) => l.params.reply_markup?.keyboard?.[0]?.[0]?.request_contact), 'phone prompt shown');
+ok('/start welcomes and asks for phone');
+
+// 2. contact sharing: own contact saved, foreign contact refused
+clear();
+await msg(alice, '', { contact: { user_id: 1001, phone_number: '998 90 123-45-67' } });
+assert.equal((await db.getUser(1001)).phone, '+998901234567');
+assert.ok(sent(1001, /Raqamingiz saqlandi/));
+clear();
+await msg(alice, '', { contact: { user_id: 555, phone_number: '998901111111' } });
+assert.ok(sent(1001, /o'z raqamingizni/));
+assert.equal((await db.getUser(1001)).phone, '+998901234567');
+ok('phone saved only for own contact');
+
+// 3. profile shows referral link
+clear();
+await msg(alice, '/profile');
+const code = (await db.getUser(1001)).referral_code;
+assert.ok(sent(1001, new RegExp(`start=ref_${code}`)), 'referral link in profile');
+assert.ok(sent(1001, /\+998901234567/));
+ok('/profile shows phone, balance and referral link');
+
+// 4. bob joins via alice's link -> alice notified
+clear();
+await msg(bob, `/start ref_${code}`);
+assert.equal((await db.getUser(2002)).referred_by, 1001);
+assert.ok(sent(1001, /Yangi do'st qo'shildi/));
+ok('/start ref_CODE attaches inviter and notifies');
+
+// 5. catalog + product card (video) + back buttons
+clear();
+await msg(bob, '/catalog');
+const cat = log.find((l) => l.method === 'sendMessage' && /katalogi/.test(l.params.text));
+assert.ok(cat);
+const flat = cat.params.reply_markup.inline_keyboard.flat();
+assert.ok(flat.some((b) => b.callback_data === 'home'), 'back from catalog');
+assert.ok(flat.filter((b) => /^p:/.test(b.callback_data)).length === 8, '8 products per page');
+clear();
+await cbq(bob, 'p:stickman-studio');
+const card = log.find((l) => l.method === 'sendVideo');
+assert.ok(card, 'video card sent');
+assert.ok(card.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'pg:0' && /Orqaga/.test(b.text)), 'back from card');
+assert.ok(!card.params.reply_markup.inline_keyboard.flat().some((b) => /^bb:/.test(b.callback_data)), 'no balance button without balance');
+ok('catalog, product card, back buttons');
+
+// 6. Stars purchase by bob via successful_payment -> delivered + alice gets 10% bonus
+clear();
+await cbq(bob, 'bs:stickman-studio', { message_id: 6, chat: { id: 2002 }, video: {} });
+const inv = log.find((l) => l.method === 'sendInvoice');
+assert.ok(inv && inv.params.currency === 'XTR' && inv.params.prices[0].amount === 500);
+const orderId = Number(/^o:(\d+)$/.exec(inv.params.payload)[1]);
+clear();
+await bot.handle({ update_id: ++uid, pre_checkout_query: { id: 'pq', from: bob, currency: 'XTR', total_amount: 500, invoice_payload: `o:${orderId}` } });
+assert.equal(log.find((l) => l.method === 'answerPreCheckoutQuery').params.ok, true);
+clear();
+await msg(bob, '', { successful_payment: { invoice_payload: `o:${orderId}`, telegram_payment_charge_id: 'ch_1' } });
+assert.ok(sent(2002, /To'lov qabul qilindi/), 'delivered to buyer');
+assert.ok(sent(1001, /Referal bonus[\s\S]*10 000/), 'inviter notified of +10 000');
+assert.equal((await db.getUser(1001)).balance_uzs, 10000);
+assert.ok(sent(9001, /Yangi sotuv/), 'admin notified');
+ok('stars payment -> delivery, admin alert, 10% referral bonus');
+
+// 7. tampered pre-checkout is rejected
+clear();
+await bot.handle({ update_id: ++uid, pre_checkout_query: { id: 'pq2', from: bob, currency: 'XTR', total_amount: 1, invoice_payload: `o:${orderId}` } });
+assert.equal(log.find((l) => l.method === 'answerPreCheckoutQuery').params.ok, false);
+ok('wrong amount / already-paid pre-checkout rejected');
+
+// 8. admin tops up alice; alice buys with balance
+clear();
+await msg(admin, '/addbalance 1001 150000 test');
+assert.equal((await db.getUser(1001)).balance_uzs, 160000);
+clear();
+await cbq(alice, 'p:stickman-studio');
+const aliceCard = log.find((l) => l.method === 'sendVideo');
+assert.ok(aliceCard.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'bb:stickman-studio'), 'balance button visible');
+clear();
+await cbq(alice, 'bb:stickman-studio', { message_id: 7, chat: { id: 1001 }, video: {} });
+assert.equal((await db.getUser(1001)).balance_uzs, 60000);
+assert.ok(sent(1001, /To'lov qabul qilindi/));
+clear();
+await cbq(alice, 'bb:stickman-studio', { message_id: 7, chat: { id: 1001 }, video: {} });
+assert.ok(log.some((l) => l.method === 'answerCallbackQuery' && /allaqachon/.test(l.params.text)), 'second purchase blocked');
+ok('balance purchase debits balance once');
+
+// 9. card flow: receipt -> admin approve -> delivered
+await msg(admin, '/setcard Karta: 8600 0000 0000 0000');
+clear();
+await cbq(bob, 'bc:lowpoly-studio');
+assert.ok(sent(2002, /Karta orqali/));
+clear();
+await msg(bob, '', { photo: [{ file_id: 'ph1' }] });
+const review = log.find((l) => l.method === 'sendPhoto' && l.params.chat_id === 9001);
+assert.ok(review, 'receipt forwarded to admin');
+const apId = review.params.reply_markup.inline_keyboard[0][0].callback_data;
+clear();
+await cbq(admin, apId, { message_id: 9, chat: { id: 9001 }, caption: 'c', photo: [{}] });
+assert.ok(sent(2002, /To'lov qabul qilindi/), 'delivered after approval');
+assert.equal((await db.paidOrderFor(2002, 'lowpoly-studio')).status, 'paid');
+// bob was referred by alice -> alice gets 10% of 300000
+assert.equal((await db.getUser(1001)).balance_uzs, 60000 + 30000);
+ok('card receipt -> admin approval -> delivery + referral bonus');
+
+// 10. admin /user and non-admin cannot use admin commands
+clear();
+await msg(admin, '/user 1001');
+assert.ok(sent(9001, /Alice[\s\S]*998901234567/));
+clear();
+await msg(bob, '/addbalance 2002 999999');
+assert.equal((await db.getUser(2002)).balance_uzs, 0);
+ok('admin /user works, non-admin blocked');
+
+// 11. blocked users are ignored
+await msg(admin, '/ban 2002');
+clear();
+await msg(bob, '/start');
+assert.equal(log.length, 0);
+ok('blocked user ignored');
+
+console.log(`\nALL ${n} BOT FLOWS PASSED`);
+await db.close();
+process.exit(0);

@@ -85,8 +85,8 @@ export function createHttp({ db, core, bot, env, root }) {
     return null;
   }
 
-  const view = (p, userId) => {
-    const paid = db.paidOrderFor(userId, p.id);
+  const view = (p, paidMap) => {
+    const paid = paidMap.get(p.id);
     return {
       id: p.id, name: p.name, category: p.category, version: p.version, tagline: p.tagline, description: p.description,
       features: p.features, price_stars: p.price_stars, price_uzs: p.price_uzs, size: p.size,
@@ -99,15 +99,22 @@ export function createHttp({ db, core, bot, env, root }) {
     const user = authUser(req);
     if (!user) return json(res, 401, { error: "Telegram ichida oching (initData tasdiqlanmadi)" });
     if (limited(`u${user.id}`)) return json(res, 429, { error: 'Juda ko\'p so\'rov' });
-    db.touchUser(user);
+    const row = await db.touchUser(user);
+    if (row.is_blocked) return json(res, 403, { error: 'Akkaunt bloklangan' });
     const route = `${req.method} ${url.pathname}`;
 
     if (route === 'GET /api/state') {
+      const [paid, prof] = await Promise.all([db.userPaid(user.id), db.profile(user.id)]);
+      const paidMap = new Map(paid.map((o) => [o.product_id, o]));
       return json(res, 200, {
         user: { id: user.id, name: user.first_name },
         bot: bot.me?.username || null,
-        payments: { stars: true, card: !!core.cardText() },
-        products: core.products().map((p) => view(p, user.id)),
+        payments: { stars: true, card: !!core.cardText(), balance: true },
+        me: {
+          balance: prof?.balance_uzs || 0, phone: prof?.phone || null, phone_verified: !!prof?.phone_verified,
+          referral: { code: prof?.referral_code, link: bot.me ? bot.refLink(prof?.referral_code) : '', count: prof?.referrals_count || 0, earned: prof?.referral_earned || 0, percent: core.refPercent() },
+        },
+        products: core.products().map((p) => view(p, paidMap)),
       });
     }
     if (req.method !== 'POST') return json(res, 404, { error: 'not found' });
@@ -116,8 +123,8 @@ export function createHttp({ db, core, bot, env, root }) {
     if (url.pathname === '/api/buy/stars') {
       const p = core.product(String(body.id));
       if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
-      if (core.owns(user.id, p.id)) return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
-      const order = core.starsOrderFor(user.id, p.id);
+      if (await core.owns(user.id, p.id)) return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      const order = await core.starsOrderFor(user.id, p.id);
       try { return json(res, 200, { link: await core.invoiceLink(order), orderId: order.id }); }
       catch (e) { console.error('[invoice]', e.message); return json(res, 502, { error: 'Hisob-faktura yaratib bo\'lmadi' }); }
     }
@@ -125,19 +132,29 @@ export function createHttp({ db, core, bot, env, root }) {
       const p = core.product(String(body.id));
       if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
       if (!core.cardText()) return json(res, 409, { error: 'Karta orqali to\'lov hozircha yoqilmagan' });
-      if (core.owns(user.id, p.id)) return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
-      const order = core.cardOrderFor(user.id, p.id);
+      if (await core.owns(user.id, p.id)) return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      const order = await core.cardOrderFor(user.id, p.id);
       const sent = await core.tgSafe('sendMessage', { chat_id: user.id, text: core.cardInstructions(order), parse_mode: 'HTML' });
       if (!sent) return json(res, 409, { error: 'Avval botga /start yuboring' });
       return json(res, 200, { orderId: order.id, amount: order.amount });
     }
+    if (url.pathname === '/api/buy/balance') {
+      const p = core.product(String(body.id));
+      if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
+      const r = await db.payWithBalance(user.id, p.id, p.price_uzs);
+      if (r.error === 'insufficient') return json(res, 409, { error: 'Balans yetarli emas' });
+      if (r.error === 'owned') return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      core.finishBalancePurchase(r).catch((e) => console.error('[balance deliver]', e.message));
+      core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> #${r.order.id}\n${p.name} · ${p.price_uzs} so'm\n👤 ${user.first_name} (<code>${user.id}</code>)`).catch(() => {});
+      return json(res, 200, { ok: true, orderId: r.order.id });
+    }
     if (url.pathname === '/api/download' || url.pathname === '/api/send') {
-      const o = db.getOrder(Number(body.orderId));
+      const o = await db.getOrder(Number(body.orderId));
       if (!o || o.user_id !== user.id || o.status !== 'paid') return json(res, 404, { error: 'Buyurtma topilmadi' });
       if (url.pathname === '/api/send') { const ok = await core.deliver(o); return json(res, ok ? 200 : 502, { ok }); }
       const base = core.httpsUrl();
       if (!base) return json(res, 409, { error: 'Server manzili sozlanmagan' });
-      return json(res, 200, { url: `${base}/dl/${db.createDownload(o)}` });
+      return json(res, 200, { url: `${base}/dl/${await db.createDownload(o)}` });
     }
     return json(res, 404, { error: 'not found' });
   }
@@ -166,15 +183,15 @@ export function createHttp({ db, core, bot, env, root }) {
       m = /^\/dl\/([\w-]{20,64})$/.exec(url.pathname);
       if (m && (req.method === 'GET' || req.method === 'HEAD')) {
         if (limited(`dl:${req.socket.remoteAddress}`, 60)) return res.writeHead(429).end('Too many requests');
-        const d = db.getDownload(m[1]);
-        const o = d && db.getOrder(d.order_id);
+        const d = await db.getDownload(m[1]);
+        const o = d && await db.getOrder(d.order_id);
         const p = d && core.product(d.product_id);
         if (!d || !o || o.status !== 'paid' || !p) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Havola yaroqsiz');
         if (d.expires_at < db.now()) return res.writeHead(410, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Havola muddati tugagan - botdan yangisini oling');
         const rangeStart = /^bytes=(\d+)-/.exec(req.headers.range || '');
         if (req.method === 'GET' && (!rangeStart || rangeStart[1] === '0')) {
           if (d.uses >= d.max_uses) return res.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Yuklab olish limiti tugagan - botdan yangi havola oling');
-          db.useDownload(m[1]);
+          await db.useDownload(m[1]);
         }
         if (p.packageFile) return serveFile(req, res, p.packageFile, { type: 'application/zip', name: p.fileName });
         if (core.r2 && p.remoteKey) {

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { esc, fmt } from './core.mjs';
 
 const PAGE = 8;
+const enc = encodeURIComponent;
 
 export function createBot({ db, tg, core, env }) {
   const { tgSafe } = core;
@@ -9,52 +10,57 @@ export function createBot({ db, tg, core, env }) {
   const webhookSecret = crypto.createHash('sha256').update('wh:' + env.BOT_TOKEN).digest('hex').slice(0, 48);
   const send = (chat_id, text, extra = {}) => tgSafe('sendMessage', { chat_id, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, ...extra });
   const answer = (id, text, alert = false) => tgSafe('answerCallbackQuery', { callback_query_id: id, text, show_alert: alert });
+  const refLink = (code) => `https://t.me/${me?.username}?start=ref_${code}`;
+  const backRow = (cb = 'home') => [{ text: '⬅️ Orqaga', callback_data: cb }];
 
-  // ---------- views ----------
-  function priceLine(p) {
-    return `💰 ⭐ <b>${fmt(p.price_stars)} Stars</b>  •  💳 <b>${fmt(p.price_uzs)} so'm</b>`;
-  }
+  // ---------- catalog views ----------
+  const priceLine = (p) => `💰 ⭐ <b>${fmt(p.price_stars)} Stars</b>  •  💳 <b>${fmt(p.price_uzs)} so'm</b>`;
 
   function caption(p, owned) {
     const feats = p.features.map((f) => `✅ ${esc(f)}`).join('\n');
-    let c = `<b>${esc(p.name)}</b> · v${p.version}\n<i>${esc(p.tagline)}</i>\n\n${esc(p.description)}\n\n${feats}\n\n${owned ? '✔️ <b>Siz sotib olgansiz</b>' : priceLine(p)}`;
-    if (c.length > 1000) c = `<b>${esc(p.name)}</b> · v${p.version}\n<i>${esc(p.tagline)}</i>\n\n${feats}\n\n${owned ? '✔️ <b>Siz sotib olgansiz</b>' : priceLine(p)}`;
+    const tail = owned ? '✔️ <b>Siz sotib olgansiz</b>' : priceLine(p);
+    let c = `<b>${esc(p.name)}</b> · v${p.version}\n<i>${esc(p.tagline)}</i>\n\n${esc(p.description)}\n\n${feats}\n\n${tail}`;
+    if (c.length > 1000) c = `<b>${esc(p.name)}</b> · v${p.version}\n<i>${esc(p.tagline)}</i>\n\n${feats}\n\n${tail}`;
     return c;
   }
 
-  function productKeyboard(p, userId) {
+  async function productKeyboard(p, userId) {
     const rows = [];
-    const paid = db.paidOrderFor(userId, p.id);
+    const paid = await db.paidOrderFor(userId, p.id);
     if (paid) rows.push([{ text: '⬇️ Faylni qayta yuborish', callback_data: `dl:${paid.id}` }]);
     else {
       rows.push([{ text: `⭐ Stars bilan sotib olish (${fmt(p.price_stars)})`, callback_data: `bs:${p.id}` }]);
+      const u = await db.getUser(userId);
+      if (u && u.balance_uzs >= p.price_uzs) rows.push([{ text: `💰 Balans bilan (${fmt(p.price_uzs)} so'm)`, callback_data: `bb:${p.id}` }]);
       if (core.cardText()) rows.push([{ text: `💳 Karta orqali (${fmt(p.price_uzs)} so'm)`, callback_data: `bc:${p.id}` }]);
     }
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: `${base}/?p=${encodeURIComponent(p.id)}` } }]);
-    rows.push([{ text: '⬅️ Orqaga', callback_data: 'pg:0' }]);
+    rows.push(backRow('pg:0'));
     return { inline_keyboard: rows };
   }
 
   async function showProduct(chatId, userId, id) {
     const p = core.product(id);
     if (!p?.available) return send(chatId, 'Bu mahsulot hozir mavjud emas.');
-    const owned = core.owns(userId, id);
-    const key = `vid:${p.id}:${p.size}:${core.manifest()[p.id]?.preview?.size}`;
+    const owned = await core.owns(userId, id);
+    const key = `vid:${p.id}:${p.size}:${p.sha256.slice(0, 8)}`;
     const cached = db.getCache(key);
-    const params = { chat_id: chatId, video: cached || undefined, caption: caption(p, owned), parse_mode: 'HTML', supports_streaming: true, reply_markup: productKeyboard(p, userId) };
-    const r = await tgSafe('sendVideo', params, cached ? null : { video: { path: p.previewFile, filename: `${p.id}.mp4` } });
-    if (r?.video?.file_id) db.putCache(key, r.video.file_id);
-    else if (!r) await send(chatId, caption(p, owned), { reply_markup: productKeyboard(p, userId) });
+    const markup = await productKeyboard(p, userId);
+    const r = await tgSafe('sendVideo', { chat_id: chatId, video: cached || undefined, caption: caption(p, owned), parse_mode: 'HTML', supports_streaming: true, reply_markup: markup },
+      cached ? null : { video: { path: p.previewFile, filename: `${p.id}.mp4` } });
+    if (r?.video?.file_id) await db.putCache(key, r.video.file_id);
+    else if (!r) await send(chatId, caption(p, owned), { reply_markup: markup });
   }
 
-  function catalogPage(page, userId) {
+  async function catalogPage(page, userId) {
     const all = core.products();
-    if (!all.length) return { text: '📦 Katalog hozircha bo\'sh. Tez orada yangi plaginlar qo\'shiladi.', markup: { inline_keyboard: [[{ text: '⬅️ Orqaga', callback_data: 'home' }]] } };
+    if (!all.length) return { text: '📦 Katalog hozircha bo\'sh. Tez orada yangi plaginlar qo\'shiladi.', markup: { inline_keyboard: [backRow('home')] } };
+    const owned = new Set((await db.userPaid(userId)).map((o) => o.product_id));
     const pages = Math.max(1, Math.ceil(all.length / PAGE));
     page = Math.min(Math.max(0, page), pages - 1);
     const slice = all.slice(page * PAGE, page * PAGE + PAGE);
-    const rows = slice.map((p) => [{ text: `${core.owns(userId, p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: `p:${p.id}` }]);
+    const rows = slice.map((p) => [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: `p:${p.id}` }]);
     const nav = [];
     if (page > 0) nav.push({ text: '⬅️', callback_data: `pg:${page - 1}` });
     nav.push({ text: `${page + 1}/${pages}`, callback_data: 'noop' });
@@ -62,39 +68,86 @@ export function createBot({ db, tg, core, env }) {
     rows.push(nav);
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: base } }]);
-    rows.push([{ text: '⬅️ Orqaga', callback_data: 'home' }]);
+    rows.push(backRow('home'));
     return { text: `📦 <b>Plaginlar katalogi</b> (${all.length} ta)\nBirini tanlang - namuna videosi va narxi ko'rsatiladi.`, markup: { inline_keyboard: rows } };
   }
 
   async function sendCatalog(chatId, userId, page = 0, editMsg = null) {
-    const v = catalogPage(page, userId);
+    const v = await catalogPage(page, userId);
     if (editMsg) return tgSafe('editMessageText', { chat_id: chatId, message_id: editMsg, text: v.text, parse_mode: 'HTML', reply_markup: v.markup });
     return send(chatId, v.text, { reply_markup: v.markup });
   }
 
   async function sendPurchases(chatId, userId) {
-    const paid = db.userPaid(userId);
-    if (!paid.length) return send(chatId, 'Sizda hali xaridlar yo\'q.', { reply_markup: { inline_keyboard: [[{ text: '📦 Katalog', callback_data: 'pg:0' }]] } });
+    const paid = await db.userPaid(userId);
+    if (!paid.length) return send(chatId, 'Sizda hali xaridlar yo\'q.', { reply_markup: { inline_keyboard: [[{ text: '📦 Katalog', callback_data: 'pg:0' }], backRow('home')] } });
     const rows = paid.map((o) => [{ text: `⬇️ ${core.product(o.product_id)?.name || o.product_id}`, callback_data: `dl:${o.id}` }]);
-    rows.push([{ text: '⬅️ Orqaga', callback_data: 'pg:0' }]);
+    rows.push(backRow('pf'));
     return send(chatId, `🧾 <b>Xaridlaringiz</b> (${paid.length})\nFaylni qayta olish uchun tanlang:`, { reply_markup: { inline_keyboard: rows } });
   }
 
+  // ---------- home / profile / referral ----------
   function homeView(firstName) {
     const base = core.httpsUrl();
     const rows = [];
     if (base) rows.push([{ text: '🛒 Do\'konni ochish', web_app: { url: base } }]);
-    rows.push([{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '🧾 Xaridlarim', callback_data: 'my' }]);
-    const n = core.products().length;
+    rows.push([{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '👤 Profil', callback_data: 'pf' }]);
+    rows.push([{ text: '🧾 Xaridlarim', callback_data: 'my' }]);
     return {
-      text: `Salom, <b>${esc(firstName)}</b>! 👋\n\n🎬 Bu yerda <b>${n} ta AI video plagini</b> sotiladi (Claude, Codex, Antigravity va boshqalar uchun).\nHar bir plagin uchun <b>namuna video</b> bor - ko'rib, ishonch hosil qilib sotib oling.\n\n⭐ Telegram Stars yoki 💳 karta orqali to'lang - fayl darhol yuboriladi.`,
+      text: `Salom, <b>${esc(firstName)}</b>! 👋\n\n🎬 Bu yerda <b>${core.products().length} ta AI video plagini</b> sotiladi (Claude, Codex, Antigravity va boshqalar uchun).\nHar bir plagin uchun <b>namuna video</b> bor - ko'rib, ishonch hosil qilib sotib oling.\n\n⭐ Telegram Stars yoki 💳 karta orqali to'lang - fayl darhol yuboriladi.\n👥 Do'stlaringizni taklif qiling - ular xarid qilsa, balansingizga ${core.refPercent()}% bonus tushadi.`,
       markup: { inline_keyboard: rows },
     };
   }
 
+  async function profileView(userId) {
+    const p = await db.profile(userId);
+    if (!p) return { text: 'Profil topilmadi. /start', markup: { inline_keyboard: [] } };
+    const link = refLink(p.referral_code);
+    const plugins = p.purchased_plugins ? p.purchased_plugins.split(', ').map((n) => `  • ${esc(n)}`).join('\n') : '  -';
+    const text = `👤 <b>Profil</b>\n\n`
+      + `Ism: <b>${esc(`${p.first_name} ${p.last_name || ''}`.trim())}</b>\n`
+      + `Username: ${p.username ? '@' + esc(p.username) : '-'}\n`
+      + `ID: <code>${p.telegram_id}</code>\n`
+      + `📱 Telefon: ${p.phone ? `<code>${esc(p.phone)}</code> ${p.phone_verified ? '✅' : ''}` : 'ulanmagan'}\n\n`
+      + `💰 Balans: <b>${fmt(p.balance_uzs)} so'm</b>\n`
+      + `🛍 Xaridlar: <b>${p.purchases_count}</b>\n${plugins}\n\n`
+      + `👥 Referal: <b>${p.referrals_count}</b> do'st · daromad <b>${fmt(p.referral_earned)} so'm</b>\n`
+      + `🔗 Sizning havolangiz:\n<code>${link}</code>\n`
+      + `<i>Do'stingiz shu havola orqali kirib plagin sotib olsa, siz ${core.refPercent()}% bonus olasiz.</i>`;
+    const rows = [
+      [{ text: p.phone ? '📱 Raqamni yangilash' : '📱 Raqamni ulashish', callback_data: 'ph' }],
+      [{ text: '🔗 Do\'stlarga yuborish', url: `https://t.me/share/url?url=${enc(link)}&text=${enc('AI video plaginlar do\'koni 🎬 - namuna videolarni ko\'ring:')}` }],
+      [{ text: '🧾 Xaridlarim', callback_data: 'my' }, { text: '👥 Referallar / tarix', callback_data: 'refs' }],
+      backRow('home'),
+    ];
+    return { text, markup: { inline_keyboard: rows } };
+  }
+
+  async function refsView(userId) {
+    const [list, hist, p] = await Promise.all([db.referralList(userId), db.balanceHistory(userId, 8), db.profile(userId)]);
+    const names = list.length
+      ? list.map((r) => `  • ${esc(r.first_name || 'Foydalanuvchi')}${r.username ? ' @' + esc(r.username) : ''} - ${fmt(r.total_bonus)} so'm`).join('\n')
+      : '  Hali hech kim yo\'q';
+    const types = { topup: 'To\'ldirish', referral: 'Referal', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin' };
+    const h = hist.length ? hist.map((t) => `  ${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} - ${types[t.type] || t.type}`).join('\n') : '  Harakatlar yo\'q';
+    return {
+      text: `👥 <b>Referallar</b>: ${p.referrals_count} ta, jami <b>${fmt(p.referral_earned)} so'm</b>\n${names}\n\n🧮 <b>Balans tarixi</b> (so'nggi)\n${h}\n\n💰 Hozirgi balans: <b>${fmt(p.balance_uzs)} so'm</b>`,
+      markup: { inline_keyboard: [backRow('pf')] },
+    };
+  }
+
+  const phoneKeyboard = { keyboard: [[{ text: '📱 Raqamni ulashish', request_contact: true }], [{ text: 'Bekor qilish' }]], resize_keyboard: true, one_time_keyboard: true };
+  const askPhone = (chat) => send(chat, '📱 Buyurtmalar va yordam uchun telefon raqamingizni ulashing. Quyidagi tugmani bosing (raqam faqat do\'kon admini uchun saqlanadi, ixtiyoriy).', { reply_markup: phoneKeyboard });
+
   async function sendStart(msg) {
     const v = homeView(msg.from.first_name);
     await send(msg.chat.id, v.text, { reply_markup: v.markup });
+  }
+
+  async function editOrSend(cb, v) {
+    const chat = cb.message?.chat?.id ?? cb.from.id;
+    if (cb.message?.text) return tgSafe('editMessageText', { chat_id: chat, message_id: cb.message.message_id, text: v.text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: v.markup });
+    return send(chat, v.text, { reply_markup: v.markup });
   }
 
   // ---------- admin ----------
@@ -103,20 +156,24 @@ export function createBot({ db, tg, core, env }) {
 /setprice &lt;id&gt; &lt;stars&gt; [so'm] - narx
 /setcard &lt;matn&gt; - karta rekvizitlari (karta to'lovini yoqadi)
 /orders - oxirgi buyurtmalar
+/user &lt;id|@username&gt; - foydalanuvchi profili
+/addbalance &lt;id&gt; &lt;so'm&gt; [izoh] - balans qo'shish (minus = ayirish)
+/setref &lt;foiz&gt; - referal bonus foizi
 /grant &lt;user_id&gt; &lt;id&gt; - qo'lda berish
 /refund &lt;order_id&gt; - Stars qaytarish
 /redeliver &lt;order_id&gt; - qayta yuborish
 /hide &lt;id&gt; | /show &lt;id&gt; - sotuvdan olish/qaytarish
-/addadmin &lt;user_id&gt; | /broadcast &lt;matn&gt; | /stats`;
+/ban &lt;id&gt; | /unban &lt;id&gt; | /addadmin &lt;id&gt;
+/broadcast &lt;matn&gt; | /stats`;
 
   async function adminCommand(msg, cmd, arg) {
     const chat = msg.chat.id;
     const parts = arg.split(/\s+/).filter(Boolean);
     switch (cmd) {
       case 'admin': case 'stats': {
-        const s = db.stats();
+        const s = await db.stats();
         const top = s.perProduct.slice(0, 5).map((r) => `• ${esc(core.product(r.product_id)?.name || r.product_id)}: ${r.n}`).join('\n') || '-';
-        return send(chat, `📊 <b>Statistika</b>\n👥 Foydalanuvchilar: ${s.users}\n✅ To'langan: ${s.paid}\n⭐ Stars: ${fmt(s.stars)}\n💳 So'm: ${fmt(s.uzs)}\n🕓 Chek kutmoqda: ${s.review}\n\n🏆 Top:\n${top}\n\n🌐 Mini app: ${core.publicUrl() || '<b>sozlanmagan</b>'}\n💳 Karta: ${core.cardText() ? 'yoqilgan' : "o'chiq (/setcard)"}\n\n${adminHelp}`);
+        return send(chat, `📊 <b>Statistika</b>\n👥 Foydalanuvchilar: ${s.users} (telefon: ${s.phones})\n✅ To'langan: ${s.paid}\n⭐ Stars: ${fmt(s.stars)}\n💳 So'm: ${fmt(s.uzs)}\n🕓 Chek kutmoqda: ${s.review}\n🤝 Referallar: ${s.referrals} · foiz: ${core.refPercent()}%\n💰 Foydalanuvchilar balansi jami: ${fmt(s.balances)} so'm\n\n🏆 Top:\n${top}\n\n🌐 Mini app: ${core.publicUrl() || '<b>sozlanmagan</b>'}\n💳 Karta: ${core.cardText() ? 'yoqilgan' : "o'chiq (/setcard)"}\n\n${adminHelp}`);
       }
       case 'products': {
         const lines = core.catalog.map((c) => { const p = core.product(c.id); return `${p.available ? '🟢' : '🔴'} <code>${p.id}</code> ⭐${fmt(p.price_stars)} / ${fmt(p.price_uzs)} so'm`; });
@@ -129,54 +186,79 @@ export function createBot({ db, tg, core, env }) {
         const s = Number(stars);
         if (s < 1 || s > 100000) return send(chat, 'Stars 1..100000 oralig\'ida bo\'lsin.');
         const u = /^\d+$/.test(uzs || '') ? Number(uzs) : p.price_uzs;
-        db.setPrice(id, s, u);
+        await db.setPrice(id, s, u);
         return send(chat, `✅ ${esc(p.name)}: ⭐${fmt(s)} / ${fmt(u)} so'm`);
       }
       case 'setcard': {
         if (!arg.trim()) return send(chat, 'Format: /setcard Karta: 8600 xxxx xxxx xxxx\nEgasi: ...');
-        db.setSetting('card_text', arg.trim());
+        await db.setSetting('card_text', arg.trim());
         return send(chat, '✅ Karta to\'lovi yoqildi. Mijozga ko\'rinadigan matn:\n\n' + esc(arg.trim()));
       }
+      case 'setref': {
+        const n = Number(parts[0]);
+        if (!Number.isInteger(n) || n < 0 || n > 50) return send(chat, 'Format: /setref &lt;0-50&gt;');
+        await db.setSetting('referral_percent', n);
+        return send(chat, `✅ Referal bonus: ${n}%`);
+      }
       case 'orders': {
-        const rows = db.recentOrders(15).map((o) => `#${o.id} ${o.status} · ${o.method} · ${fmt(o.amount)} ${o.currency} · u${o.user_id} · ${esc(o.product_id)}`);
+        const rows = (await db.recentOrders(15)).map((o) => `#${o.id} ${o.status} · ${o.method} · ${fmt(o.amount)} ${o.currency} · u${o.user_id} · ${esc(o.product_id)}`);
         return send(chat, rows.join('\n') || 'Buyurtma yo\'q');
+      }
+      case 'user': {
+        const u = parts[0] && await db.findUser(parts[0]);
+        if (!u) return send(chat, 'Format: /user &lt;id|@username&gt; (topilmadi)');
+        const p = await db.profile(u.telegram_id);
+        return send(chat, `👤 <b>${esc(p.first_name)}</b> ${p.username ? '@' + esc(p.username) : ''}\nID: <code>${p.telegram_id}</code>\n📱 ${p.phone ? esc(p.phone) : '-'}\n💰 ${fmt(p.balance_uzs)} so'm\n🛍 ${p.purchases_count}: ${esc(p.purchased_plugins || '-')}\n👥 ${p.referrals_count} do'st / ${fmt(p.referral_earned)} so'm\n🔗 kod: <code>${p.referral_code}</code>${u.referred_by ? ` · taklif qilgan: <code>${u.referred_by}</code>` : ''}${u.is_blocked ? '\n⛔ bloklangan' : ''}`);
+      }
+      case 'addbalance': {
+        const u = parts[0] && await db.findUser(parts[0]);
+        const sum = Number(parts[1]);
+        if (!u || !Number.isInteger(sum) || sum === 0) return send(chat, 'Format: /addbalance &lt;id|@username&gt; &lt;so\'m&gt; [izoh]');
+        const nb = await db.creditBalance(u.telegram_id, sum, 'admin', parts.slice(2).join(' ') || 'Admin');
+        if (nb === null) return send(chat, '❌ Balans manfiy bo\'lib qolardi.');
+        if (sum > 0) await send(u.telegram_id, `💰 Balansingizga <b>+${fmt(sum)} so'm</b> qo'shildi. Hozir: <b>${fmt(nb)} so'm</b>`);
+        return send(chat, `✅ Balans: ${fmt(nb)} so'm`);
       }
       case 'grant': {
         const [uid, pid] = parts;
         if (!/^\d+$/.test(uid || '') || !core.product(pid)) return send(chat, 'Format: /grant &lt;user_id&gt; &lt;product_id&gt;');
-        const id = db.createOrder(Number(uid), pid, 'grant', 0, 'XTR', 'paid');
-        db.markPaid(id, null);
-        const ok = await core.deliver(db.getOrder(id));
-        return send(chat, ok ? `✅ #${id} yuborildi` : `⚠️ #${id} yaratildi, lekin yuborilmadi (foydalanuvchi botni boshlaganmi?)`);
+        if (await db.paidOrderFor(Number(uid), pid)) return send(chat, 'Foydalanuvchida bu plagin allaqachon bor.');
+        const id = await db.createOrder(Number(uid), pid, 'grant', 0, 'XTR', 'pending');
+        const o = await core.completeOrder(id, null);
+        return send(chat, o?.delivered ? `✅ #${id} yuborildi` : `⚠️ #${id} yaratildi, lekin yuborilmadi (foydalanuvchi botni boshlaganmi?)`);
       }
       case 'refund': {
-        const o = db.getOrder(Number(parts[0]));
+        const o = await db.getOrder(Number(parts[0]));
         if (!o || o.status !== 'paid' || o.method !== 'stars' || !o.charge_id) return send(chat, 'Faqat to\'langan Stars buyurtmasini qaytarish mumkin.');
         const r = await tgSafe('refundStarPayment', { user_id: o.user_id, telegram_payment_charge_id: o.charge_id });
         if (!r) return send(chat, '❌ Telegram qaytarishni rad etdi.');
-        db.setStatus(o.id, 'refunded');
-        return send(chat, `✅ #${o.id} qaytarildi (${fmt(o.amount)} ⭐)`);
+        await db.setStatus(o.id, 'refunded');
+        return send(chat, `✅ #${o.id} qaytarildi (${fmt(o.amount)} ⭐). Referal bonusi o'zgarmadi.`);
       }
       case 'redeliver': {
-        const o = db.getOrder(Number(parts[0]));
+        const o = await db.getOrder(Number(parts[0]));
         if (!o || o.status !== 'paid') return send(chat, 'Buyurtma topilmadi yoki to\'lanmagan.');
-        const ok = await core.deliver(o);
-        return send(chat, ok ? '✅ Yuborildi' : '⚠️ Yuborilmadi');
+        return send(chat, (await core.deliver(o)) ? '✅ Yuborildi' : '⚠️ Yuborilmadi');
       }
       case 'hide': case 'show': {
         if (!core.product(parts[0])) return send(chat, 'Mahsulot topilmadi.');
-        db.setActive(parts[0], cmd === 'show');
+        await db.setActive(parts[0], cmd === 'show');
         return send(chat, cmd === 'show' ? '🟢 Ko\'rinadi' : '🔴 Yashirildi');
+      }
+      case 'ban': case 'unban': {
+        const u = parts[0] && await db.findUser(parts[0]);
+        if (!u) return send(chat, 'Foydalanuvchi topilmadi.');
+        await db.setBlocked(u.telegram_id, cmd === 'ban');
+        return send(chat, cmd === 'ban' ? '⛔ Bloklandi' : '✅ Blokdan chiqarildi');
       }
       case 'addadmin': {
         if (!/^\d+$/.test(parts[0] || '')) return send(chat, 'Format: /addadmin &lt;user_id&gt;');
-        db.touchUser({ id: Number(parts[0]), first_name: '' });
-        db.setAdmin(Number(parts[0]), true);
+        await db.setAdmin(Number(parts[0]), true);
         return send(chat, '✅ Admin qo\'shildi');
       }
       case 'broadcast': {
         if (!arg.trim()) return send(chat, 'Format: /broadcast &lt;matn&gt;');
-        const ids = db.allUserIds();
+        const ids = await db.allUserIds();
         let ok = 0;
         for (const id of ids) { if (await send(id, arg.trim())) ok++; await new Promise((r) => setTimeout(r, 40)); }
         return send(chat, `📣 Yuborildi: ${ok}/${ids.length}`);
@@ -188,8 +270,10 @@ export function createBot({ db, tg, core, env }) {
   // ---------- updates ----------
   async function onMessage(msg) {
     if (msg.chat.type !== 'private' || !msg.from || msg.from.is_bot) return;
-    db.touchUser(msg.from);
+    const user = await db.touchUser(msg.from);
+    if (user.is_blocked) return;
     const uid = msg.from.id;
+    const chat = msg.chat.id;
 
     if (msg.successful_payment) {
       const sp = msg.successful_payment;
@@ -203,43 +287,63 @@ export function createBot({ db, tg, core, env }) {
       return;
     }
 
+    if (msg.contact) {
+      if (msg.contact.user_id !== uid) return send(chat, 'Faqat o\'z raqamingizni ulashing.', { reply_markup: { remove_keyboard: true } });
+      const phone = '+' + String(msg.contact.phone_number).replace(/\D/g, '');
+      const r = await db.setPhone(uid, phone, true);
+      if (r.ok) {
+        await send(chat, '✅ Raqamingiz saqlandi.', { reply_markup: { remove_keyboard: true } });
+        const v = await profileView(uid);
+        return send(chat, v.text, { reply_markup: v.markup });
+      }
+      return send(chat, r.error === 'taken' ? '⚠️ Bu raqam boshqa akkauntga ulangan. Admin bilan bog\'laning.' : '⚠️ Raqam noto\'g\'ri formatda.', { reply_markup: { remove_keyboard: true } });
+    }
+
     const text = msg.text || '';
+    if (text === 'Bekor qilish') return send(chat, 'Bekor qilindi.', { reply_markup: { remove_keyboard: true } });
     const cm = /^\/(\w+)(?:@\w+)?(?:\s+([\s\S]*))?$/.exec(text);
     if (cm) {
       const cmd = cm[1].toLowerCase();
       const arg = cm[2] || '';
       if (cmd === 'start') {
         const payload = arg.trim();
-        if (payload.startsWith('p_') && core.product(payload.slice(2))?.available) return showProduct(msg.chat.id, uid, payload.slice(2));
-        return sendStart(msg);
+        if (payload.startsWith('ref_')) {
+          const inviter = await db.registerReferral(uid, payload.slice(4));
+          if (inviter) await send(inviter, `🎉 Yangi do'st qo'shildi: <b>${esc(msg.from.first_name)}</b>. U xarid qilsa, balansingizga ${core.refPercent()}% bonus tushadi.`);
+        }
+        if (payload.startsWith('p_') && core.product(payload.slice(2))?.available) return showProduct(chat, uid, payload.slice(2));
+        await sendStart(msg);
+        if (user.is_new && !user.phone) await askPhone(chat);
+        return;
       }
-      if (cmd === 'catalog' || cmd === 'shop') return sendCatalog(msg.chat.id, uid, 0);
-      if (cmd === 'my' || cmd === 'purchases') return sendPurchases(msg.chat.id, uid);
-      if (cmd === 'help') return send(msg.chat.id, 'Katalog: /catalog\nXaridlarim: /my\nMuammo bo\'lsa shu chatga yozing - admin javob beradi.');
+      if (cmd === 'catalog' || cmd === 'shop') return sendCatalog(chat, uid, 0);
+      if (cmd === 'my' || cmd === 'purchases') return sendPurchases(chat, uid);
+      if (cmd === 'profile' || cmd === 'balance' || cmd === 'ref') { const v = await profileView(uid); return send(chat, v.text, { reply_markup: v.markup }); }
+      if (cmd === 'help') return send(chat, 'Katalog: /catalog\nProfil, balans, referal: /profile\nXaridlarim: /my\nMuammo bo\'lsa shu chatga yozing - admin javob beradi.');
       if (cmd === 'claim') {
         const code = db.getSetting('setup_code');
         if (code && arg.trim() === code) {
-          db.setAdmin(uid, true);
-          db.setSetting('setup_code', '');
-          return send(msg.chat.id, `✅ Siz admin bo'ldingiz.\n\n${adminHelp}`);
+          await db.setAdmin(uid, true);
+          await db.setSetting('setup_code', '');
+          return send(chat, `✅ Siz admin bo'ldingiz.\n\n${adminHelp}`);
         }
-        return send(msg.chat.id, 'Kod noto\'g\'ri yoki ishlatilgan.');
+        return send(chat, 'Kod noto\'g\'ri yoki ishlatilgan.');
       }
       if (core.isAdmin(uid)) { const r = await adminCommand(msg, cmd, arg); if (r !== false) return r; }
-      return send(msg.chat.id, 'Noma\'lum buyruq. /catalog');
+      return send(chat, 'Noma\'lum buyruq. /catalog');
     }
 
     // payment receipt (photo / image document)
     const photo = msg.photo?.at(-1);
     const doc = msg.document && /^(image\/|application\/pdf)/.test(msg.document.mime_type || '') ? msg.document : null;
     if (photo || doc) {
-      const order = db.latestAwaiting(uid);
-      if (!order) return send(msg.chat.id, 'Avval mahsulotni tanlang va "💳 Karta orqali" tugmasini bosing. /catalog');
+      const order = await db.latestAwaiting(uid);
+      if (!order) return send(chat, 'Avval mahsulotni tanlang va "💳 Karta orqali" tugmasini bosing. /catalog');
       const fileId = photo ? photo.file_id : doc.file_id;
       const kind = photo ? 'photo' : 'document';
-      db.setReceipt(order.id, fileId, kind);
+      await db.setReceipt(order.id, fileId, kind);
       const p = core.product(order.product_id);
-      await send(msg.chat.id, `🕓 Chek qabul qilindi (buyurtma #${order.id}). Admin tekshirib tasdiqlaydi - odatda bir necha daqiqa.`);
+      await send(chat, `🕓 Chek qabul qilindi (buyurtma #${order.id}). Admin tekshirib tasdiqlaydi - odatda bir necha daqiqa.`);
       const cap = `🧾 <b>Yangi chek</b> #${order.id}\n📦 ${esc(p?.name)}\n💰 ${fmt(order.amount)} so'm\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)`;
       const markup = { inline_keyboard: [[{ text: '✅ Tasdiqlash', callback_data: `ap:${order.id}` }, { text: '❌ Rad etish', callback_data: `rj:${order.id}` }]] };
       for (const a of core.adminIds()) {
@@ -248,25 +352,25 @@ export function createBot({ db, tg, core, env }) {
       if (!core.adminIds().length) console.warn('No admin configured - receipt can not be reviewed. Use /claim <code>.');
       return;
     }
-    if (text) return send(msg.chat.id, 'Katalog uchun /catalog ni bosing.');
+    if (text) return send(chat, 'Katalog uchun /catalog ni bosing.');
   }
 
   async function onCallback(cb) {
     const uid = cb.from.id;
     const chat = cb.message?.chat?.id ?? uid;
-    db.touchUser(cb.from);
+    const user = await db.touchUser(cb.from);
+    if (user.is_blocked) return answer(cb.id);
+    const m = cb.message;
     const [kind, arg] = [cb.data.split(':')[0], cb.data.slice(cb.data.indexOf(':') + 1)];
+    const deletable = !!(m && (m.video || m.invoice));
 
     if (cb.data === 'noop') return answer(cb.id);
-    if (cb.data === 'home') {
-      await answer(cb.id);
-      const v = homeView(cb.from.first_name);
-      if (cb.message?.text) return tgSafe('editMessageText', { chat_id: chat, message_id: cb.message.message_id, text: v.text, parse_mode: 'HTML', reply_markup: v.markup });
-      return send(chat, v.text, { reply_markup: v.markup });
-    }
+    if (cb.data === 'home') { await answer(cb.id); return editOrSend(cb, homeView(cb.from.first_name)); }
+    if (cb.data === 'pf') { await answer(cb.id); return editOrSend(cb, await profileView(uid)); }
+    if (cb.data === 'refs') { await answer(cb.id); return editOrSend(cb, await refsView(uid)); }
     if (cb.data === 'my') { await answer(cb.id); return sendPurchases(chat, uid); }
-    const m = cb.message;
-    const deletable = !!(m && (m.video || m.invoice));
+    if (cb.data === 'ph') { await answer(cb.id); return askPhone(chat); }
+
     if (kind === 'pg') {
       await answer(cb.id);
       if (m?.text) return sendCatalog(chat, uid, Number(arg), m.message_id);
@@ -282,39 +386,52 @@ export function createBot({ db, tg, core, env }) {
     if (kind === 'bs') {
       const p = core.product(arg);
       if (!p?.available) return answer(cb.id, 'Mahsulot mavjud emas', true);
-      const paid = db.paidOrderFor(uid, p.id);
+      const paid = await db.paidOrderFor(uid, p.id);
       if (paid) { await answer(cb.id, 'Siz allaqachon sotib olgansiz - fayl yuborilmoqda'); return core.deliver(paid); }
       await answer(cb.id);
-      const order = core.starsOrderFor(uid, p.id);
+      const order = await core.starsOrderFor(uid, p.id);
       const r = await core.sendInvoice(chat, order).catch((e) => { console.error(e.message); return null; });
       if (!r) await send(chat, '❌ Hisob-faktura yaratib bo\'lmadi. Keyinroq urinib ko\'ring.');
       return;
+    }
+    if (kind === 'bb') {
+      const p = core.product(arg);
+      if (!p?.available) return answer(cb.id, 'Mahsulot mavjud emas', true);
+      const r = await db.payWithBalance(uid, p.id, p.price_uzs);
+      if (r.error === 'insufficient') return answer(cb.id, 'Balansingiz yetarli emas', true);
+      if (r.error === 'owned') return answer(cb.id, 'Siz allaqachon sotib olgansiz', true);
+      await answer(cb.id, 'Balansdan to\'landi ✅');
+      await core.finishBalancePurchase(r);
+      return core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> #${r.order.id}\n${esc(p.name)} · ${fmt(p.price_uzs)} so'm\n👤 ${esc(cb.from.first_name)} (<code>${uid}</code>)`);
     }
     if (kind === 'bc') {
       const p = core.product(arg);
       if (!p?.available) return answer(cb.id, 'Mahsulot mavjud emas', true);
       if (!core.cardText()) return answer(cb.id, 'Karta orqali to\'lov hozircha yoqilmagan. Stars dan foydalaning.', true);
-      if (db.paidOrderFor(uid, p.id)) return answer(cb.id, 'Siz allaqachon sotib olgansiz', true);
+      if (await db.paidOrderFor(uid, p.id)) return answer(cb.id, 'Siz allaqachon sotib olgansiz', true);
       await answer(cb.id);
-      return send(chat, core.cardInstructions(core.cardOrderFor(uid, p.id)), { reply_markup: { inline_keyboard: [[{ text: '⬅️ Orqaga', callback_data: `p:${p.id}` }]] } });
+      return send(chat, core.cardInstructions(await core.cardOrderFor(uid, p.id)), { reply_markup: { inline_keyboard: [backRow(`p:${p.id}`)] } });
     }
     if (kind === 'dl') {
-      const o = db.getOrder(Number(arg));
+      const o = await db.getOrder(Number(arg));
       if (!o || o.user_id !== uid || o.status !== 'paid') return answer(cb.id, 'Topilmadi', true);
       await answer(cb.id, 'Yuborilmoqda...');
       return core.deliver(o);
     }
     if (kind === 'ap' || kind === 'rj') {
       if (!core.isAdmin(uid)) return answer(cb.id, 'Ruxsat yo\'q', true);
-      const o = db.getOrder(Number(arg));
+      const o = await db.getOrder(Number(arg));
       if (!o || o.status !== 'review') return answer(cb.id, `Holat: ${o?.status || 'topilmadi'}`, true);
       const who = `${cb.from.first_name}${cb.from.username ? ' @' + cb.from.username : ''}`;
       if (kind === 'ap') {
-        db.markPaid(o.id, null);
-        await core.deliver(db.getOrder(o.id));
+        try { await core.completeOrder(o.id, null); }
+        catch (e) {
+          if (e.code === '23505') { await db.setStatus(o.id, 'rejected'); return answer(cb.id, 'Bu foydalanuvchida plagin allaqachon bor - rad etildi', true); }
+          throw e;
+        }
         await answer(cb.id, 'Tasdiqlandi, fayl yuborildi');
       } else {
-        db.setStatus(o.id, 'awaiting_receipt');
+        await db.setStatus(o.id, 'awaiting_receipt');
         await send(o.user_id, `❌ Buyurtma #${o.id} cheki tasdiqlanmadi. Iltimos to'g'ri chekni qayta yuboring yoki admin bilan bog'laning.`);
         await answer(cb.id, 'Rad etildi');
       }
@@ -326,10 +443,10 @@ export function createBot({ db, tg, core, env }) {
 
   async function onPreCheckout(q) {
     const m = /^o:(\d+)$/.exec(q.invoice_payload || '');
-    const o = m && db.getOrder(Number(m[1]));
+    const o = m && await db.getOrder(Number(m[1]));
     const p = o && core.product(o.product_id);
-    const ok = !!(o && p?.available && o.user_id === q.from.id && o.method === 'stars' && o.status === 'pending' && q.currency === 'XTR' && q.total_amount === o.amount);
-    if (ok && db.paidOrderFor(o.user_id, o.product_id)) return tgSafe('answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok: false, error_message: 'Siz bu plaginni allaqachon sotib olgansiz.' });
+    let ok = !!(o && p?.available && o.user_id === q.from.id && o.method === 'stars' && o.status === 'pending' && q.currency === 'XTR' && q.total_amount === o.amount);
+    if (ok && await db.paidOrderFor(o.user_id, o.product_id)) return tgSafe('answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok: false, error_message: 'Siz bu plaginni allaqachon sotib olgansiz.' });
     return tgSafe('answerPreCheckoutQuery', ok
       ? { pre_checkout_query_id: q.id, ok: true }
       : { pre_checkout_query_id: q.id, ok: false, error_message: 'Narx yoki buyurtma o\'zgargan. Iltimos qaytadan urinib ko\'ring.' });
@@ -349,7 +466,7 @@ export function createBot({ db, tg, core, env }) {
     const base = core.httpsUrl();
     await tgSafe('setMyCommands', { commands: [
       { command: 'start', description: 'Boshlash' }, { command: 'catalog', description: 'Plaginlar katalogi' },
-      { command: 'my', description: 'Xaridlarim' }, { command: 'help', description: 'Yordam' } ] });
+      { command: 'profile', description: 'Profil, balans, referal' }, { command: 'my', description: 'Xaridlarim' }, { command: 'help', description: 'Yordam' } ] });
     if (base && base !== lastMenuUrl) {
       const r = await tgSafe('setChatMenuButton', { menu_button: { type: 'web_app', text: '🛒 Do\'kon', web_app: { url: base } } });
       if (r) lastMenuUrl = base;
@@ -383,5 +500,7 @@ export function createBot({ db, tg, core, env }) {
     }
   }
 
-  return { start, handle, webhookSecret, get me() { return me; } };
+  const init = async () => { me = await tg.call('getMe'); };
+
+  return { start, init, handle, webhookSecret, profileView, refLink, get me() { return me; } };
 }

@@ -74,3 +74,13 @@ button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
 .modal-card .note{color:var(--mut);font-size:13px}
 .toast{position:fixed;left:50%;bottom:calc(90px + var(--safe-b));transform:translateX(-50%);background:#000d;color:#fff;padding:10px 16px;border-radius:12px;z-index:60;max-width:90%;text-align:center}
 .toast.err{background:#a02020e6}
+
+.tabs button{font-size:14px;padding:9px 4px}
+.pcard{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px;margin-top:12px}
+.pcard h3{margin:0 0 8px;font-size:15px;color:var(--mut);font-weight:600}
+.bal{font-size:28px;font-weight:800;color:var(--ok)}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
+.kv:last-child{border-bottom:0}.kv span{color:var(--mut)}
+.reflink{word-break:break-all;background:var(--card2);padding:10px;border-radius:10px;font-size:13px;margin:8px 0}
+.btnrow{display:flex;gap:8px;margin-top:8px}.btnrow>*{flex:1}
+.pbtn.bal2{background:linear-gradient(135deg,#27ae60,#2ecc71);color:#04210f}

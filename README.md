@@ -15,3 +15,8 @@ node scripts/set-url.mjs https://<your https host>   # Mini App needs public HTT
 ```
 Admin: send `/claim <code>` (code is in `data/setup-code.txt` until used), then `/admin`.
 Card payments: `/setcard Karta: 8600 .... \n Egasi: ...` (turns the button on). Prices: `/setprice <id> <stars> [so'm]`.
+
+## Database (Neon Postgres)
+Run `db/schema.sql` once in the Neon SQL editor, then set `DATABASE_URL` (Neon connection string) in `.env` / Render.
+Local development without Neon: `DATABASE_URL=pglite:./data/pg`. Tests (embedded Postgres): `npm test`.
+Profile (phone, balance, purchases) and referral program live in the DB; referral bonus % is `settings.referral_percent` (`/setref` in the bot).

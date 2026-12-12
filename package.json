@@ -4,10 +4,19 @@
   "private": true,
   "type": "module",
   "description": "Telegram bot + Mini App marketplace for AI video plugins (Stars + card payments, preview videos, secure delivery)",
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
     "prepare-assets": "node scripts/prepare.mjs",
     "start": "node src/server.mjs",
-    "check": "node --check src/server.mjs && node --check src/bot.mjs && node --check src/http.mjs && node --check src/db.mjs && node --check src/tg.mjs && node --check src/core.mjs && node --check scripts/prepare.mjs"
+    "test": "node scripts/test-db.mjs && node scripts/test-bot.mjs",
+    "check": "node --check src/server.mjs && node --check src/bot.mjs && node --check src/http.mjs && node --check src/db.mjs && node --check src/tg.mjs && node --check src/pgconn.mjs && node --check src/core.mjs && node --check scripts/prepare.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
   }
 }

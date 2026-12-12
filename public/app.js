@@ -6,7 +6,7 @@ const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + 
 
 const initData = tg?.initData || '';
 const devUser = new URLSearchParams(location.search).get('dev');
-const state = { products: [], payments: { stars: true, card: false }, cat: 'Hammasi', q: '', open: null, bot: null };
+const state = { products: [], payments: { stars: true, card: false, balance: true }, cat: 'Hammasi', q: '', open: null, bot: null, me: { balance: 0, phone: null, referral: {} } };
 
 if (tg) {
   tg.ready(); tg.expand();
@@ -54,6 +54,32 @@ function render() {
       <div class="rt"><b>${esc(p.name)}</b><small>v${esc(p.version)} · ${mb(p.size)}</small></div>
       <button class="pbtn ok" data-dl="${p.orderId}">⬇️ Yuklash</button></div>`).join('')
     : '<div class="empty">Hali xaridlaringiz yo\'q.<br>Do\'konda namuna videolarni ko\'rib tanlang.</div>';
+  renderProfile();
+}
+
+function renderProfile() {
+  const m = state.me, r = m.referral || {};
+  const mine = state.products.filter((p) => p.owned);
+  $('#prof').innerHTML = `
+    <div class="pcard"><h3>💰 Balans</h3><div class="bal">${fmt(m.balance)} so'm</div>
+      <div class="kv"><span>📱 Telefon</span><b>${m.phone ? esc(m.phone) + (m.phone_verified ? ' ✅' : '') : 'ulanmagan'}</b></div>
+      <div class="kv"><span>🛍 Xaridlar</span><b>${mine.length} ta</b></div>
+      ${m.phone ? '' : '<div class="btnrow"><button class="pbtn" id="getPhone">📱 Raqamni ulashish</button></div>'}</div>
+    <div class="pcard"><h3>👥 Referal dasturi</h3>
+      <div class="kv"><span>Taklif qilinganlar</span><b>${r.count || 0}</b></div>
+      <div class="kv"><span>Daromad</span><b>${fmt(r.earned || 0)} so'm</b></div>
+      <p style="color:var(--mut);margin:8px 0 0;font-size:13px">Do'stingiz sizning havolangiz orqali plagin sotib olsa, balansingizga ${r.percent ?? 10}% bonus tushadi. Balans bilan keyingi plaginlarni sotib olasiz.</p>
+      <div class="reflink">${esc(r.link || '')}</div>
+      <div class="btnrow"><button class="ghost-btn" id="copyRef">📋 Nusxalash</button><button class="pbtn" id="shareRef">🔗 Ulashish</button></div></div>`;
+  $('#getPhone')?.addEventListener('click', () => {
+    if (!tg?.requestContact) return toast('Botda /profile orqali ulang', true);
+    tg.requestContact(async (ok) => { if (ok) { toast('Raqam yuborildi'); setTimeout(() => refresh().catch(() => {}), 1500); } });
+  });
+  $('#copyRef')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(r.link); toast('Nusxalandi'); } catch { toast(r.link); } });
+  $('#shareRef')?.addEventListener('click', () => {
+    const u = `https://t.me/share/url?url=${encodeURIComponent(r.link)}&text=${encodeURIComponent("AI video plaginlar do'koni 🎬 - namuna videolarni ko'ring:")}`;
+    if (tg?.openTelegramLink) tg.openTelegramLink(u); else window.open(u, '_blank');
+  });
 }
 
 function buyBar(p) {
@@ -98,17 +124,20 @@ function closeProduct() {
 function openPay(p) {
   $('#payTitle').textContent = `${p.name} - to'lov usuli`;
   const btns = [`<button class="pbtn star" id="payStars">⭐ Telegram Stars - ${fmt(p.price_stars)}</button>`];
+  const canBal = state.me.balance >= p.price_uzs;
+  if (canBal) btns.push(`<button class="pbtn bal2" id="payBal">💰 Balans bilan - ${fmt(p.price_uzs)} so'm <small>(balans: ${fmt(state.me.balance)})</small></button>`);
   if (state.payments.card) btns.push(`<button class="pbtn" id="payCard">💳 Karta orqali - ${fmt(p.price_uzs)} so'm</button><div class="note">Karta: rekvizitlar botga yuboriladi, chekni botga tashlaysiz, admin tasdiqlagach fayl keladi.</div>`);
   else btns.push('<div class="note">Stars: Telegram ichida to\'lanadi, fayl darhol yuboriladi.</div>');
   $('#payBtns').innerHTML = btns.join('');
   $('#pay').hidden = false;
   $('#payStars').onclick = () => payStars(p);
+  if (canBal) $('#payBal').onclick = () => payBalance(p);
   if (state.payments.card) $('#payCard').onclick = () => payCard(p);
 }
 
 async function refresh() {
   const d = await api('/api/state');
-  state.products = d.products; state.payments = d.payments; state.bot = d.bot;
+  state.products = d.products; state.payments = d.payments; state.bot = d.bot; state.me = d.me;
   render();
   if (state.open) { state.open = state.products.find((x) => x.id === state.open.id) || null; if (state.open) buyBar(state.open); }
 }
@@ -139,6 +168,16 @@ async function payStars(p) {
   } catch (e) { b.disabled = false; toast(e.message, true); }
 }
 
+async function payBalance(p) {
+  const b = $('#payBal'); b.disabled = true;
+  try {
+    await api('/api/buy/balance', { id: p.id });
+    $('#pay').hidden = true;
+    toast('Balansdan to\'landi! Fayl botga yuborilmoqda...');
+    await waitOwned(p.id);
+  } catch (e) { b.disabled = false; toast(e.message, true); }
+}
+
 async function payCard(p) {
   const b = $('#payCard'); b.disabled = true;
   try {
@@ -160,9 +199,9 @@ async function download(orderId) {
 $('#tabs').onclick = (e) => {
   const t = e.target.closest('button'); if (!t) return;
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b === t));
-  $('#shop').hidden = t.dataset.tab !== 'shop'; $('#mine').hidden = t.dataset.tab !== 'mine';
+  $('#shop').hidden = t.dataset.tab !== 'shop'; $('#mine').hidden = t.dataset.tab !== 'mine'; $('#prof').hidden = t.dataset.tab !== 'prof';
   $('#empty').hidden = t.dataset.tab !== 'shop' ? true : state.products.length > 0;
-  if (t.dataset.tab === 'mine') refresh().catch(() => {});
+  if (t.dataset.tab !== 'shop') refresh().catch(() => {});
 };
 $('#chips').onclick = (e) => { const b = e.target.closest('button'); if (b) { state.cat = b.dataset.c; render(); } };
 $('#q').oninput = (e) => { state.q = e.target.value; render(); };

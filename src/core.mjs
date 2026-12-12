@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-export const fmt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+export const fmt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const DOC_LIMIT = 49 * 1024 * 1024;
 
 export function createCore({ db, tg, env, root, r2 = null }) {
   const catalog = JSON.parse(fs.readFileSync(path.join(root, 'catalog.json'), 'utf8')).products;
   const byId = new Map(catalog.map((p) => [p.id, p]));
-  for (const p of catalog) db.seedProduct(p);
+  const init = () => db.seedProducts(catalog);
 
   const dataDir = path.join(root, 'data');
   const manifestFile = path.join(dataDir, 'manifest.json');
@@ -49,8 +49,8 @@ export function createCore({ db, tg, env, root, r2 = null }) {
 
   function product(id) {
     const c = byId.get(id);
-    if (!c) return null;
-    const row = db.getProduct(id);
+    const row = c && db.getProduct(id);
+    if (!c || !row) return null;
     const lm = manifest()[id]?.package;
     const rm = r2 ? remote()[id] : null;
     const localFile = lm?.file && fs.existsSync(lm.file) ? lm.file : '';
@@ -72,20 +72,21 @@ export function createCore({ db, tg, env, root, r2 = null }) {
       posterFile,
     };
   }
-  const products = () => catalog.map((c) => product(c.id)).filter((p) => p.available);
+  const products = () => catalog.map((c) => product(c.id)).filter((p) => p?.available);
   const cardText = () => db.getSetting('card_text');
-  const owns = (userId, productId) => !!db.paidOrderFor(userId, productId);
+  const owns = async (userId, productId) => !!(await db.paidOrderFor(userId, productId));
+  const refPercent = () => Number(db.getSetting('referral_percent') ?? 10);
 
   const tgSafe = async (method, params, files) => {
     try { return await tg.call(method, params, files); } catch (e) { console.error('[tg]', e.message); return null; }
   };
 
   // ---------- orders / payments ----------
-  function starsOrderFor(userId, productId) {
+  async function starsOrderFor(userId, productId) {
     const p = product(productId);
-    const open = db.openStarsOrder(userId, productId);
+    const open = await db.openStarsOrder(userId, productId);
     if (open && open.amount === p.price_stars) return open;
-    const id = db.createOrder(userId, productId, 'stars', p.price_stars, 'XTR', 'pending');
+    const id = await db.createOrder(userId, productId, 'stars', p.price_stars, 'XTR', 'pending');
     return db.getOrder(id);
   }
 
@@ -105,11 +106,11 @@ export function createCore({ db, tg, env, root, r2 = null }) {
     reply_markup: { inline_keyboard: [[{ text: `⭐ ${order.amount} Stars to'lash`, pay: true }], [{ text: '⬅️ Orqaga', callback_data: `p:${order.product_id}` }]] },
   });
 
-  function cardOrderFor(userId, productId) {
+  async function cardOrderFor(userId, productId) {
     const p = product(productId);
-    const open = db.latestAwaiting(userId);
+    const open = await db.latestAwaiting(userId);
     if (open && open.product_id === productId && open.amount === p.price_uzs) return open;
-    const id = db.createOrder(userId, productId, 'card', p.price_uzs, 'UZS', 'awaiting_receipt');
+    const id = await db.createOrder(userId, productId, 'card', p.price_uzs, 'UZS', 'awaiting_receipt');
     return db.getOrder(id);
   }
 
@@ -122,7 +123,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
   async function deliver(order) {
     const p = product(order.product_id);
     if (!p) return false;
-    const token = db.createDownload(order);
+    const token = await db.createDownload(order);
     const base = httpsUrl();
     const link = base ? `${base}/dl/${token}` : '';
     const sizeMb = (p.size / 1048576).toFixed(1);
@@ -143,14 +144,14 @@ export function createCore({ db, tg, env, root, r2 = null }) {
       }
       if (cached || files) {
         const r = await tgSafe('sendDocument', { chat_id: order.user_id, document: cached || undefined, caption: text, parse_mode: 'HTML', reply_markup: kb }, files);
-        if (r?.document?.file_id) { db.putCache(cacheKey, r.document.file_id); sent = true; }
+        if (r?.document?.file_id) { await db.putCache(cacheKey, r.document.file_id); sent = true; }
       }
     }
     if (!sent) {
       const r = await tgSafe('sendMessage', { chat_id: order.user_id, text: link ? text : text + `\n\n⏳ Yuklab olish havolasi tayyorlanmoqda, admin yuboradi.`, parse_mode: 'HTML', reply_markup: kb });
       sent = !!r && !!link;
     }
-    db.setDelivered(order.id, sent);
+    await db.setDelivered(order.id, sent);
     if (!sent) await notifyAdmins(`⚠️ Buyurtma #${order.id} (${esc(p.name)}) yetkazilmadi: PUBLIC_URL (https) sozlanmagan yoki fayl 49MB dan katta. Sozlagach /redeliver ${order.id}`);
     return sent;
   }
@@ -159,18 +160,33 @@ export function createCore({ db, tg, env, root, r2 = null }) {
     for (const id of adminIds()) await tgSafe('sendMessage', { chat_id: id, text, parse_mode: 'HTML', ...extra });
   }
 
+  // after an order turned paid: tell the inviter about the bonus
+  async function afterPaid(r) {
+    if (r?.bonus > 0 && r.referrerId) {
+      const o = r.order;
+      const p = o && product(o.product_id);
+      await tgSafe('sendMessage', { chat_id: r.referrerId, parse_mode: 'HTML', text: `💸 <b>Referal bonus!</b>\nDo'stingiz ${p ? esc(p.name) : 'plagin'} sotib oldi.\nBalansingizga <b>+${fmt(r.bonus)} so'm</b> tushdi.` });
+    }
+  }
+
   async function completeOrder(orderId, chargeId) {
-    const o = db.getOrder(orderId);
-    if (!o) return null;
-    if (o.status !== 'paid') db.markPaid(orderId, chargeId);
-    const fresh = db.getOrder(orderId);
-    if (!fresh.delivered) await deliver(fresh);
+    const r = await db.markPaid(orderId, chargeId);
+    if (r.transitioned) await afterPaid(r);
+    const fresh = await db.getOrder(orderId);
+    if (fresh && !fresh.delivered) await deliver(fresh);
+    return fresh;
+  }
+
+  async function finishBalancePurchase(r) {
+    await afterPaid(r);
+    const fresh = await db.getOrder(r.order.id);
+    await deliver(fresh);
     return fresh;
   }
 
   return {
-    catalog, product, products, manifest, r2, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
-    starsOrderFor, invoiceLink, sendInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, notifyAdmins, tgSafe,
-    DOC_LIMIT,
+    catalog, init, product, products, manifest, r2, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns, refPercent,
+    starsOrderFor, invoiceLink, sendInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
+    notifyAdmins, tgSafe, DOC_LIMIT,
   };
 }

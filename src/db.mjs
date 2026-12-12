@@ -1,121 +1,183 @@
-import { DatabaseSync } from 'node:sqlite';
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 
-export function openDb(dataDir) {
-  fs.mkdirSync(dataDir, { recursive: true });
-  const db = new DatabaseSync(path.join(dataDir, 'market.db'));
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, is_admin INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS products (
-      id TEXT PRIMARY KEY, price_stars INTEGER NOT NULL, price_uzs INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1
-    );
-    CREATE TABLE IF NOT EXISTS orders (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, product_id TEXT NOT NULL,
-      method TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL,
-      status TEXT NOT NULL, charge_id TEXT, receipt_file_id TEXT, receipt_kind TEXT,
-      created_at INTEGER NOT NULL, paid_at INTEGER, delivered INTEGER NOT NULL DEFAULT 0, note TEXT
-    );
-    CREATE INDEX IF NOT EXISTS orders_user ON orders(user_id, status);
-    CREATE TABLE IF NOT EXISTS downloads (
-      token TEXT PRIMARY KEY, order_id INTEGER NOT NULL, product_id TEXT NOT NULL, user_id INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0, max_uses INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS file_cache (k TEXT PRIMARY KEY, file_id TEXT NOT NULL);
-  `);
-
+// Postgres data layer. Hot read-mostly tables (products, settings, file cache, admin ids) are mirrored in memory
+// (write-through) so the sync helpers used while building keyboards stay cheap. Everything else is async.
+export async function createDb(conn) {
+  const { query, tx } = conn;
   const now = () => Math.floor(Date.now() / 1000);
-  const q = {
-    upsertUser: db.prepare(`INSERT INTO users(id,username,first_name,created_at,last_seen) VALUES(?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET username=excluded.username, first_name=excluded.first_name, last_seen=excluded.last_seen`),
-    getUser: db.prepare('SELECT * FROM users WHERE id=?'),
-    admins: db.prepare('SELECT id FROM users WHERE is_admin=1'),
-    setAdmin: db.prepare('UPDATE users SET is_admin=? WHERE id=?'),
-    allUsers: db.prepare('SELECT id FROM users'),
-    getProduct: db.prepare('SELECT * FROM products WHERE id=?'),
-    insProduct: db.prepare('INSERT OR IGNORE INTO products(id,price_stars,price_uzs,active) VALUES(?,?,?,1)'),
-    setPrice: db.prepare('UPDATE products SET price_stars=?, price_uzs=? WHERE id=?'),
-    setActive: db.prepare('UPDATE products SET active=? WHERE id=?'),
-    allProducts: db.prepare('SELECT * FROM products'),
-    insOrder: db.prepare(`INSERT INTO orders(user_id,product_id,method,amount,currency,status,created_at) VALUES(?,?,?,?,?,?,?)`),
-    getOrder: db.prepare('SELECT * FROM orders WHERE id=?'),
-    paidOrderFor: db.prepare(`SELECT * FROM orders WHERE user_id=? AND product_id=? AND status='paid' ORDER BY id DESC LIMIT 1`),
-    userPaid: db.prepare(`SELECT * FROM orders WHERE user_id=? AND status='paid' ORDER BY paid_at DESC`),
-    latestAwaiting: db.prepare(`SELECT * FROM orders WHERE user_id=? AND status='awaiting_receipt' ORDER BY id DESC LIMIT 1`),
-    openStars: db.prepare(`SELECT * FROM orders WHERE user_id=? AND product_id=? AND method='stars' AND status='pending' ORDER BY id DESC LIMIT 1`),
-    setStatus: db.prepare('UPDATE orders SET status=? WHERE id=?'),
-    setReceipt: db.prepare(`UPDATE orders SET receipt_file_id=?, receipt_kind=?, status='review' WHERE id=?`),
-    markPaid: db.prepare(`UPDATE orders SET status='paid', paid_at=?, charge_id=COALESCE(?,charge_id) WHERE id=?`),
-    setDelivered: db.prepare('UPDATE orders SET delivered=? WHERE id=?'),
-    recentOrders: db.prepare('SELECT * FROM orders ORDER BY id DESC LIMIT ?'),
-    undelivered: db.prepare(`SELECT * FROM orders WHERE status='paid' AND delivered=0`),
-    insDl: db.prepare('INSERT INTO downloads(token,order_id,product_id,user_id,expires_at,max_uses) VALUES(?,?,?,?,?,?)'),
-    getDl: db.prepare('SELECT * FROM downloads WHERE token=?'),
-    useDl: db.prepare('UPDATE downloads SET uses=uses+1 WHERE token=?'),
-    getSet: db.prepare('SELECT v FROM settings WHERE k=?'),
-    putSet: db.prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v'),
-    getCache: db.prepare('SELECT file_id FROM file_cache WHERE k=?'),
-    putCache: db.prepare('INSERT INTO file_cache(k,file_id) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET file_id=excluded.file_id'),
-    stats: db.prepare(`SELECT
-      (SELECT COUNT(*) FROM users) AS users,
-      (SELECT COUNT(*) FROM orders WHERE status='paid') AS paid,
-      (SELECT COALESCE(SUM(amount),0) FROM orders WHERE status='paid' AND currency='XTR') AS stars,
-      (SELECT COALESCE(SUM(amount),0) FROM orders WHERE status='paid' AND currency='UZS') AS uzs,
-      (SELECT COUNT(*) FROM orders WHERE status='review') AS review`),
-    perProduct: db.prepare(`SELECT product_id, COUNT(*) AS n FROM orders WHERE status='paid' GROUP BY product_id ORDER BY n DESC`),
-  };
+  const cache = { products: new Map(), settings: new Map(), files: new Map(), admins: new Set() };
+
+  async function reload() {
+    cache.products = new Map((await query('SELECT * FROM products')).map((r) => [r.id, r]));
+    cache.settings = new Map((await query('SELECT k, v FROM settings')).map((r) => [r.k, r.v]));
+    cache.files = new Map((await query('SELECT k, file_id FROM file_cache')).map((r) => [r.k, r.file_id]));
+    cache.admins = new Set((await query('SELECT telegram_id FROM users WHERE is_admin')).map((r) => r.telegram_id));
+  }
+
+  const ensureUser = (q, id) => q('INSERT INTO users (telegram_id, first_name) VALUES ($1, $2) ON CONFLICT (telegram_id) DO NOTHING', [id, '']);
 
   const api = {
-    raw: db,
+    kind: conn.kind,
     now,
-    touchUser: (u) => q.upsertUser.run(u.id, u.username || null, u.first_name || '', now(), now()),
-    getUser: (id) => q.getUser.get(id),
-    adminIds: () => q.admins.all().map((r) => r.id),
-    setAdmin: (id, v) => q.setAdmin.run(v ? 1 : 0, id),
-    allUserIds: () => q.allUsers.all().map((r) => r.id),
-    seedProduct: (p) => q.insProduct.run(p.id, p.price_stars, p.price_uzs ?? Math.round((p.price_stars * 200) / 1000) * 1000),
-    getProduct: (id) => q.getProduct.get(id),
-    allProducts: () => q.allProducts.all(),
-    setPrice: (id, stars, uzs) => q.setPrice.run(stars, uzs, id),
-    setActive: (id, v) => q.setActive.run(v ? 1 : 0, id),
-    createOrder: (userId, productId, method, amount, currency, status) =>
-      Number(q.insOrder.run(userId, productId, method, amount, currency, status, now()).lastInsertRowid),
-    getOrder: (id) => q.getOrder.get(id),
-    paidOrderFor: (u, p) => q.paidOrderFor.get(u, p),
-    userPaid: (u) => q.userPaid.all(u),
-    latestAwaiting: (u) => q.latestAwaiting.get(u),
-    openStarsOrder: (u, p) => q.openStars.get(u, p),
-    setStatus: (id, s) => q.setStatus.run(s, id),
-    setReceipt: (id, fileId, kind) => q.setReceipt.run(fileId, kind, id),
-    markPaid: (id, chargeId) => q.markPaid.run(now(), chargeId || null, id),
-    setDelivered: (id, v) => q.setDelivered.run(v ? 1 : 0, id),
-    recentOrders: (n) => q.recentOrders.all(n),
-    undelivered: () => q.undelivered.all(),
-    createDownload: (order, ttlSec = 7 * 86400, maxUses = 10) => {
+    close: conn.close,
+    reload,
+
+    // ---------- users ----------
+    async touchUser(u) {
+      const r = await query(
+        `INSERT INTO users (telegram_id, first_name, last_name, username, language) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (telegram_id) DO UPDATE SET first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name,
+           username = EXCLUDED.username, last_seen = now()
+         RETURNING *, (xmax = 0) AS is_new`,
+        [u.id, u.first_name || '', u.last_name || null, u.username || null, (u.language_code || 'uz').slice(0, 5)],
+      );
+      return r[0];
+    },
+    getUser: async (id) => (await query('SELECT * FROM users WHERE telegram_id = $1', [id]))[0] || null,
+    async findUser(q) {
+      const s = String(q).trim().replace(/^@/, '');
+      if (/^\d+$/.test(s)) return (await query('SELECT * FROM users WHERE telegram_id = $1', [Number(s)]))[0] || null;
+      return (await query('SELECT * FROM users WHERE lower(username) = lower($1)', [s]))[0] || null;
+    },
+    async profile(id) {
+      const r = (await query('SELECT * FROM user_overview WHERE telegram_id = $1', [id]))[0];
+      if (!r) return null;
+      for (const k of ['referrals_count', 'referral_earned', 'purchases_count', 'balance_uzs']) r[k] = Number(r[k]) || 0;
+      return r;
+    },
+    async setPhone(id, phone, verified) {
+      try {
+        const r = await query('UPDATE users SET phone = $2, phone_verified = $3, updated_at = now() WHERE telegram_id = $1 RETURNING *', [id, phone, verified]);
+        return { ok: r.length > 0 };
+      } catch (e) {
+        if (e.code === '23505') return { ok: false, error: 'taken' };
+        if (e.code === '23514') return { ok: false, error: 'invalid' };
+        throw e;
+      }
+    },
+    setBlocked: (id, v) => query('UPDATE users SET is_blocked = $2 WHERE telegram_id = $1', [id, v]),
+    allUserIds: async () => (await query('SELECT telegram_id FROM users WHERE NOT is_blocked')).map((r) => r.telegram_id),
+    adminIds: () => [...cache.admins],
+    async setAdmin(id, v) {
+      await query('INSERT INTO users (telegram_id, first_name, is_admin) VALUES ($1, $3, $2) ON CONFLICT (telegram_id) DO UPDATE SET is_admin = $2', [id, v, '']);
+      if (v) cache.admins.add(id); else cache.admins.delete(id);
+    },
+
+    // ---------- referral / balance ----------
+    async registerReferral(userId, code) {
+      const ok = (await query('SELECT register_referral($1, $2) AS ok', [userId, code]))[0].ok;
+      if (!ok) return null;
+      return (await query('SELECT referred_by FROM users WHERE telegram_id = $1', [userId]))[0].referred_by;
+    },
+    referralList: (id) => query(
+      `SELECT u.first_name, u.username, r.total_bonus, r.created_at FROM referrals r JOIN users u ON u.telegram_id = r.referred_id
+       WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 10`, [id]),
+    async creditBalance(id, delta, type, note) {
+      try { return (await query('SELECT credit_balance($1, $2, $3, NULL, $4) AS b', [id, delta, type, note || null]))[0].b; }
+      catch (e) { if (e.code === 'P0001') return null; throw e; }
+    },
+    balanceHistory: (id, n = 10) => query('SELECT delta, balance_after, type, note, created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT $2', [id, n]),
+
+    // ---------- products (cached) ----------
+    async seedProducts(list) {
+      for (const p of list) {
+        await query(
+          `INSERT INTO products (id, name, price_stars, price_uzs) VALUES ($1,$2,$3,$4)
+           ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`,
+          [p.id, p.name, p.price_stars, p.price_uzs ?? Math.round((p.price_stars * 200) / 1000) * 1000]);
+      }
+      await reload();
+    },
+    getProduct: (id) => cache.products.get(id) || null,
+    allProducts: () => [...cache.products.values()],
+    async setPrice(id, stars, uzs) { await query('UPDATE products SET price_stars = $2, price_uzs = $3 WHERE id = $1', [id, stars, uzs]); await reload(); },
+    async setActive(id, v) { await query('UPDATE products SET active = $2 WHERE id = $1', [id, v]); await reload(); },
+
+    // ---------- orders ----------
+    async createOrder(userId, productId, method, amount, currency, status) {
+      await ensureUser(query, userId);
+      return (await query(
+        'INSERT INTO orders (user_id, product_id, method, amount, currency, status) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',
+        [userId, productId, method, amount, currency, status]))[0].id;
+    },
+    getOrder: async (id) => (await query('SELECT * FROM orders WHERE id = $1', [id]))[0] || null,
+    paidOrderFor: async (u, p) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND product_id = $2 AND status = 'paid' LIMIT 1`, [u, p]))[0] || null,
+    userPaid: (u) => query(`SELECT * FROM orders WHERE user_id = $1 AND status = 'paid' ORDER BY paid_at DESC`, [u]),
+    latestAwaiting: async (u) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND status = 'awaiting_receipt' ORDER BY id DESC LIMIT 1`, [u]))[0] || null,
+    openStarsOrder: async (u, p) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND product_id = $2 AND method = 'stars' AND status = 'pending' ORDER BY id DESC LIMIT 1`, [u, p]))[0] || null,
+    setStatus: (id, s) => query('UPDATE orders SET status = $2 WHERE id = $1', [id, s]),
+    setReceipt: (id, fileId, kind) => query(`UPDATE orders SET receipt_file_id = $2, receipt_kind = $3, status = 'review' WHERE id = $1`, [id, fileId, kind]),
+    setDelivered: (id, v) => query('UPDATE orders SET delivered = $2 WHERE id = $1', [id, v]),
+    recentOrders: (n) => query('SELECT * FROM orders ORDER BY id DESC LIMIT $1', [n]),
+
+    // Marks an order paid exactly once and pays the referral bonus. Returns { transitioned, bonus, referrerId }.
+    markPaid: (id, chargeId) => tx(async (q) => {
+      const r = await q(`UPDATE orders SET status = 'paid', paid_at = now(), charge_id = COALESCE($2, charge_id) WHERE id = $1 AND status <> 'paid' RETURNING *`, [id, chargeId || null]);
+      if (!r.length) return { transitioned: false, bonus: 0, referrerId: null };
+      const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [id]))[0].b) || 0;
+      const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [r[0].user_id]))[0].referred_by : null;
+      return { transitioned: true, bonus, referrerId, order: r[0] };
+    }),
+
+    // Buy with bot balance: atomic (balance debit + paid order + referral bonus). Errors: 'insufficient' | 'owned'.
+    async payWithBalance(userId, productId, amountUzs) {
+      if (await api.paidOrderFor(userId, productId)) return { error: 'owned' };
+      try {
+        return await tx(async (q) => {
+          const o = (await q(`INSERT INTO orders (user_id, product_id, method, amount, currency, status) VALUES ($1,$2,'balance',$3,'UZS','pending') RETURNING *`, [userId, productId, amountUzs]))[0];
+          await q(`SELECT credit_balance($1, $2, 'purchase', $3, $4)`, [userId, -amountUzs, o.id, `Xarid: ${productId}`]);
+          await q(`UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1`, [o.id]);
+          const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [o.id]))[0].b) || 0;
+          const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [userId]))[0].referred_by : null;
+          return { order: o, bonus, referrerId };
+        });
+      } catch (e) {
+        if (e.code === 'P0001') return { error: 'insufficient' };
+        if (e.code === '23505') return { error: 'owned' };
+        throw e;
+      }
+    },
+
+    // ---------- download links ----------
+    async createDownload(order, ttlSec = 7 * 86400, maxUses = 10) {
       const token = crypto.randomBytes(24).toString('base64url');
-      q.insDl.run(token, order.id, order.product_id, order.user_id, now() + ttlSec, maxUses);
+      await query('INSERT INTO downloads (token, order_id, product_id, user_id, expires_at, max_uses) VALUES ($1,$2,$3,$4, to_timestamp($5), $6)',
+        [token, order.id, order.product_id, order.user_id, now() + ttlSec, maxUses]);
       return token;
     },
-    getDownload: (t) => q.getDl.get(t),
-    useDownload: (t) => q.useDl.run(t),
-    getSetting: (k) => q.getSet.get(k)?.v ?? null,
-    setSetting: (k, v) => q.putSet.run(k, String(v)),
-    getCache: (k) => q.getCache.get(k)?.file_id ?? null,
-    putCache: (k, v) => q.putCache.run(k, v),
-    stats: () => ({ ...q.stats.get(), perProduct: q.perProduct.all() }),
+    getDownload: async (t) => (await query(
+      'SELECT token, order_id, product_id, user_id, uses, max_uses, extract(epoch from expires_at)::bigint AS expires_at FROM downloads WHERE token = $1', [t]))[0] || null,
+    useDownload: (t) => query('UPDATE downloads SET uses = uses + 1 WHERE token = $1', [t]),
+
+    // ---------- settings / file cache (cached) ----------
+    getSetting: (k) => cache.settings.get(k) ?? null,
+    async setSetting(k, v) {
+      await query('INSERT INTO settings (k, v) VALUES ($1,$2) ON CONFLICT (k) DO UPDATE SET v = EXCLUDED.v', [k, String(v)]);
+      cache.settings.set(k, String(v));
+    },
+    getCache: (k) => cache.files.get(k) ?? null,
+    async putCache(k, v) {
+      cache.files.set(k, v);
+      await query('INSERT INTO file_cache (k, file_id) VALUES ($1,$2) ON CONFLICT (k) DO UPDATE SET file_id = EXCLUDED.file_id', [k, v]).catch((e) => console.error('[cache]', e.message));
+    },
+
+    // ---------- stats ----------
+    async stats() {
+      const s = (await query(`SELECT
+        (SELECT count(*) FROM users) AS users,
+        (SELECT count(*) FROM users WHERE phone IS NOT NULL) AS phones,
+        (SELECT count(*) FROM orders WHERE status = 'paid') AS paid,
+        (SELECT COALESCE(sum(amount),0) FROM orders WHERE status = 'paid' AND currency = 'XTR')::bigint AS stars,
+        (SELECT COALESCE(sum(amount),0) FROM orders WHERE status = 'paid' AND currency = 'UZS')::bigint AS uzs,
+        (SELECT count(*) FROM orders WHERE status = 'review') AS review,
+        (SELECT count(*) FROM referrals) AS referrals,
+        (SELECT COALESCE(sum(balance_uzs),0) FROM users)::bigint AS balances`))[0];
+      s.perProduct = await query(`SELECT product_id, count(*) AS n FROM orders WHERE status = 'paid' GROUP BY product_id ORDER BY n DESC`);
+      return s;
+    },
   };
-  // change notification (used to snapshot the DB to R2 on hosts with an ephemeral disk)
-  api.hooks = { onWrite: () => {} };
-  for (const n of ['setAdmin', 'setPrice', 'setActive', 'createOrder', 'setStatus', 'setReceipt', 'markPaid', 'setDelivered', 'createDownload', 'setSetting', 'putCache', 'useDownload']) {
-    const fn = api[n];
-    api[n] = (...a) => { const r = fn(...a); api.hooks.onWrite(); return r; };
-  }
+
+  await reload();
+  setInterval(() => reload().catch((e) => console.error('[db reload]', e.message)), 60000).unref();
   return api;
 }
