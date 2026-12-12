@@ -241,6 +241,7 @@ function renderDrawer() {
   if (tab === 'info') {
     body = `<h4>Ma'lumotlar</h4><dl class="kv"><dt>Telegram ID</dt><dd>${p.telegram_id}<button class="icon-btn sm" data-copy="${p.telegram_id}" title="Nusxalash">${ic('copy')}</button></dd>
       <dt>Telefon</dt><dd>${p.phone ? esc(p.phone) + (p.phone_verified ? ` <span class="tag ok">tasdiqlangan</span>` : '') : '<span class="dim">ulanmagan</span>'}</dd>
+      <dt>Til</dt><dd>${({ uz: "🇺🇿 O'zbekcha", en: '🇬🇧 English', ru: '🇷🇺 Русский' })[u.lang] || esc(u.lang || '-')}</dd>
       <dt>Referal kodi</dt><dd><code>${esc(p.referral_code)}</code></dd>${u.referred_by ? `<dt>Taklif qilgan</dt><dd><a href="#" data-open-user="${u.referred_by}" style="color:var(--acc)">${u.referred_by}</a></dd>` : ''}
       <dt>Qo'shildi</dt><dd>${dt(epoch(p.created_at))}</dd><dt>Oxirgi faollik</dt><dd>${ago(epoch(p.last_seen))}</dd></dl>
       <h4>Balansni o'zgartirish</h4>
@@ -610,7 +611,7 @@ const BC_TPL = [
   ['🎁 Chegirma', '🎁 <b>Maxsus taklif!</b>\n\nBugun barcha plaginlar uchun <b>chegirma</b> bor. Ulgurib qoling.'],
   ['📣 Yangilanish', '📣 <b>Yangilanish</b>\n\nPlaginlarimiz yangilandi:\n• yangi imkoniyat\n• tezroq render\n• xatolar tuzatildi'],
 ];
-const BC_SEG = { all: 'Hammaga', buyers: 'Xaridorlarga', nobuyers: 'Xarid qilmaganlarga' };
+const BC_SEG = { all: 'Hammaga', buyers: 'Xaridorlarga', nobuyers: 'Xarid qilmaganlarga', lang_uz: "🇺🇿 O'zbekcha", lang_en: '🇬🇧 English', lang_ru: '🇷🇺 Русский' };
 async function broadcast(el) {
   const aud = await api('/broadcast/audience').catch(() => ({ all: 0, buyers: 0, nobuyers: 0 }));
   el.innerHTML = `<form id="bform" class="two"><div class="card"><div class="card-h"><h3>Yangi xabar</h3><span class="muted" id="bAud"></span></div>

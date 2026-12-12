@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fmt } from './core.mjs';
+import { tr } from './i18n.mjs';
 import { LIMITS, keyKind, isUploadKey } from './storage.mjs';
 import { serveFile } from './http.mjs';
 import { aspectOf } from './imgsize.mjs';
@@ -117,7 +118,7 @@ export function createAdmin({ db, core, tg, env, root }) {
 
   // ---------- broadcast ----------
   const bc = { running: false, total: 0, sent: 0, failed: 0, cancelled: false, seg: 'all', startedAt: 0 };
-  const SEGS = ['all', 'buyers', 'nobuyers'];
+  const SEGS = ['all', 'buyers', 'nobuyers', 'lang_uz', 'lang_en', 'lang_ru'];
   const loadHist = () => { try { return JSON.parse(db.getSetting('bc_history') || '[]'); } catch { return []; } };
   const msgExtra = (o) => ({
     link_preview_options: { is_disabled: true },
@@ -210,7 +211,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (r.error === 'spent') return json(res, 409, { error: 'Mijoz bu Stars ni ishlatib bo\'lgan - hisobda yetarli Stars yo\'q' });
       const ok = await core.tgSafe('refundStarPayment', { user_id: r.tx.user_id, telegram_payment_charge_id: r.tx.charge_id });
       if (!ok) { await db.creditStars(r.tx.user_id, Number(r.tx.delta), 'topup', `Qaytarish bekor: topup:${r.tx.id}`).catch(() => {}); return json(res, 502, { error: 'Telegram qaytarishni rad etdi (Stars hisobga qaytarildi)' }); }
-      await core.tgSafe('sendMessage', { chat_id: r.tx.user_id, parse_mode: 'HTML', text: `↩️ <b>${fmt(Number(r.tx.delta))} ⭐</b> Telegram orqali qaytarildi.\nStars hisob: <b>${fmt(r.balance)} ⭐</b>` });
+      await core.tgSafe('sendMessage', { chat_id: r.tx.user_id, parse_mode: 'HTML', text: tr(await core.langOf(r.tx.user_id)).stars_refunded_tg(Number(r.tx.delta), r.balance) });
       return json(res, 200, { ok: true, stars: r.balance });
     }
 
@@ -227,12 +228,12 @@ export function createAdmin({ db, core, tg, env, root }) {
         if (b.cur === 'XTR') {
           const nb = await db.creditStars(uid, delta, 'admin', note);
           if (nb === null) return json(res, 409, { error: 'Stars hisob manfiy bo\'lib qolardi' });
-          if (delta > 0) await core.tgSafe('sendMessage', { chat_id: uid, parse_mode: 'HTML', text: `⭐ Stars hisobingizga <b>+${fmt(delta)}</b> qo'shildi.\nHozirgi Stars hisob: <b>${fmt(nb)} ⭐</b>` });
+          if (delta > 0) await core.tgSafe('sendMessage', { chat_id: uid, parse_mode: 'HTML', text: tr(u.lang).admin_credit_stars(delta, nb) });
           return json(res, 200, { ok: true, stars: nb });
         }
         const nb = await db.creditBalance(uid, delta, 'admin', note);
         if (nb === null) return json(res, 409, { error: 'Balans manfiy bo\'lib qolardi' });
-        if (delta > 0) await core.tgSafe('sendMessage', { chat_id: uid, parse_mode: 'HTML', text: `💰 Balansingizga <b>+${fmt(delta)} so'm</b> qo'shildi.\nHozirgi balans: <b>${fmt(nb)} so'm</b>` });
+        if (delta > 0) await core.tgSafe('sendMessage', { chat_id: uid, parse_mode: 'HTML', text: tr(u.lang).admin_credit_uzs(delta, nb) });
         return json(res, 200, { ok: true, balance: nb });
       }
       if (m[2] === 'block') { await db.setBlocked(uid, !!b.blocked); return json(res, 200, { ok: true }); }
@@ -301,7 +302,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (act === 'reject') {
         if (o.status !== 'review') return json(res, 409, { error: `Holat: ${o.status}` });
         await db.setStatus(o.id, 'awaiting_receipt');
-        await core.tgSafe('sendMessage', { chat_id: o.user_id, parse_mode: 'HTML', text: `❌ <b>Buyurtma #${o.id}</b> cheki tasdiqlanmadi.\n<i>To'g'ri chekni qayta yuboring yoki admin bilan bog'laning.</i>` });
+        await core.tgSafe('sendMessage', { chat_id: o.user_id, parse_mode: 'HTML', text: tr(await core.langOf(o.user_id)).receipt_rejected(o.id) });
         return json(res, 200, { ok: true });
       }
       if (act === 'refund') {
@@ -422,8 +423,8 @@ export function createAdmin({ db, core, tg, env, root }) {
 
     if (route === 'GET /broadcast') return json(res, 200, { ...bc, history: loadHist() });
     if (route === 'GET /broadcast/audience') {
-      const [all, buyers, nobuyers] = await Promise.all(SEGS.map((s) => db.audienceIds(s).then((a) => a.length)));
-      return json(res, 200, { all, buyers, nobuyers });
+      const counts = await Promise.all(SEGS.map((s) => db.audienceIds(s).then((a) => a.length)));
+      return json(res, 200, Object.fromEntries(SEGS.map((s, i) => [s, counts[i]])));
     }
     if (route === 'PUT /broadcast/media') {
       const kind = url.searchParams.get('kind');

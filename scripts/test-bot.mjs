@@ -35,8 +35,13 @@ const sent = (to, re) => log.some((l) => l.params.chat_id === to && re.test(`${l
 const clear = () => (log.length = 0);
 let uid = 0;
 const U = (id, name, username) => ({ id, first_name: name, username, is_bot: false });
-const msg = (from, text, extra = {}) => bot.handle({ update_id: ++uid, message: { message_id: uid, chat: { id: from.id, type: 'private' }, from, text, ...extra } });
-const cbq = (from, data, message = { message_id: 5, chat: { id: from.id }, text: 'x' }) => bot.handle({ update_id: ++uid, callback_query: { id: 'c' + uid, from, data, message } });
+// every test customer starts with Uzbek already chosen (the language picker has its own test at the end)
+const fresh = new Set(); const seenU = new Set();
+const prep = async (from) => { if (seenU.has(from.id) || fresh.has(from.id)) return; seenU.add(from.id); await db.touchUser(from); await db.setLang(from.id, 'uz'); };
+const msg = async (from, text, extra = {}) => { await prep(from); return msgRaw(from, text, extra); };
+const msgRaw = (from, text, extra = {}) => bot.handle({ update_id: ++uid, message: { message_id: uid, chat: { id: from.id, type: 'private' }, from, text, ...extra } });
+const cbq = async (from, data, message = { message_id: 5, chat: { id: from.id }, text: 'x' }) => { await prep(from); return cbqRaw(from, data, message); };
+const cbqRaw = (from, data, message = { message_id: 5, chat: { id: from.id }, text: 'x' }) => bot.handle({ update_id: ++uid, callback_query: { id: 'c' + uid, from, data, message } });
 let n = 0;
 const ok = (s) => console.log(`ok ${++n} ${s}`);
 
@@ -362,19 +367,7 @@ await msg(bob, '/start');
 assert.equal(log.length, 0);
 ok('blocked user ignored');
 
-// every HTML message must have balanced Telegram-supported tags, and captions must fit 1024 chars
-const ALLOWED = new Set(['b', 'i', 'u', 's', 'code', 'pre', 'a', 'blockquote', 'tg-spoiler']);
-for (const t of allHtml) {
-  const stack = [];
-  for (const m of t.matchAll(/<(\/?)([a-z-]+)[^>]*>/g)) {
-    assert.ok(ALLOWED.has(m[2]), `unsupported tag <${m[2]}> in: ${t.slice(0, 80)}`);
-    if (m[1]) assert.equal(stack.pop(), m[2], `unbalanced </${m[2]}> in: ${t.slice(0, 80)}`);
-    else stack.push(m[2]);
-  }
-  assert.equal(stack.length, 0, `unclosed tags in: ${t.slice(0, 80)}`);
-  assert.ok(!/<(?!\/?(?:b|i|u|s|code|pre|a|blockquote)\b)[^>]*>/.test(t.replace(/&lt;|&gt;/g, '')), 'stray < in text');
-}
-ok(`all ${allHtml.length} HTML messages have valid, balanced tags`);
+
 
 // ---------- Stars wallet: top-up, pay from wallet, refunds, idempotency ----------
 {
@@ -451,6 +444,76 @@ ok(`all ${allHtml.length} HTML messages have valid, balanced tags`);
   assert.ok(!sent(6007, /Promokod/));
   ok('promo codes in the bot: /promo, button + text, deep link, errors');
 }
+
+// ---------- languages: picker on first /start, chat + Mini App follow the choice, /lang switch ----------
+{
+  const lia = U(7007, 'Lia', 'lia'); fresh.add(7007);
+  clear(); await msgRaw(lia, '/start');
+  const pick = log.find((l) => l.method === 'sendMessage' && l.params.chat_id === 7007);
+  assert.ok(/Tilni tanlang/.test(pick.params.text) && /Choose your language/.test(pick.params.text) && /Выберите язык/.test(pick.params.text), 'trilingual title');
+  const btns = pick.params.reply_markup.inline_keyboard.flat().map((b) => b.text);
+  assert.deepEqual(btns, ["🇺🇿 O'zbekcha", '🇬🇧 English', '🇷🇺 Русский'], 'three languages with flags');
+  assert.ok(!sent(7007, /Salom|Hi,|Привет/), 'no home screen before choosing');
+  assert.equal((await db.getUser(7007)).lang_chosen, false);
+  clear(); await cbqRaw(lia, 'ls:en', { message_id: 9, chat: { id: 7007 }, text: 'x' });
+  assert.equal((await db.getUser(7007)).lang, 'en'); assert.equal((await db.getUser(7007)).lang_chosen, true);
+  assert.ok(sent(7007, /Hi, <b>Lia<\/b>/), 'home in English right after choosing');
+  assert.ok(log.some((l) => l.method === 'setChatMenuButton' && l.params.chat_id === 7007 && /Shop/.test(l.params.menu_button.text)), 'menu button in English');
+  clear(); await msgRaw(lia, '/start');
+  assert.ok(sent(7007, /Hi, <b>Lia/) && !log.some((l) => /Tilni tanlang/.test(l.params.text || '')), 'chosen once, never asked again');
+  clear(); await msgRaw(lia, '/profile'); assert.ok(sent(7007, /Profile/) && sent(7007, /Stars balance/));
+  clear(); await msgRaw(lia, '/catalog'); assert.ok(sent(7007, /Plugin catalog/));
+  clear(); await msgRaw(lia, '/promo NOPE1234'); assert.ok(sent(7007, /was not found/));
+  clear(); await msgRaw(lia, '/topup 3'); assert.ok(sent(7007, /whole number/));
+  clear(); await msgRaw(lia, 'hello'); assert.ok(sent(7007, /Tap \/catalog/));
+  // switch to Russian from the chat
+  clear(); await msgRaw(lia, '/lang');
+  assert.ok(sent(7007, /Current language: <b>🇬🇧 English/));
+  assert.ok(log.at(-1).params.reply_markup.inline_keyboard.flat().some((b) => b.text === '🇬🇧 English ✓'), 'current language marked');
+  clear(); await cbqRaw(lia, 'ls:ru', { message_id: 9, chat: { id: 7007 }, text: 'x' });
+  assert.equal((await db.getUser(7007)).lang, 'ru'); assert.ok(log.some((l) => l.method === 'editMessageText' && /Текущий язык/.test(l.params.text)));
+  clear(); await msgRaw(lia, '/profile'); assert.ok(sent(7007, /Профиль/) && sent(7007, /Счёт Stars/));
+  clear(); await msgRaw(lia, '/catalog'); assert.ok(sent(7007, /Каталог плагинов/));
+  // from the profile / home button the same screen is re-rendered in the new language
+  clear(); await cbqRaw(lia, 'lg:pf', { message_id: 9, chat: { id: 7007 }, text: 'x' }); assert.ok(log.some((l) => /Текущий язык/.test(l.params.text || '')));
+  clear(); await cbqRaw(lia, 'ls:uz:pf', { message_id: 9, chat: { id: 7007 }, text: 'x' }); assert.ok(log.some((l) => l.method === 'editMessageText' && /Profil/.test(l.params.text) && /Stars hisob/.test(l.params.text)));
+  clear(); await cbqRaw(lia, 'ls:ru:home', { message_id: 9, chat: { id: 7007 }, text: 'x' }); assert.ok(log.some((l) => l.method === 'editMessageText' && /Привет, <b>Lia/.test(l.params.text)));
+  // admin-triggered messages arrive in the customer's own language
+  clear(); await msg(admin, '/addstars 7007 5'); assert.ok(sent(7007, /зачислено/), 'admin credit in Russian');
+  // Russian "cancel" on the phone keyboard
+  clear(); await msgRaw(lia, 'Отмена'); assert.ok(sent(7007, /Отменено/));
+  // deep link before choosing: continue after the pick
+  const kai = U(7008, 'Kai', 'kai'); fresh.add(7008);
+  const pid = core.products().find((p) => p.available).id;
+  clear(); await msgRaw(kai, `/start p_${pid}`);
+  assert.ok(!log.some((l) => l.method === 'sendVideo' || (l.params.caption || '').includes('🎬')), 'nothing before the language is chosen');
+  clear(); await cbqRaw(kai, 'ls:en', { message_id: 9, chat: { id: 7008 }, text: 'x' });
+  const card = log.find((l) => (l.method === 'sendVideo' || l.method === 'sendMessage') && /What's inside/.test(l.params.caption || l.params.text || ''));
+  assert.ok(card, 'the product from the link opens in English after the choice');
+  // the Telegram language suggests the default but never skips the question
+  const rus = { ...U(7009, 'Ivan', 'ivan'), language_code: 'ru-RU' }; fresh.add(7009);
+  await msgRaw(rus, '/start'); assert.equal((await db.getUser(7009)).lang, 'ru'); assert.equal((await db.getUser(7009)).lang_chosen, false);
+  // referral + new customer: the inviter is notified in the inviter's language
+  const inv = U(7010, 'Inviter', 'inv'); await msg(inv, '/start'); await db.setLang(7010, 'en');
+  const code = (await db.getUser(7010)).referral_code; const newb = U(7011, 'Newbie', 'nb'); fresh.add(7011);
+  clear(); await msgRaw(newb, `/start ref_${code}`);
+  assert.ok(sent(7010, /A new friend joined/), 'inviter told in English');
+  ok('languages: trilingual picker on first /start, saved choice, chat follows, /lang + buttons switch, deep link continues, admin messages localized');
+}
+
+// every HTML message must have balanced Telegram-supported tags, and captions must fit 1024 chars
+const ALLOWED = new Set(['b', 'i', 'u', 's', 'code', 'pre', 'a', 'blockquote', 'tg-spoiler']);
+for (const t of allHtml) {
+  const stack = [];
+  for (const m of t.matchAll(/<(\/?)([a-z-]+)[^>]*>/g)) {
+    assert.ok(ALLOWED.has(m[2]), `unsupported tag <${m[2]}> in: ${t.slice(0, 80)}`);
+    if (m[1]) assert.equal(stack.pop(), m[2], `unbalanced </${m[2]}> in: ${t.slice(0, 80)}`);
+    else stack.push(m[2]);
+  }
+  assert.equal(stack.length, 0, `unclosed tags in: ${t.slice(0, 80)}`);
+  assert.ok(!/<(?!\/?(?:b|i|u|s|code|pre|a|blockquote)\b)[^>]*>/.test(t.replace(/&lt;|&gt;/g, '')), 'stray < in text');
+}
+ok(`all ${allHtml.length} HTML messages have valid, balanced tags`);
 
 console.log(`\nALL ${n} BOT FLOWS PASSED`);
 await db.close();

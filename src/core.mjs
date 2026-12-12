@@ -3,17 +3,11 @@ import path from 'node:path';
 import { aspectOf } from './imgsize.mjs';
 import { FORMATS, guessFormat } from './format.mjs';
 
-export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-export const fmt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+import { esc, fmt } from './util.mjs';
+import { tr } from './i18n.mjs';
+export { esc, fmt };
 const DOC_LIMIT = 49 * 1024 * 1024;
-export const PROMO_ERR = {
-  notfound: 'Bunday promokod topilmadi. Kodni tekshirib qayta kiriting.', inactive: "Bu promokod o'chirilgan.", notstarted: 'Bu promokod hali boshlanmagan.',
-  expired: 'Bu promokodning muddati tugagan.', exhausted: 'Bu promokodning foydalanish limiti tugagan.', used: 'Siz bu promokodni allaqachon ishlatgansiz.',
-  audience: 'Bu promokod siz uchun emas.', blocked: 'Akkaunt bloklangan.', limited: "Juda ko'p noto'g'ri urinish. 10 daqiqadan keyin qayta urinib ko'ring.",
-};
-export const promoReward = (r) => [r.stars > 0 ? `${fmt(r.stars)} ⭐` : '', r.uzs > 0 ? `${fmt(r.uzs)} so'm` : ''].filter(Boolean).join(' + ');
 export const ORDER_TTL_SEC = 2 * 60 * 60; // unpaid orders are cancelled after 2 hours
-const ORDER_TTL_TEXT = '2 soat';
 
 export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
   const catalog = JSON.parse(fs.readFileSync(path.join(root, 'catalog.json'), 'utf8')).products;
@@ -134,37 +128,48 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     return db.getOrder(id);
   }
 
-  function invoiceParams(order) {
+  const langOf = async (userId) => (await db.getUser(userId))?.lang;
+  async function invoiceParams(order) {
     const p = product(order.product_id);
+    const t = tr(await langOf(order.user_id));
     return {
       title: p.name.slice(0, 32),
-      description: `${p.tagline}\n🆔 To'lov ID: ${order.public_id}\n⏳ ${ORDER_TTL_TEXT} ichida to'lang, aks holda bekor qilinadi.`.slice(0, 255),
+      description: t.invoice_desc(p.tagline, order.public_id, t.ttl).slice(0, 255),
       payload: `o:${order.id}`,
       currency: 'XTR',
       prices: [{ label: `${p.name} v${p.version}`.slice(0, 32), amount: order.amount }],
     };
   }
-  const invoiceLink = (order) => tg.call('createInvoiceLink', invoiceParams(order));
-  const sendInvoice = (chatId, order) => tg.call('sendInvoice', {
-    chat_id: chatId, ...invoiceParams(order),
-    reply_markup: { inline_keyboard: [[{ text: `⭐ ${order.amount} Stars to'lash`, pay: true, style: 'success' }], [{ text: '⬅️ Orqaga', callback_data: `p:${order.product_id}` }]] },
-  });
+  const invoiceLink = async (order) => tg.call('createInvoiceLink', await invoiceParams(order));
+  const sendInvoice = async (chatId, order) => {
+    const t = tr(await langOf(order.user_id));
+    return tg.call('sendInvoice', {
+      chat_id: chatId, ...(await invoiceParams(order)),
+      reply_markup: { inline_keyboard: [[{ text: t.pay_btn(order.amount), pay: true, style: 'success' }], [{ text: t.back, callback_data: `p:${order.product_id}` }]] },
+    });
+  };
 
   // ---------- Stars wallet top-up (invoice payload "t:<userId>:<stars>") ----------
   const TOPUP_MIN = 10, TOPUP_MAX = 25000, TOPUP_PRESETS = [50, 100, 250, 500, 1000];
   const validTopup = (n) => Number.isInteger(n) && n >= TOPUP_MIN && n <= TOPUP_MAX;
-  const topupParams = (userId, stars) => ({
-    title: "Stars hisobini to'ldirish",
-    description: `Hisobingizga ${stars} ⭐ qo'shiladi. Keyin plaginlarni shu hisobdan bir bosishda sotib olasiz.`,
-    payload: `t:${userId}:${stars}`,
-    currency: 'XTR',
-    prices: [{ label: `${stars} Stars`.slice(0, 32), amount: stars }],
-  });
-  const topupLink = (userId, stars) => tg.call('createInvoiceLink', topupParams(userId, stars));
-  const sendTopupInvoice = (chatId, userId, stars) => tg.call('sendInvoice', {
-    chat_id: chatId, ...topupParams(userId, stars),
-    reply_markup: { inline_keyboard: [[{ text: `⭐ ${stars} Stars to'lash`, pay: true, style: 'success' }], [{ text: '⬅️ Orqaga', callback_data: 'tu' }]] },
-  });
+  const topupParams = async (userId, stars) => {
+    const t = tr(await langOf(userId));
+    return {
+      title: t.topup_invoice_title,
+      description: t.topup_invoice_desc(stars),
+      payload: `t:${userId}:${stars}`,
+      currency: 'XTR',
+      prices: [{ label: `${stars} Stars`.slice(0, 32), amount: stars }],
+    };
+  };
+  const topupLink = async (userId, stars) => tg.call('createInvoiceLink', await topupParams(userId, stars));
+  const sendTopupInvoice = async (chatId, userId, stars) => {
+    const t = tr(await langOf(userId));
+    return tg.call('sendInvoice', {
+      chat_id: chatId, ...(await topupParams(userId, stars)),
+      reply_markup: { inline_keyboard: [[{ text: t.pay_btn(stars), pay: true, style: 'success' }], [{ text: t.back, callback_data: 'tu' }]] },
+    });
+  };
 
   // promo redeem with brute-force guard: 8 wrong codes in 10 minutes -> 10 minutes pause
   const promoTries = new Map();
@@ -185,9 +190,10 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     return db.getOrder(id);
   }
 
-  function cardInstructions(order) {
+  function cardInstructions(order, lang) {
     const p = product(order.product_id);
-    return `💳 <b>Karta orqali to'lov</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i>\n💰 Summa: <b>${fmt(order.amount)} so'm</b>\n🆔 To'lov ID: <code>${order.public_id}</code>\n\n<blockquote>${esc(cardText())}</blockquote>\n\n<b>Qanday to'lanadi:</b>\n1️⃣ Kartaga <b>${fmt(order.amount)} so'm</b> o'tkazing (izohga <code>${order.public_id}</code> yozing)\n2️⃣ <b>Chek rasmini</b> shu chatga yuboring\n3️⃣ Admin tasdiqlaydi - fayl avtomatik keladi\n\n⏳ <b>${ORDER_TTL_TEXT}</b> ichida to'lanmasa, buyurtma <b>avtomatik bekor qilinadi</b>.`;
+    const t = tr(lang);
+    return t.card_instr(p.name, p.version, order.amount, order.public_id, cardText(), t.ttl);
   }
 
   // ---------- payment timeout (2 hours) ----------
@@ -195,11 +201,11 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     const rows = await db.expireStale(ORDER_TTL_SEC);
     for (const o of rows) {
       const p = product(o.product_id);
-      const why = o.method === 'card' ? `Chek ${ORDER_TTL_TEXT} ichida yuborilmadi` : `${ORDER_TTL_TEXT} ichida to'lov qilinmadi`;
+      const t = tr(await langOf(o.user_id));
       await tgSafe('sendMessage', {
         chat_id: o.user_id, parse_mode: 'HTML',
-        text: `⏰ <b>Buyurtma bekor qilindi</b>\n\n🆔 To'lov ID: <code>${o.public_id}</code>\n📦 <b>${p ? esc(p.name) : esc(o.product_id)}</b>\n<blockquote>${why}, shuning uchun buyurtma avtomatik bekor qilindi.</blockquote>\n<i>Xohlasangiz, qaytadan buyurtma bering. Agar to'lov qilgan bo'lsangiz, admin bilan bog'lanib shu ID ni ayting.</i>`,
-        reply_markup: { inline_keyboard: [[{ text: '🔄 Qayta buyurtma berish', callback_data: `p:${o.product_id}`, style: 'success' }], [{ text: '📦 Katalog', callback_data: 'pg:0' }]] },
+        text: t.expired(o.public_id, p ? p.name : o.product_id, o.method, t.ttl),
+        reply_markup: { inline_keyboard: [[{ text: t.btn_reorder, callback_data: `p:${o.product_id}`, style: 'success' }], [{ text: t.btn_catalog, callback_data: 'pg:0' }]] },
       });
     }
     if (rows.length) console.log(`[orders] cancelled ${rows.length} expired order(s)`);
@@ -220,13 +226,14 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     const base = httpsUrl();
     const link = base ? `${base}/dl/${token}` : '';
     const sizeMb = (p.size / 1048576).toFixed(1);
-    let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i> · ${sizeMb} MB\n🆔 To'lov ID: <code>${order.public_id}</code>\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b>\n<blockquote>1. ZIP faylni kompyuteringizga yuklab oling\n2. Uni <b>arxivdan chiqaring</b> (o'ng tugma - Extract / Barchasini chiqarish)\n3. Chiqqan papkadagi <code>INSTALL.md</code> (yoki <code>README.md</code>) ni AI agentingizga ko'rsating - u o'zi o'rnatadi</blockquote>`;
-    if (link) text += `\n\n⬇️ <i>Havola 7 kun amal qiladi (10 martagacha).</i>`;
+    const t = tr(await langOf(order.user_id));
+    let text = t.deliver(p.name, p.version, sizeMb, order.public_id, p.sha256.slice(0, 16));
+    if (link) text += `\n\n${t.deliver_link_note}`;
     const edit = opts.edit;
     // the catalog's back button returns to this very file card (dm:<order>)
-    const toCatalog = { text: '📦 Katalog', callback_data: `pg:0:dm:${order.id}` };
-    const nav = edit ? [{ text: '⬅️ Xaridlarim', callback_data: 'mb' }, toCatalog] : [toCatalog, { text: '🧾 Xaridlarim', callback_data: 'my' }];
-    const kb = { inline_keyboard: [...(link ? [[{ text: '⬇️ Yuklab olish', url: link }]] : []), nav] };
+    const toCatalog = { text: t.btn_catalog, callback_data: `pg:0:dm:${order.id}` };
+    const nav = edit ? [{ text: t.btn_my_back, callback_data: 'mb' }, toCatalog] : [toCatalog, { text: t.btn_my, callback_data: 'my' }];
+    const kb = { inline_keyboard: [...(link ? [[{ text: t.btn_download, url: link }]] : []), nav] };
     let sent = false;
     if (p.size <= DOC_LIMIT) {
       const cacheKey = `pkg:${p.id}:${p.sha256}`;
@@ -255,7 +262,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
       sent = !!(await tgSafe('editMessageText', { chat_id: edit.chat_id, message_id: edit.message_id, text, parse_mode: 'HTML', reply_markup: kb }));
     }
     if (!sent) {
-      const r = await tgSafe('sendMessage', { chat_id: order.user_id, text: link ? text : text + `\n\n⏳ Yuklab olish havolasi tayyorlanmoqda, admin yuboradi.`, parse_mode: 'HTML', reply_markup: kb });
+      const r = await tgSafe('sendMessage', { chat_id: order.user_id, text: link ? text : text + `\n\n${t.deliver_pending}`, parse_mode: 'HTML', reply_markup: kb });
       sent = !!r && !!link;
     }
     await db.setDelivered(order.id, sent);
@@ -272,7 +279,8 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     if (r?.bonus > 0 && r.referrerId) {
       const o = r.order;
       const p = o && product(o.product_id);
-      await tgSafe('sendMessage', { chat_id: r.referrerId, parse_mode: 'HTML', text: `💸 <b>Referal bonus!</b>\n<blockquote>Do'stingiz <b>${p ? esc(p.name) : 'plagin'}</b> sotib oldi.</blockquote>\nBalansingizga <b>+${fmt(r.bonus)} so'm</b> tushdi.` });
+      const t = tr(await langOf(r.referrerId));
+      await tgSafe('sendMessage', { chat_id: r.referrerId, parse_mode: 'HTML', text: t.ref_bonus(p ? p.name : t.plugin_word, r.bonus) });
     }
   }
 
@@ -294,6 +302,6 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
   return {
     catalog, init, product, products, allProducts, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns, refPercent,
     redeemPromo, starsOrderFor, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
-    notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, startSweeper, ORDER_TTL_SEC, ORDER_TTL_TEXT,
+    notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, startSweeper, ORDER_TTL_SEC, langOf,
   };
 }

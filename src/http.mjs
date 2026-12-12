@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
-import { PROMO_ERR } from './core.mjs';
+import { tr, isLang } from './i18n.mjs';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -56,7 +56,7 @@ const zcache = new Map();
 const TEXTY = new Set(['.html', '.js', '.css', '.svg', '.json', '.webmanifest']);
 // build id = hash of the Mini App's own files; index.html points to /app.js?v=<id> so a phone that cached an old script can never keep it
 function buildId(dir) {
-  try { return crypto.createHash('sha1').update(['index.html', 'app.js', 'style.css'].map((f) => { const t = fs.statSync(path.join(dir, f)); return `${t.size}:${Math.floor(t.mtimeMs)}`; }).join('|')).digest('hex').slice(0, 8); }
+  try { return crypto.createHash('sha1').update(['index.html', 'app.js', 'i18n.js', 'style.css'].map((f) => { const t = fs.statSync(path.join(dir, f)); return `${t.size}:${Math.floor(t.mtimeMs)}`; }).join('|')).digest('hex').slice(0, 8); }
   catch { return '0'; }
 }
 function serveStatic(req, res, file) {
@@ -71,7 +71,7 @@ function serveStatic(req, res, file) {
   let ent = zcache.get(file);
   if (!ent || ent.etag !== etag) {
     let raw = fs.readFileSync(file);
-    if (isIndex) raw = Buffer.from(raw.toString('utf8').replace('href="/style.css"', `href="/style.css?v=${bid}"`).replace('src="/app.js"', `src="/app.js?v=${bid}"`).replace('__BUILD__', bid));
+    if (isIndex) raw = Buffer.from(raw.toString('utf8').replace('href="/style.css"', `href="/style.css?v=${bid}"`).replace('src="/app.js"', `src="/app.js?v=${bid}"`).replace('src="/i18n.js"', `src="/i18n.js?v=${bid}"`).replace('__BUILD__', bid));
     ent = { etag, raw, gz: raw.length > 600 ? zlib.gzipSync(raw, { level: 9 }) : null }; zcache.set(file, ent);
   }
   const useGz = ent.gz && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
@@ -140,13 +140,14 @@ export function createHttp({ db, core, bot, env, root, admin }) {
 
   async function api(req, res, url) {
     const user = authUser(req);
-    if (!user) return json(res, 401, { error: "Telegram ichida oching (initData tasdiqlanmadi)" });
-    if (limited(`u${user.id}`)) return json(res, 429, { error: 'Juda ko\'p so\'rov' });
+    if (!user) return json(res, 401, { error: tr(null).e_open_tg });
+    if (limited(`u${user.id}`)) return json(res, 429, { error: tr(touchCache.get(user.id)?.row?.lang).e_many });
     // the Mini App polls every few seconds: write "last seen" at most once a minute per user
     const tc = touchCache.get(user.id);
     let row = tc && Date.now() - tc.t < 60000 ? tc.row : null;
     if (!row) { row = await db.touchUser(user); touchCache.set(user.id, { t: Date.now(), row }); }
-    if (row.is_blocked) return json(res, 403, { error: 'Akkaunt bloklangan' });
+    const t = tr(row.lang);
+    if (row.is_blocked) return json(res, 403, { error: t.e_blocked });
     const route = `${req.method} ${url.pathname}`;
 
     if (route === 'GET /api/state') {
@@ -159,7 +160,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         payments: { stars: true, card: !!core.cardText(), balance: true, wallet: true },
         topup: { min: core.TOPUP_MIN, max: core.TOPUP_MAX, presets: core.TOPUP_PRESETS },
         me: {
-          balance: prof?.balance_uzs || 0, stars: prof?.balance_stars || 0, phone: prof?.phone || null, phone_verified: !!prof?.phone_verified,
+          lang: row.lang, lang_chosen: !!row.lang_chosen, balance: prof?.balance_uzs || 0, stars: prof?.balance_stars || 0, phone: prof?.phone || null, phone_verified: !!prof?.phone_verified,
           referral: { code: prof?.referral_code, link: bot.me ? bot.refLink(prof?.referral_code) : '', count: prof?.referrals_count || 0, earned: prof?.referral_earned || 0, percent: core.refPercent() },
         },
         history,
@@ -173,61 +174,68 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     if (req.method !== 'POST') return json(res, 404, { error: 'not found' });
     const body = await readJson(req);
 
+    if (url.pathname === '/api/lang') {
+      if (!isLang(body.lang)) return json(res, 400, { error: t.e_lang });
+      const nu = await bot.changeLang(user.id, body.lang);
+      if (nu) touchCache.set(user.id, { t: Date.now(), row: nu });
+      return json(res, 200, { ok: true, lang: body.lang });
+    }
+
     if (url.pathname === '/api/buy/stars') {
       const p = core.product(String(body.id));
-      if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
-      if (await core.owns(user.id, p.id)) return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      if (!p?.available) return json(res, 404, { error: t.e_no_product });
+      if (await core.owns(user.id, p.id)) return json(res, 409, { error: t.e_owned });
       const order = await core.starsOrderFor(user.id, p.id);
       try { return json(res, 200, { link: await core.invoiceLink(order), orderId: order.id }); }
-      catch (e) { console.error('[invoice]', e.message); return json(res, 502, { error: 'Hisob-faktura yaratib bo\'lmadi' }); }
+      catch (e) { console.error('[invoice]', e.message); return json(res, 502, { error: t.e_invoice }); }
     }
     if (url.pathname === '/api/buy/card') {
       const p = core.product(String(body.id));
-      if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
-      if (!core.cardText()) return json(res, 409, { error: 'Karta orqali to\'lov hozircha yoqilmagan' });
-      if (await core.owns(user.id, p.id)) return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      if (!p?.available) return json(res, 404, { error: t.e_no_product });
+      if (!core.cardText()) return json(res, 409, { error: t.e_card_off });
+      if (await core.owns(user.id, p.id)) return json(res, 409, { error: t.e_owned });
       const order = await core.cardOrderFor(user.id, p.id);
-      const sent = await core.tgSafe('sendMessage', { chat_id: user.id, text: core.cardInstructions(order), parse_mode: 'HTML' });
-      if (!sent) return json(res, 409, { error: 'Avval botga /start yuboring' });
+      const sent = await core.tgSafe('sendMessage', { chat_id: user.id, text: core.cardInstructions(order, row.lang), parse_mode: 'HTML' });
+      if (!sent) return json(res, 409, { error: t.e_start_bot });
       return json(res, 200, { orderId: order.id, amount: order.amount });
     }
     if (url.pathname === '/api/buy/balance') {
       const p = core.product(String(body.id));
-      if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
+      if (!p?.available) return json(res, 404, { error: t.e_no_product });
       const r = await db.payWithBalance(user.id, p.id, p.price_uzs);
-      if (r.error === 'insufficient') return json(res, 409, { error: 'Balans yetarli emas' });
-      if (r.error === 'owned') return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      if (r.error === 'insufficient') return json(res, 409, { error: t.e_balance_low });
+      if (r.error === 'owned') return json(res, 409, { error: t.e_owned });
       core.finishBalancePurchase(r).catch((e) => console.error('[balance deliver]', e.message));
       core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> #${r.order.id}\n${p.name} · ${p.price_uzs} so'm\n👤 ${user.first_name} (<code>${user.id}</code>)`).catch(() => {});
       return json(res, 200, { ok: true, orderId: r.order.id });
     }
     if (url.pathname === '/api/buy/wallet') {
       const p = core.product(String(body.id));
-      if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
+      if (!p?.available) return json(res, 404, { error: t.e_no_product });
       const r = await db.payWithStarsBalance(user.id, p.id, p.price_stars);
-      if (r.error === 'insufficient') return json(res, 409, { error: 'Stars hisob yetarli emas' });
-      if (r.error === 'owned') return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      if (r.error === 'insufficient') return json(res, 409, { error: t.e_wallet_low });
+      if (r.error === 'owned') return json(res, 409, { error: t.e_owned });
       core.finishBalancePurchase(r).catch((e) => console.error('[wallet deliver]', e.message));
       core.notifyAdmins(`💰 <b>Yangi sotuv (Stars hisob)</b> #${r.order.id}\n${p.name} · ⭐${p.price_stars}\n👤 ${user.first_name} (<code>${user.id}</code>)`).catch(() => {});
       return json(res, 200, { ok: true, orderId: r.order.id });
     }
     if (url.pathname === '/api/promo/redeem') {
       const r = await core.redeemPromo(user.id, body.code);
-      if (r.error) return json(res, r.error === 'limited' ? 429 : r.error === 'notfound' ? 404 : 409, { error: PROMO_ERR[r.error] || 'Xatolik', code: r.error });
+      if (r.error) return json(res, r.error === 'limited' ? 429 : r.error === 'notfound' ? 404 : 409, { error: t.promo_err[r.error] || '?', code: r.error });
       return json(res, 200, { ok: true, code: r.code, stars: r.stars, uzs: r.uzs });
     }
     if (url.pathname === '/api/topup/stars') {
       const n = Number(body.amount);
-      if (!core.validTopup(n)) return json(res, 400, { error: `Miqdor ${core.TOPUP_MIN} dan ${core.TOPUP_MAX} gacha bo'lsin` });
+      if (!core.validTopup(n)) return json(res, 400, { error: t.e_amount(core.TOPUP_MIN, core.TOPUP_MAX) });
       try { return json(res, 200, { link: await core.topupLink(user.id, n) }); }
-      catch (e) { console.error('[topup]', e.message); return json(res, 502, { error: `Hisob-faktura yaratib bo'lmadi: ${String(e.message).replace(/^\w+:\s*/, '').slice(0, 120)}` }); }
+      catch (e) { console.error('[topup]', e.message); return json(res, 502, { error: `${t.e_invoice}: ${String(e.message).replace(/^\w+:\s*/, '').slice(0, 120)}` }); }
     }
     if (url.pathname === '/api/download' || url.pathname === '/api/send') {
       const o = await db.getOrder(Number(body.orderId));
-      if (!o || o.user_id !== user.id || o.status !== 'paid') return json(res, 404, { error: 'Buyurtma topilmadi' });
+      if (!o || o.user_id !== user.id || o.status !== 'paid') return json(res, 404, { error: t.e_order_nf });
       if (url.pathname === '/api/send') { const ok = await core.deliver(o); return json(res, ok ? 200 : 502, { ok }); }
       const base = core.httpsUrl();
-      if (!base) return json(res, 409, { error: 'Server manzili sozlanmagan' });
+      if (!base) return json(res, 409, { error: t.e_url_unset });
       return json(res, 200, { url: `${base}/dl/${await db.createDownload(o)}` });
     }
     return json(res, 404, { error: 'not found' });

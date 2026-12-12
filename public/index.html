@@ -69,29 +69,30 @@
   <header class="hdr">
     <a class="brand" href="#" data-tab="catalog"><span class="lg"><svg class="ic fill"><use href="#i-bolt"/></svg></span><b>Plagin</b></a>
     <div class="hdr-r">
-      <button class="bal glass-pill" data-tab="profile" id="hBal" aria-label="Balans"><svg class="ic sm"><use href="#i-wallet"/></svg><span id="hBalV">0</span><span class="hstar" id="hStar" hidden><svg class="star" viewBox="0 0 64 64" aria-hidden="true" style="width:1.15em;height:1.15em"><use href="#i-appstar"/></svg><span id="hStarV">0</span></span></button>
-      <button class="icon-btn ink" data-tab="mine" aria-label="Xaridlarim"><svg class="ic"><use href="#i-bag"/></svg><i class="badge" id="hCount" hidden>0</i></button>
+      <button class="bal glass-pill" data-tab="profile" id="hBal" data-i18n-aria="aria_bal"><svg class="ic sm"><use href="#i-wallet"/></svg><span id="hBalV">0</span><span class="hstar" id="hStar" hidden><svg class="star" viewBox="0 0 64 64" aria-hidden="true" style="width:1.15em;height:1.15em"><use href="#i-appstar"/></svg><span id="hStarV">0</span></span></button>
+      <button class="icon-btn ink" data-tab="mine" data-i18n-aria="aria_mine"><svg class="ic"><use href="#i-bag"/></svg><i class="badge" id="hCount" hidden>0</i></button>
     </div>
   </header>
 
   <main class="main" id="main"></main>
 
-  <nav class="dock" aria-label="Asosiy navigatsiya">
+  <nav class="dock" data-i18n-aria="aria_nav">
     <i class="dock-ind"></i>
-    <button data-tab="catalog" class="on"><svg class="ic"><use href="#i-grid"/></svg><span>Katalog</span></button>
-    <button data-tab="mine"><svg class="ic"><use href="#i-bag"/></svg><span>Xaridlar</span></button>
-    <button data-tab="profile"><svg class="ic"><use href="#i-person"/></svg><span>Profil</span></button>
+    <button data-tab="catalog" class="on"><svg class="ic"><use href="#i-grid"/></svg><span data-i18n="dock_catalog">Katalog</span></button>
+    <button data-tab="mine"><svg class="ic"><use href="#i-bag"/></svg><span data-i18n="dock_mine">Xaridlar</span></button>
+    <button data-tab="profile"><svg class="ic"><use href="#i-person"/></svg><span data-i18n="dock_profile">Profil</span></button>
   </nav>
 </div>
 
 <div id="sheet" class="sheet" hidden>
-  <button class="icon-btn glass-pill back-fab" id="back" aria-label="Orqaga"><svg class="ic"><use href="#i-left"/></svg></button>
+  <button class="icon-btn glass-pill back-fab" id="back" data-i18n-aria="aria_back"><svg class="ic"><use href="#i-left"/></svg></button>
   <div class="sheet-body" id="sBody"></div>
   <div class="buybar" id="buybar"></div>
 </div>
 
 <div id="pay" class="modal" hidden><div class="modal-card" id="payCard"></div></div>
 <div id="toast" class="toast" hidden><i></i><span id="toastT"></span></div>
+<script src="/i18n.js"></script>
 <script src="/app.js" type="module"></script>
 </body>
 </html>

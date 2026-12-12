@@ -177,6 +177,7 @@ await new Promise((res) => setTimeout(res, 400));
 assert.ok(calls.filter((c) => c.method === 'sendMessage' && /Salom/.test(c.params.text || '')).length >= 2);
 const aud = await call('/broadcast/audience');
 assert.equal(aud.status, 200); assert.ok(aud.body.all >= aud.body.buyers && aud.body.all === aud.body.buyers + aud.body.nobuyers);
+assert.equal(aud.body.lang_uz + aud.body.lang_en + aud.body.lang_ru, aud.body.all, 'language segments cover everybody');
 assert.equal((await call('/broadcast', { text: 'x', btnText: 'Go', btnUrl: 'javascript:alert(1)' })).status, 400);
 assert.equal((await call('/broadcast', { text: 'x', btnText: '', btnUrl: 'https://a.bc/x' })).status, 400);
 const bh = await call('/broadcast');
@@ -302,6 +303,29 @@ ok('dashboard and broadcast (audience, button, silent, history)');
   for (let i = 0; i < 8; i++) await mini('/api/promo/redeem', { code: 'GUESS' + i + 'XX' }, 5005);
   assert.equal((await mini('/api/promo/redeem', { code: 'VIP1' }, 5005)).status, 429);
   ok('promo codes: admin CRUD, validation, redeem (stars + so\'m), limits, window, audience, history, brute-force guard');
+}
+
+// ---------- language in the Mini App API ----------
+{
+  const mini = async (p, body, who = 2002) => { const r = await fetch(`${url}${p}`, { method: body ? 'POST' : 'GET', headers: { 'x-dev-user': String(who), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  await db.touchUser({ id: 8008, first_name: 'Lang', language_code: 'ru' });
+  let st0 = (await mini('/api/state', null, 8008)).body;
+  assert.equal(st0.me.lang, 'ru', "suggested from Telegram's language"); assert.equal(st0.me.lang_chosen, false, 'not chosen yet -> Mini App shows the picker');
+  assert.equal((await mini('/api/lang', { lang: 'de' }, 8008)).status, 400);
+  assert.equal((await mini('/api/lang', { lang: 'en' }, 8008)).status, 200);
+  st0 = (await mini('/api/state', null, 8008)).body;
+  assert.equal(st0.me.lang, 'en'); assert.equal(st0.me.lang_chosen, true);
+  // server messages follow the language
+  const e1 = await mini('/api/promo/redeem', { code: 'NOSUCHCODE' }, 8008); assert.match(e1.body.error, /not found/i);
+  await mini('/api/lang', { lang: 'ru' }, 8008);
+  const e2 = await mini('/api/promo/redeem', { code: 'NOSUCHCODE' }, 8008); assert.match(e2.body.error, /не найден/);
+  await mini('/api/lang', { lang: 'uz' }, 8008);
+  const e3 = await mini('/api/promo/redeem', { code: 'NOSUCHCODE' }, 8008); assert.match(e3.body.error, /topilmadi/);
+  // the static files: versioned URLs + dictionary served
+  const html = await (await fetch(`${url}/`)).text();
+  assert.match(html, /\/i18n\.js\?v=[0-9a-f]{8}/); assert.match(html, /\/app\.js\?v=[0-9a-f]{8}/);
+  assert.ok((await (await fetch(`${url}/i18n.js`)).text()).includes('window.I18N'));
+  ok('language: suggested from Telegram, picker until chosen, /api/lang, localized API errors, versioned assets');
 }
 
 // broadcast with attachment

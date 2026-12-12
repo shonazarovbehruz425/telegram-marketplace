@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 
 // Postgres data layer. Hot read-mostly tables (products, settings, file cache, admin ids) are mirrored in memory
 // (write-through) so the sync helpers used while building keyboards stay cheap. Everything else is async.
+import { isLang, fromTelegram } from './i18n.mjs';
+
 const promoRow = (r) => ({
   id: Number(r.id), code: r.code, stars: Number(r.stars), uzs: Number(r.uzs), max_uses: r.max_uses === null ? null : Number(r.max_uses),
   used_count: Number(r.used_count), audience: r.audience, allowed_ids: (r.allowed_ids || []).map(Number),
@@ -73,6 +75,13 @@ export async function createDb(conn) {
       VALUES (p_user, p_delta, v_new, p_type, p_order, p_note, 'XTR', p_charge);
       RETURN v_new;
     END $$`);
+    // ---- interface language (existing customers keep Uzbek and are not asked again; new ones pick on /start) ----
+    await query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'lang') THEN
+        ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'uz';
+        ALTER TABLE users ADD COLUMN lang_chosen BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE users ALTER COLUMN lang_chosen SET DEFAULT FALSE;
+      END IF; END $$`);
     // ---- promo codes ----
     await query(`DO $$ DECLARE c RECORD; BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'balance_tx'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%promo%') THEN
@@ -133,13 +142,17 @@ export async function createDb(conn) {
     // ---------- users ----------
     async touchUser(u) {
       const r = await query(
-        `INSERT INTO users (telegram_id, first_name, last_name, username, language) VALUES ($1,$2,$3,$4,$5)
+        `INSERT INTO users (telegram_id, first_name, last_name, username, language, lang) VALUES ($1,$2,$3,$4,$5,$6)
          ON CONFLICT (telegram_id) DO UPDATE SET first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name,
            username = EXCLUDED.username, last_seen = now()
          RETURNING *, (xmax = 0) AS is_new`,
-        [u.id, u.first_name || '', u.last_name || null, u.username || null, (u.language_code || 'uz').slice(0, 5)],
+        [u.id, u.first_name || '', u.last_name || null, u.username || null, (u.language_code || 'uz').slice(0, 5), fromTelegram(u.language_code)],
       );
       return r[0];
+    },
+    async setLang(id, lang) {
+      if (!isLang(lang)) return null;
+      return (await query('UPDATE users SET lang = $2, lang_chosen = TRUE, updated_at = now() WHERE telegram_id = $1 RETURNING *', [id, lang]))[0] || null;
     },
     getUser: async (id) => (await query('SELECT * FROM users WHERE telegram_id = $1', [id]))[0] || null,
     async findUser(q) {
@@ -168,7 +181,8 @@ export async function createDb(conn) {
     // audience: all | buyers (>=1 paid order) | nobuyers
     async audienceIds(seg = 'all') {
       const paid = `EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.telegram_id AND o.status = 'paid')`;
-      const where = seg === 'buyers' ? ` AND ${paid}` : seg === 'nobuyers' ? ` AND NOT ${paid}` : '';
+      const lang = /^lang_(uz|en|ru)$/.exec(seg);
+      const where = seg === 'buyers' ? ` AND ${paid}` : seg === 'nobuyers' ? ` AND NOT ${paid}` : lang ? ` AND u.lang = '${lang[1]}'` : '';
       return (await query(`SELECT u.telegram_id FROM users u WHERE NOT u.is_blocked${where}`)).map((r) => r.telegram_id);
     },
     adminIds: () => [...cache.admins],
@@ -530,7 +544,7 @@ export async function createDb(conn) {
         extract(epoch from o.created_at)::bigint AS created_at FROM orders o JOIN products p ON p.id = o.product_id WHERE o.user_id = $1 ORDER BY o.id DESC LIMIT 50`, [id]);
       const tx = await query(`SELECT id, delta, balance_after, type, note, currency, (charge_id IS NOT NULL) AS has_charge, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 40`, [id]);
       const refs = await query(`SELECT u.telegram_id, u.first_name, u.username, r.total_bonus FROM referrals r JOIN users u ON u.telegram_id = r.referred_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 50`, [id]);
-      return { profile, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by }, orders, tx, refs };
+      return { profile, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by, lang: user.lang }, orders, tx, refs };
     },
     async adminOrders({ status = null, limit = 25, offset = 0, q = '' }) {
       const conds = [];

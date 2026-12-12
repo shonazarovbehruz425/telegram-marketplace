@@ -8,6 +8,22 @@ const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + 
 const STAR = '<svg class="star" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-appstar"/></svg>';
 const ic = (n, c = '') => `<svg class="ic ${c}"><use href="#i-${n}"/></svg>`;
 
+// ---------- language ----------
+const I18N = window.I18N;
+const LANGS = ['uz', 'en', 'ru'];
+const tgLang = (() => { const c = String(tg?.initDataUnsafe?.user?.language_code || '').slice(0, 2).toLowerCase(); return LANGS.includes(c) ? c : 'uz'; })();
+let LANG = (() => { try { const s = localStorage.getItem('lang'); if (LANGS.includes(s)) return s; } catch {} return tgLang; })();
+const _t = (k, ...a) => { const v = I18N[LANG]?.[k] ?? I18N.uz[k]; return typeof v === 'function' ? v(...a) : v; };
+// static HTML (dock, aria labels) is filled from the dictionary
+function applyStatic() {
+  document.documentElement.lang = LANG;
+  $$('[data-i18n]').forEach((el) => { el.textContent = _t(el.dataset.i18n); });
+  $$('[data-i18n-aria]').forEach((el) => { el.setAttribute('aria-label', _t(el.dataset.i18nAria)); });
+}
+
+// category names are free text set by the admin; the well-known ones are translated, others show as written
+const catL = (c) => I18N[LANG]?.cats?.[c] || c;
+
 const initData = tg?.initData || '';
 const devUser = new URLSearchParams(location.search).get('dev');
 const state = {
@@ -27,7 +43,7 @@ async function api(path, body) {
   if (body) headers['content-type'] = 'application/json';
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || 'Xatolik');
+  if (!r.ok) throw new Error(d.error || _t('err'));
   return d;
 }
 
@@ -57,8 +73,7 @@ function toast(msg, err = false) {
 // ---------- derived data ----------
 const owned = () => state.products.filter((p) => p.owned);
 // sections by what the plugin makes (Long / Shorts / Moslashuvchan) + categories
-const KIND_LABEL = { long: 'Long videolar', shorts: 'Shorts videolar', adaptive: 'Moslashuvchan' };
-const KIND_SHORT = { long: 'Long', shorts: 'Shorts', adaptive: 'Moslashuvchan' };
+const KINDS = ['long', 'shorts', 'adaptive'];
 const KIND_ICON = { long: 'wide', shorts: 'tall', adaptive: 'flex' };
 const KNOWN_AR = [[0.5625, '9:16'], [0.75, '3:4'], [0.8, '4:5'], [1, '1:1'], [1.3333, '4:3'], [1.7778, '16:9'], [2.3333, '21:9']];
 function aspectText(a) {
@@ -66,13 +81,13 @@ function aspectText(a) {
   let best = KNOWN_AR[0]; for (const k of KNOWN_AR) if (Math.abs(k[0] - a) < Math.abs(best[0] - a)) best = k;
   return Math.abs(best[0] - a) / best[0] < 0.06 ? best[1] : a.toFixed(2);
 }
-const kindOf = (p) => (KIND_LABEL[p.format] ? p.format : 'adaptive');
-const sections = () => ['Hammasi', ...Object.keys(KIND_LABEL).map((k) => 'kind:' + k), ...new Set(state.products.map((p) => p.category))];
+const kindOf = (p) => (KINDS.includes(p.format) ? p.format : 'adaptive');
+const sections = () => ['Hammasi', ...KINDS.map((k) => 'kind:' + k), ...new Set(state.products.map((p) => p.category))];
 const cats = sections;
 const matchSection = (p, c) => c === 'Hammasi' || (c.startsWith('kind:') ? kindOf(p) === c.slice(5) : p.category === c);
 function filtered() {
   const q = state.q.trim().toLowerCase();
-  return state.products.filter((p) => matchSection(p, state.cat) && (!q || `${p.name} ${p.tagline} ${p.category} ${KIND_LABEL[kindOf(p)]}`.toLowerCase().includes(q)));
+  return state.products.filter((p) => matchSection(p, state.cat) && (!q || `${p.name} ${p.tagline} ${p.category} ${_t('kind_' + kindOf(p))}`.toLowerCase().includes(q)));
 }
 // video shape: 9:16 (0.5625) ... 16:9 (1.778) ... 4:3 (1.333); clamped so extreme files still fit the layout
 const clampAr = (a) => Math.min(2.2, Math.max(0.5625, Number(a) || 1.7778));
@@ -88,84 +103,119 @@ function thumb(p, { small = false } = {}) {
   return `<div class="yt-thumb" data-vid="${esc(p.video)}" ${small ? '' : `style="--ar:${clampAr(p.aspect)}" data-known="${p.aspect ? 1 : 0}"`}>
     <span class="bgb" style="background-image:url('${esc(p.poster)}')"></span><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">
     <span class="yt-play">${ic('play')}</span>
-    ${small ? '' : '<span class="yt-badge l">▶ NAMUNA</span>'}
-    ${p.owned ? '<span class="yt-badge r mint">✓ Sizniki</span>' : `<span class="yt-badge r tnum">${STAR} ${fmt(p.price_stars)}</span>`}
+    ${small ? '' : `<span class="yt-badge l">${_t('badge_sample')}</span>`}
+    ${p.owned ? `<span class="yt-badge r mint">${_t('badge_yours')}</span>` : `<span class="yt-badge r tnum">${STAR} ${fmt(p.price_stars)}</span>`}
   </div>`;
 }
 function shortsCard(p, i = 0) {
   return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="--i:${Math.min(i, 10)}">
     <img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async"><span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
-    <div class="txt"><div class="fm"><i class="k-${kindOf(p)}">${esc(KIND_SHORT[kindOf(p)])}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div><b>${esc(p.name)}</b><span>${esc(p.category)} · v${esc(p.version)}</span></div></article>`;
+    <div class="txt"><div class="fm"><i class="k-${kindOf(p)}">${esc(_t('kshort_' + kindOf(p)))}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)}</span></div></article>`;
 }
 const emptyBox = (icon, title, text) => `<div class="empty glass">${ic(icon)}<b>${esc(title)}</b><span>${esc(text)}</span></div>`;
-const searchBar = () => `<form class="search glass-pill" role="search" onsubmit="return false"><svg class="ic"><use href="#i-search"/></svg><input id="q" type="search" placeholder="Plagin, AI yoki kategoriya qidiring…" value="${esc(state.q)}" autocomplete="off" aria-label="Qidirish"></form>`;
-const chipLabel = (c) => (c.startsWith('kind:') ? KIND_LABEL[c.slice(5)] : c);
-const chipsBar = () => `<nav class="chips" id="chips" aria-label="Bo'limlar">${sections().map((c) => {
+const searchBar = () => `<form class="search glass-pill" role="search" onsubmit="return false"><svg class="ic"><use href="#i-search"/></svg><input id="q" type="search" placeholder="${esc(_t('search_ph'))}" value="${esc(state.q)}" autocomplete="off" aria-label="${esc(_t('search_aria'))}"></form>`;
+const chipLabel = (c) => (c === 'Hammasi' ? _t('all') : c.startsWith('kind:') ? _t('kind_' + c.slice(5)) : catL(c));
+const chipsBar = () => `<nav class="chips" id="chips" aria-label="${esc(_t('chips_aria'))}">${sections().map((c) => {
   const n = state.products.filter((p) => matchSection(p, c)).length;
   const kind = c.startsWith('kind:');
   return `<button data-cat="${esc(c)}" class="${c === state.cat ? 'on' : ''}${kind ? ' kind' : ''}">${kind ? `<span class="k-ic k-${c.slice(5)}"></span>` : ''}${esc(chipLabel(c))}${c === 'Hammasi' ? '' : ` <em>${n}</em>`}</button>`;
 }).join('')}</nav>`;
-const noResult = () => emptyBox('search-off', 'Hech narsa topilmadi', "Boshqa kalit so'z yoki kategoriya tanlab ko'ring.");
+const noResult = () => emptyBox('search-off', _t('no_result'), _t('no_result_t'));
 
 // ---------- views ----------
 function listHtml(items) {
   if (!items.length) return noResult();
   return `<div class="shorts">${items.map(shortsCard).join('')}</div>`;
 }
-const viewCatalog = () => `<section class="sec"><div class="sec-h"><h2>Katalog</h2><span class="tnum" id="cnt">${filtered().length} ta plagin</span></div></section>${searchBar()}${chipsBar()}<div id="plist">${listHtml(filtered())}</div>`;
+const viewCatalog = () => `<section class="sec"><div class="sec-h"><h2>${_t('catalog')}</h2><span class="tnum" id="cnt">${_t('plugins_n', filtered().length)}</span></div></section>${searchBar()}${chipsBar()}<div id="plist">${listHtml(filtered())}</div>`;
 function viewMine() {
   const items = owned();
-  return `<section class="sec"><div class="sec-h"><h2>Xaridlarim</h2><span class="tnum">${items.length} ta</span></div></section>
-    ${items.length ? `<div class="shorts">${items.map(shortsCard).join('')}</div><p class="note" style="text-align:center">Plaginni bosing - yuklab olish sahifasi ochiladi.</p>` : `${emptyBox('bag', "Hali xaridlar yo'q", "Katalogdan namuna videolarni ko'rib tanlang.")}<button class="btn-ink btn-block" data-tab="catalog">Katalogga o'tish</button>`}`;
+  return `<section class="sec"><div class="sec-h"><h2>${_t('mine')}</h2><span class="tnum">${_t('mine_n', items.length)}</span></div></section>
+    ${items.length ? `<div class="shorts">${items.map(shortsCard).join('')}</div><p class="note" style="text-align:center">${_t('mine_hint')}</p>` : `${emptyBox('bag', _t('mine_empty'), _t('mine_empty_t'))}<button class="btn-ink btn-block" data-tab="catalog">${_t('goto_catalog')}</button>`}`;
 }
 function viewProfile() {
   const m = state.me; const r = m.referral || {};
   const u = state.user || {};
-  const full = clean(`${u.name || ''} ${u.last_name || ''}`).trim() || 'Foydalanuvchi';
+  const full = clean(`${u.name || ''} ${u.last_name || ''}`).trim() || _t('user_default');
   const initial = (full.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
   const digits = fmt(m.balance).length;   // long balances get a smaller font so they never overflow
   const accHtml = `<article class="card glass mecard">
       <div class="me-top">
         <div class="me-av" style="background:hsl(${hue(String(u.id || 0))} 70% 70%)"><span>${esc(initial)}</span>${u.photo ? `<img src="${esc(u.photo)}" alt="" referrerpolicy="no-referrer" decoding="async">` : ''}</div>
         <div class="me-t"><h2>${esc(full)}</h2>${u.username ? `<p class="me-un">@${esc(u.username)}</p>` : ''}
-          <button class="me-id tnum" data-copyid="${esc(u.id)}" title="Nusxalash">ID: ${esc(u.id)} ${ic('copy', 'sm')}</button></div>
+          <button class="me-id tnum" data-copyid="${esc(u.id)}" title="${esc(_t('copy'))}">ID: ${esc(u.id)} ${ic('copy', 'sm')}</button></div>
       </div>
-      <div class="me-bal ${digits > 10 ? 'long' : ''}"><div><span>BALANS</span><b class="tnum">${fmt(m.balance)} <small>so'm</small></b></div><span class="me-w">${ic('wallet')}</span></div>
-      <div class="me-stars"><div><span>STARS HISOB</span><b class="tnum">${STAR} ${fmt(m.stars || 0)}</b></div><button class="btn-ink" data-topup>${ic('plus', 'sm')}To'ldirish</button></div>
+      <div class="me-bal ${digits > 10 ? 'long' : ''}"><div><span>${_t('balance_l')}</span><b class="tnum">${fmt(m.balance)} <small>${_t('uzs')}</small></b></div><span class="me-w">${ic('wallet')}</span></div>
+      <div class="me-stars"><div><span>${_t('stars_l')}</span><b class="tnum">${STAR} ${fmt(m.stars || 0)}</b></div><button class="btn-ink" data-topup>${ic('plus', 'sm')}${_t('topup_btn')}</button></div>
       <div class="me-tiles">
-        <div class="me-tile"><span>Telefon</span><b class="tnum">${m.phone ? `${esc(m.phone)}${m.phone_verified ? ' ✓' : ''}` : 'ulanmagan'}</b></div>
-        <div class="me-tile"><span>Xaridlar</span><b class="tnum">${owned().length} ta</b></div>
+        <div class="me-tile"><span>${_t('phone')}</span><b class="tnum">${m.phone ? `${esc(m.phone)}${m.phone_verified ? ' ✓' : ''}` : _t('not_linked')}</b></div>
+        <div class="me-tile"><span>${_t('purchases')}</span><b class="tnum">${owned().length}</b></div>
       </div>
-      ${m.phone ? '' : `<button class="btn-yellow btn-sm btn-block" id="getPhone">${ic('phone', 'sm')}Raqamni ulashish</button>`}</article>
-    ${promoHtml()}`;
-  const refHtml = `<article class="card glass ref-card"><div class="ref-h"><h3>Referal dasturi</h3><span class="tag">${r.percent ?? 10}% bonus</span></div>
-      <div class="ref-stats"><div><b class="tnum">${r.count || 0}</b><span>Taklif qilinganlar</span></div><div><b class="tnum">${fmt(r.earned || 0)} so'm</b><span>Daromad</span></div></div>
-      <p class="ref-note">Do'stingiz havolangiz orqali plagin sotib olsa, balansingizga ${r.percent ?? 10}% tushadi.</p>
-      <div class="ref-link"><code>${esc(String(r.link || '').replace(/^https?:\/\//, ''))}</code><button data-copy aria-label="Nusxalash">${ic('copy', 'sm')}</button></div>
-      <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}Do'stlarga ulashish</button></article>`;
-  const tabs = [['acc', 'Hisob'], ['hist', `Tarix${(state.history || []).length ? ` (${state.history.length})` : ''}`], ['ref', 'Referal'], ['help', 'Yordam']];
+      ${m.phone ? '' : `<button class="btn-yellow btn-sm btn-block" id="getPhone">${ic('phone', 'sm')}${_t('share_phone')}</button>`}</article>
+    ${promoHtml()}
+    ${langHtml()}`;
+  const refHtml = `<article class="card glass ref-card"><div class="ref-h"><h3>${_t('ref_title')}</h3><span class="tag">${_t('ref_bonus', r.percent ?? 10)}</span></div>
+      <div class="ref-stats"><div><b class="tnum">${r.count || 0}</b><span>${_t('ref_invited')}</span></div><div><b class="tnum">${fmt(r.earned || 0)} ${_t('uzs')}</b><span>${_t('ref_earned')}</span></div></div>
+      <p class="ref-note">${_t('ref_note', r.percent ?? 10)}</p>
+      <div class="ref-link"><code>${esc(String(r.link || '').replace(/^https?:\/\//, ''))}</code><button data-copy aria-label="${esc(_t('ref_aria'))}">${ic('copy', 'sm')}</button></div>
+      <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}${_t('ref_share')}</button></article>`;
+  const tabs = [['acc', _t('ptab_acc')], ['hist', `${_t('ptab_hist')}${(state.history || []).length ? ` (${state.history.length})` : ''}`], ['ref', _t('ptab_ref')], ['help', _t('ptab_help')]];
   const cur = tabs.some(([k]) => k === state.ptab) ? state.ptab : 'acc';
   const body = { acc: accHtml, hist: historyHtml(true), ref: refHtml, help: faqHtml() }[cur];
-  return `<nav class="chips ptabs" aria-label="Profil bo'limlari">${tabs.map(([k, l]) => `<button data-ptab="${k}" class="${k === cur ? 'on' : ''}">${l}</button>`).join('')}</nav><div class="pbody" id="pbody">${body}</div>`;
+  return `<nav class="chips ptabs" aria-label="${esc(_t('ptabs_aria'))}">${tabs.map(([k, l]) => `<button data-ptab="${k}" class="${k === cur ? 'on' : ''}">${l}</button>`).join('')}</nav><div class="pbody" id="pbody">${body}</div>`;
 }
+
+// ---------- language ----------
+function langHtml() {
+  return `<article class="card glass lang-card"><div class="ref-h"><h3>🌐 ${_t('lang_title')}</h3></div>
+    <p class="ref-note">${_t('lang_hint')}</p>
+    <div class="lang-row">${LANGS.map((l) => `<button class="lang-b ${l === LANG ? 'on' : ''}" data-lang="${l}"><span class="fl">${I18N[l].flag}</span><b>${esc(I18N[l].name)}</b></button>`).join('')}</div></article>`;
+}
+// switch the whole app (text, dock, product page) without a reload
+function applyLang(l, { notify = false } = {}) {
+  if (!LANGS.includes(l) || l === LANG) return;
+  LANG = l; try { localStorage.setItem('lang', l); } catch {}
+  applyStatic();
+  state.promoNote = null;
+  const open = state.open;
+  if (state.loaded) { render(); if (open) { closeSheetQuick(); openProduct(open.id); } }
+  if (notify) toast(_t('lang_saved'));
+}
+async function chooseLang(l) {
+  const prev = LANG;
+  state.langBusy = true;
+  applyLang(l);
+  hideLangGate();
+  try { await api('/api/lang', { lang: l }); state.me.lang = l; state.me.lang_chosen = true; }
+  catch (e) { applyLang(prev); toast(e.message, true); }
+  state.langBusy = false;
+}
+function showLangGate() {
+  if ($('#langgate')) return;
+  const d = document.createElement('div'); d.id = 'langgate'; d.className = 'modal langgate';
+  d.innerHTML = `<div class="modal-card"><h3>🌐 Tilni tanlang · Choose language · Выберите язык</h3>
+    <div class="lang-col">${LANGS.map((l) => `<button class="lang-b big ${l === LANG ? 'on' : ''}" data-lang="${l}"><span class="fl">${I18N[l].flag}</span><b>${esc(I18N[l].name)}</b></button>`).join('')}</div></div>`;
+  document.body.appendChild(d);
+}
+function hideLangGate() { $('#langgate')?.remove(); }
 
 // ---------- promo code (profile) ----------
 function promoHtml() {
-  return `<article class="card glass promo"><div class="ref-h"><h3>🎁 Promokod</h3></div>
-    <p class="ref-note">Promokodingiz bormi? Kiriting va Stars yoki so'm hisobingizga tushadi.</p>
-    <form class="promo-f" id="promoForm" autocomplete="off"><input id="promoIn" type="text" inputmode="text" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="32" placeholder="PROMOKOD" aria-label="Promokod"><button class="btn-ink" type="submit">Qo'llash</button></form>
+  return `<article class="card glass promo"><div class="ref-h"><h3>${_t('promo_title')}</h3></div>
+    <p class="ref-note">${_t('promo_note')}</p>
+    <form class="promo-f" id="promoForm" autocomplete="off"><input id="promoIn" type="text" inputmode="text" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="32" placeholder="${esc(_t('promo_ph'))}" aria-label="${esc(_t('promo_ph'))}"><button class="btn-ink" type="submit">${_t('promo_btn')}</button></form>
     <p class="promo-msg ${state.promoNote?.ok ? 'ok' : 'bad'}" id="promoMsg" role="status" ${state.promoNote ? '' : 'hidden'}>${esc(state.promoNote?.t || '')}</p></article>`;
 }
 async function redeemPromo(form) {
   const inp = $('#promoIn'); const msg = $('#promoMsg'); const btn = form.querySelector('button');
   const code = inp.value.trim();
   const show = (t, ok) => { state.promoNote = { t, ok }; msg.textContent = t; msg.className = 'promo-msg ' + (ok ? 'ok' : 'bad'); msg.hidden = false; };
-  if (!code) return show('Promokodni kiriting', false);
+  if (!code) return show(_t('promo_empty'), false);
   btn.disabled = true;
   try {
     const r = await api('/api/promo/redeem', { code });
-    const parts = [r.stars > 0 ? `${fmt(r.stars)} ⭐` : '', r.uzs > 0 ? `${fmt(r.uzs)} so'm` : ''].filter(Boolean).join(' + ');
-    inp.value = ''; show(`✅ Qabul qilindi: +${parts}`, true); toast(`🎁 Promokod: +${parts}`);
+    const parts = [r.stars > 0 ? `${fmt(r.stars)} ⭐` : '', r.uzs > 0 ? `${fmt(r.uzs)} ${_t('uzs')}` : ''].filter(Boolean).join(' + ');
+    inp.value = ''; show(_t('promo_ok', parts), true); toast(_t('promo_toast', parts));
     tg?.HapticFeedback?.notificationOccurred('success');
     refresh().catch(() => {});
   } catch (e) { show(e.message, false); tg?.HapticFeedback?.notificationOccurred('error'); }
@@ -173,19 +223,19 @@ async function redeemPromo(form) {
 }
 
 // ---------- payment history (profile) ----------
-const H_STATUS = { paid: ["To'langan", 'ok'], pending: ['Kutilmoqda', 'wait'], awaiting_receipt: ['Chek kutilmoqda', 'wait'], review: ['Tekshirilmoqda', 'wait'], rejected: ['Rad etilgan', 'bad'], cancelled: ['Bekor qilingan', 'bad'], refunded: ['Qaytarilgan', 'bad'] };
-const H_METHOD = (h) => (h.sub === 'stars' ? 'Telegram Stars' : h.sub === 'card' ? 'Karta' : h.sub === 'balance' ? (h.currency === 'XTR' ? 'Stars hisob' : 'Balans') : h.sub);
-const H_TX = { topup: ["Stars bilan to'ldirish", '⭐'], referral: ['Referal bonus', '🤝'], refund: ['Qaytarildi', '↩️'], admin: ["Admin tomonidan", '🛠'], promo: ['Promokod', '🎁'] };
+const H_TONE = { paid: 'ok', pending: 'wait', awaiting_receipt: 'wait', review: 'wait', rejected: 'bad', cancelled: 'bad', refunded: 'bad' };
+const H_METHOD = (h) => (h.sub === 'stars' ? _t('m_stars') : h.sub === 'card' ? _t('m_card') : h.sub === 'balance' ? (h.currency === 'XTR' ? _t('m_wallet') : _t('m_balance')) : h.sub);
+const H_TX_EM = { topup: '⭐', referral: '🤝', refund: '↩️', admin: '🛠', promo: '🎁' };
 const histDate = (ts) => { const d = new Date(ts * 1000); const p2 = (n) => String(n).padStart(2, '0'); return `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
-const histAmt = (cur, n) => (cur === 'XTR' ? `${STAR} ${fmt(Math.abs(n))}` : `${fmt(Math.abs(n))} so'm`);
+const histAmt = (cur, n) => (cur === 'XTR' ? `${STAR} ${fmt(Math.abs(n))}` : `${fmt(Math.abs(n))} ${_t('uzs')}`);
 function historyRow(h) {
   if (h.kind === 'order') {
-    const [st, tone] = H_STATUS[h.status] || [h.status, 'wait'];
+    const st = I18N[LANG]['st_' + h.status] || h.status; const tone = H_TONE[h.status] || 'wait';
     const minus = h.status === 'paid' && h.sub === 'balance';
     return `<li class="hi"><span class="hi-ic">🛍</span><div class="hi-t"><b>${esc(clean(h.title))}</b><small>${histDate(h.ts)} · ${esc(H_METHOD(h))}${h.ref ? ` · ${esc(h.ref)}` : ''}</small></div>
       <div class="hi-r"><b class="tnum ${minus ? 'neg' : ''}">${minus ? '−' : ''}${histAmt(h.currency, h.amount)}</b><span class="hi-st ${tone}">${st}</span></div></li>`;
   }
-  const [label, em] = H_TX[h.title] || [h.title, '•'];
+  const label = I18N[LANG]['tx_' + (h.title === 'referral' ? 'referral' : h.title)] || h.title; const em = H_TX_EM[h.title] || '•';
   const pos = h.amount > 0;
   return `<li class="hi"><span class="hi-ic">${em}</span><div class="hi-t"><b>${esc(label)}</b><small>${histDate(h.ts)}${h.sub && (h.title === 'admin' || h.title === 'promo') ? ` · ${esc(h.sub)}` : ''}</small></div>
     <div class="hi-r"><b class="tnum ${pos ? 'pos' : 'neg'}">${pos ? '+' : '−'}${histAmt(h.currency, h.amount)}</b></div></li>`;
@@ -193,33 +243,17 @@ function historyRow(h) {
 function historyHtml(full = false) {
   const h = state.history || [];
   const shown = full || state.histAll ? h : h.slice(0, 6);
-  return `<article class="card glass hist"><div class="ref-h"><h3>To'lovlar tarixi</h3>${h.length ? `<span class="tag">${h.length}</span>` : ''}</div>
-    ${h.length ? `<ul class="hlist">${shown.map(historyRow).join('')}</ul>${!full && h.length > 6 ? `<button class="btn-glass btn-sm btn-block" data-histall>${state.histAll ? 'Yashirish' : `Hammasini ko'rsatish (${h.length})`}</button>` : ''}`
-      : `<p class="ref-note">Hali to'lovlar yo'q. Plagin sotib olganingizda yoki hisobni to'ldirganingizda shu yerda ko'rinadi.</p>`}</article>`;
+  return `<article class="card glass hist"><div class="ref-h"><h3>${_t('hist_title')}</h3>${h.length ? `<span class="tag">${h.length}</span>` : ''}</div>
+    ${h.length ? `<ul class="hlist">${shown.map(historyRow).join('')}</ul>${!full && h.length > 6 ? `<button class="btn-glass btn-sm btn-block" data-histall>${state.histAll ? _t('hist_hide') : _t('hist_all', h.length)}</button>` : ''}`
+      : `<p class="ref-note">${_t('hist_empty')}</p>`}</article>`;
 }
 
 // ---------- FAQ (profile) ----------
-const faqItems = () => {
-  const pct = state.me.referral?.percent ?? 10;
-  return [
-    ['Plagin nima?', "Plagin - AI agentingizga (Claude, Codex, Antigravity va boshqalar) qo'shiladigan tayyor qo'shimcha. U agentga yangi qobiliyat beradi, masalan bitta buyruq bilan to'liq video yasash."],
-    ["Sotib olgan plaginni qanday o'rnataman?", "1) Sotib olgach ZIP fayl botga keladi - uni kompyuteringizga yuklab oling. 2) ZIP arxivini chiqaring (o'ng tugma - \"Extract\" / \"Barchasini chiqarish\"), shunda oddiy papka hosil bo'ladi. 3) Shu papkadagi INSTALL.md (yoki README.md) faylini AI agentingizga ko'rsating - u o'zi o'rnatadi."],
-    ['Qaysi AI agentlar bilan ishlaydi?', "Claude (Code va Desktop), Codex, Antigravity va shunga o'xshash AI agentlar bilan. Har bir plaginning o'rnatish ko'rsatmasi ZIP ichida."],
-    ["To'lovni qanday qilaman?", "Uch usul bor: Telegram Stars (Telegram ichida, fayl darhol keladi), balans bilan (agar balansingiz yetsa) va karta orqali (chek yuborasiz, admin tasdiqlaydi)."],
-    ["Karta bilan to'lasam fayl qachon keladi?", "Chek rasmini botga yuborganingizdan keyin admin tekshirib tasdiqlaydi, odatda bir necha daqiqa. To'lov 2 soat ichida qilinmasa, buyurtma avtomatik bekor qilinadi va botda xabar keladi."],
-    ["To'lov ID nima?", "Har bir to'lovning o'z ID'si bor (masalan P-7K3F9Q2M). U botda ko'rsatiladi. Karta o'tkazmasi izohiga yozing va muammo bo'lsa shu ID bilan murojaat qiling."],
-    ["Faylni yo'qotib qo'ysam nima qilaman?", "Hech narsa yo'qolmaydi. \"Xaridlar\" bo'limidan istalgan payt faylni qayta yuklab olasiz yoki botga qayta yuborasiz."],
-    ['Referal dasturi qanday ishlaydi?', `Profildagi havolangizni do'stlaringizga yuboring. Ular shu havola orqali kirib plagin sotib olsa, balansingizga ${pct}% bonus tushadi. Balans bilan keyingi plaginlarni sotib olasiz.`],
-    ["Balansimni qanday to'ldiraman?", "Hozircha balans referal bonuslari bilan to'ladi. Qo'shimcha to'ldirish kerak bo'lsa, do'kon administratori balansingizga qo'lda qo'shadi."],
-    ['Long, Shorts va Moslashuvchan nima?', "Long - uzun, yotiq (16:9) videolar yasaydigan plaginlar. Shorts - qisqa, tik (9:16) videolar uchun. Moslashuvchan - ikkala formatda ham ishlaydi. Karta ustidagi belgi namuna videoning nisbatini ham ko'rsatadi."],
-    ['Namuna video nima uchun?', "Har bir plaginning namuna videosi aynan shu plagin yordamida yasalgan. Sotib olishdan oldin natijani ko'rasiz."],
-    ['Telefon raqamim nima uchun kerak?', "Ixtiyoriy. Buyurtma va yordam uchun kerak bo'lishi mumkin, uni faqat do'kon administratori ko'radi."],
-  ];
-};
+const faqItems = () => _t('faq', state.me.referral?.percent ?? 10);
 function faqHtml() {
-  return `<section class="faq-sec"><div class="faq-h"><span class="faq-ic">${ic('help')}</span><h3>Ko'p so'raladigan savollar</h3></div>
+  return `<section class="faq-sec"><div class="faq-h"><span class="faq-ic">${ic('help')}</span><h3>${_t('faq_title')}</h3></div>
     ${faqItems().map(([q, a], i) => `<div class="faq"><button class="faq-q" data-faq="${i}" aria-expanded="false"><span>${esc(q)}</span>${ic('chev')}</button><div class="faq-a"><div><p>${esc(a)}</p></div></div></div>`).join('')}
-  <p class="build-tag">Versiya ${esc(document.querySelector('meta[name=build]')?.content || '')}</p></section>`;
+  <p class="build-tag">${_t('version')} ${esc(document.querySelector('meta[name=build]')?.content || '')}</p></section>`;
 }
 
 function renderHeader() {
@@ -250,15 +284,15 @@ function renderList(quiet = false) {
   $('#plist').classList.toggle('noanim', quiet);
   const lh = listHtml(items); const pl = $('#plist');
   if (!(quiet && pl.dataset.h === lh)) { pl.innerHTML = lh; pl.dataset.h = lh; settleImages(); }
-  const cnt = $('#cnt'); if (cnt) cnt.textContent = `${items.length} ta plagin`;
+  const cnt = $('#cnt'); if (cnt) cnt.textContent = _t('plugins_n', items.length);
   schedAutoplay(500);
   const ch = $('#chips'); if (ch) { const cb = chipsBar(); if (ch.dataset.h !== cb) { const x = ch.scrollLeft; ch.outerHTML = cb; $('#chips').scrollLeft = x; $('#chips').dataset.h = cb; } }
 }
 function wireDynamic() {
   $('#q')?.addEventListener('input', (e) => { state.q = e.target.value; renderList(); });
   $('#getPhone')?.addEventListener('click', () => {
-    if (!tg?.requestContact) return toast('Botda /profile orqali ulang', true);
-    tg.requestContact((ok) => { if (ok) { toast('Raqam yuborildi'); setTimeout(() => refresh().catch(() => {}), 1500); } });
+    if (!tg?.requestContact) return toast(_t('phone_hint'), true);
+    tg.requestContact((ok) => { if (ok) { toast(_t('phone_sent')); setTimeout(() => refresh().catch(() => {}), 1500); } });
   });
 }
 
@@ -313,13 +347,13 @@ const playerHtml = (p) => `
   <span class="vp-hint l">${ic('left', 'sm')} 5s</span><span class="vp-hint r">5s ${ic('right', 'sm')}</span>
   <span class="vp-big">${ic('play', 'fill')}</span>
   <i class="vp-spin" hidden></i>
-  <button type="button" class="vp-snd">${ic('mute', 'sm')} Ovozni yoqish</button>
+  <button type="button" class="vp-snd">${ic('mute', 'sm')} ${_t('snd_on')}</button>
   <div class="vp-ctl">
-    <button type="button" class="vp-p" aria-label="Pauza / play">${ic('pause', 'sm')}</button>
-    <div class="vp-bar" role="slider" aria-label="Video vaqti"><i class="buf"></i><i class="cur"></i><b class="knob"></b></div>
+    <button type="button" class="vp-p" aria-label="${esc(_t('aria_pp'))}">${ic('pause', 'sm')}</button>
+    <div class="vp-bar" role="slider" aria-label="${esc(_t('aria_time'))}"><i class="buf"></i><i class="cur"></i><b class="knob"></b></div>
     <span class="vp-t tnum">0:00</span>
-    <button type="button" class="vp-m" aria-label="Ovoz">${ic('mute', 'sm')}</button>
-    <button type="button" class="vp-f" aria-label="To'liq ekran">${ic('full', 'sm')}</button>
+    <button type="button" class="vp-m" aria-label="${esc(_t('aria_vol'))}">${ic('mute', 'sm')}</button>
+    <button type="button" class="vp-f" aria-label="${esc(_t('aria_full'))}">${ic('full', 'sm')}</button>
   </div>`;
 function initPlayer(box) {
   const v = box.querySelector('video');
@@ -396,9 +430,9 @@ function setTab(t) {
 function buyBar(p) {
   const bar = $('#buybar');
   if (p.owned) {
-    bar.innerHTML = `<button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}Botga yuborish</button><button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button>`;
+    bar.innerHTML = `<button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}${_t('send_bot')}</button><button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button>`;
   } else {
-    bar.innerHTML = `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">Sotib olish<small>${STAR} ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} so'm</small></span></button>`;
+    bar.innerHTML = `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">${_t('buy')}<small>${STAR} ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} ${_t('uzs')}</small></span></button>`;
   }
 }
 function openProduct(id) {
@@ -410,17 +444,17 @@ function openProduct(id) {
   $('#sBody').innerHTML = `<div class="watch">
     <div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player vp" id="pbox" style="--ar:${ar}">${playerHtml(p)}</div></div>
     <div class="pad">
-      <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${esc(p.category)} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ' · <b>✓ Sizniki</b>' : ''}</p>
-        <div class="fm lg"><i class="k-${kindOf(p)}">${esc(KIND_LABEL[kindOf(p)])}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div>
+      <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${esc(catL(p.category))} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ` · <b>${_t('yours_b')}</b>` : ''}</p>
+        <div class="fm lg"><i class="k-${kindOf(p)}">${esc(_t('kind_' + kindOf(p)))}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div>
         <p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p></div>
       <div class="acts">
-        ${p.owned ? `<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button><button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}Botga yuborish</button>`
-          : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">Sotib olish · ${STAR} ${fmt(p.price_stars)}</button>`}
-        <button class="btn-glass" data-pshare="${esc(p.id)}">${ic('share', 'sm')}Ulashish</button>
+        ${p.owned ? `<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button><button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}${_t('send_bot')}</button>`
+          : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">${_t('buy')} · ${STAR} ${fmt(p.price_stars)}</button>`}
+        <button class="btn-glass" data-pshare="${esc(p.id)}">${ic('share', 'sm')}${_t('share')}</button>
       </div>
-      <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${state.products.length} ta plagin · ${esc(p.category)}</span></div></div>
-      <div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">…ko'proq</div></div>
-      <div class="rel"><h4>Keyingi plaginlar</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(r.category)}</p><p class="pr tnum">${r.owned ? 'Sotib olingan ✓' : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
+      <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${_t('plugins_in', state.products.length, esc(catL(p.category)))}</span></div></div>
+      <div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">${_t('more')}</div></div>
+      <div class="rel"><h4>${_t('next_plugins')}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(catL(r.category))}</p><p class="pr tnum">${r.owned ? _t('owned_check') : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
     </div></div>`;
   buyBar(p);
   showAnimated($('#sheet')); document.body.classList.add('lock'); $('#sBody').scrollTop = 0;
@@ -429,6 +463,7 @@ function openProduct(id) {
   v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) { const a = clampAr(v.videoWidth / v.videoHeight); $('#pbox').style.setProperty('--ar', a); $('#pwrap').classList.toggle('vert', a < 1); } });
   tg?.BackButton?.show(); tg?.HapticFeedback?.impactOccurred('light');
 }
+function closeSheetQuick() { const s = $('#sheet'); s.hidden = true; s.classList.remove('closing'); state.open = null; document.body.classList.remove('lock'); }
 function closeSheet() {
   if ($('#sheet').hidden || $('#sheet').classList.contains('closing')) return;
   const v = $('#vid'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
@@ -440,22 +475,24 @@ function closeSheet() {
 function openPay(p) {
   const canBal = state.me.balance >= p.price_uzs;
   const canWal = (state.me.stars || 0) >= p.price_stars;
-  $('#payCard').innerHTML = `<h3>${esc(p.name)} · to'lov usuli</h3>
-    <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} Telegram Stars</b><small>Telegram ichida to'lanadi, fayl darhol keladi</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>
-    ${canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} Stars hisobidan</b><small>Hisobingiz: ${fmt(state.me.stars)} ⭐ · bir bosishda</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : `<button class="pay-opt wal off" data-topup="${p.price_stars - (state.me.stars || 0)}"><div><b>${STAR} Stars hisobidan</b><small>Narxi ${fmt(p.price_stars)} ⭐, hisobingizda ${fmt(state.me.stars || 0)} ⭐. Yana <b class="need">${fmt(p.price_stars - (state.me.stars || 0))} ⭐</b> to'ldiring</small></div><span class="amt tnum">+</span></button>`}
-    ${canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} Balans bilan</b><small>Balansingiz: ${fmt(state.me.balance)} so'm</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
-    ${state.payments.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} Karta orqali</b><small>Chek yuborasiz, admin tasdiqlaydi</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
-    <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
+  $('#payCard').innerHTML = `<h3>${esc(_t('pay_title', p.name))}</h3>
+    <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_stars')}</b><small>${_t('pay_stars_s')}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>
+    ${canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_s', fmt(state.me.stars))}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : `<button class="pay-opt wal off" data-topup="${p.price_stars - (state.me.stars || 0)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_off', fmt(p.price_stars), fmt(state.me.stars || 0), fmt(p.price_stars - (state.me.stars || 0)))}</small></div><span class="amt tnum">+</span></button>`}
+    ${canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} ${_t('pay_bal')}</b><small>${_t('pay_bal_s', fmt(state.me.balance))}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
+    ${state.payments.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} ${_t('pay_card')}</b><small>${_t('pay_card_s')}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
+    <button class="btn-glass btn-block" data-payclose>${_t('close')}</button>`;
   showAnimated($('#pay'));
 }
 async function refresh({ quiet = false } = {}) {
   const d = await api('/api/state' + (state.sig ? `?sig=${encodeURIComponent(state.sig)}` : ''));
   if (d.unchanged) return false;
   const prev = { loaded: state.loaded, balance: state.me.balance, stars: state.me.stars || 0, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)) };
+  if (d.me?.lang && !state.langBusy && d.me.lang !== LANG && LANGS.includes(d.me.lang)) applyLang(d.me.lang);   // changed in the bot chat
   Object.assign(state, { history: d.history || [], topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true, sig: d.sig });
   if (state.cat !== 'Hammasi' && !cats().includes(state.cat)) state.cat = 'Hammasi';
   if (quiet && prev.loaded) notifyChanges(prev);
   if (state.open) { renderHeader(); state.open = state.products.find((x) => x.id === state.open.id) || null; if (state.open) buyBar(state.open); return true; }
+  if (d.me && d.me.lang_chosen === false) showLangGate();
   if (!state.rendered) { render(); return true; }
   renderHeader();
   if (state.tab === 'catalog') { if (pv) state.dirty = true; else renderList(true); } else render(quiet);
@@ -465,13 +502,13 @@ async function refresh({ quiet = false } = {}) {
 function notifyChanges(prev) {
   const diff = state.me.balance - prev.balance;
   const sd = (state.me.stars || 0) - (prev.stars || 0);
-  if (sd > 0) toast(`⭐ Stars hisobingizga +${fmt(sd)} qo'shildi`);
-  else if (diff > 0) toast(`💰 Balansingizga +${fmt(diff)} so'm qo'shildi`);
+  if (sd > 0) toast(_t('n_stars', fmt(sd)));
+  else if (diff > 0) toast(_t('n_bal', fmt(diff)));
   else {
     const added = state.products.filter((p) => !prev.ids.has(p.id));
     const got = state.products.filter((p) => p.owned && !prev.owned.has(p.id));
-    if (got.length) toast(`✓ ${got[0].name} - xaridingiz tasdiqlandi`);
-    else if (added.length) toast(`🆕 Yangi plagin: ${added.map((p) => p.name).slice(0, 2).join(', ')}${added.length > 2 ? '…' : ''}`);
+    if (got.length) toast(_t('n_got', got[0].name));
+    else if (added.length) toast(_t('n_new', added.map((p) => p.name).slice(0, 2).join(', '), added.length > 2));
   }
 }
 // background refresh every 5 s while the app is visible (a tiny "unchanged" answer when nothing happened)
@@ -503,65 +540,65 @@ async function payStars(p, btn) {
     tg.openInvoice(link, async (status) => {
       btn.disabled = false;
       if (status === 'paid') {
-        closePay(); toast("To'lov qabul qilindi! Fayl botga yuborilmoqda…");
-        if (!(await waitOwned(p.id))) toast("To'lov o'tdi, fayl bot chatida bo'ladi. Biroz kuting.");
-      } else if (status === 'failed') toast("To'lov amalga oshmadi", true);
+        closePay(); toast(_t('paid_wait'));
+        if (!(await waitOwned(p.id))) toast(_t('paid_late'));
+      } else if (status === 'failed') toast(_t('pay_failed'), true);
     });
   } catch (e) { btn.disabled = false; toast(e.message, true); }
 }
 async function payBalance(p, btn) {
   btn.disabled = true;
-  try { await api('/api/buy/balance', { id: p.id }); closePay(); toast("Balansdan to'landi! Fayl botga yuborilmoqda…"); await waitOwned(p.id); }
+  try { await api('/api/buy/balance', { id: p.id }); closePay(); toast(_t('paid_bal')); await waitOwned(p.id); }
   catch (e) { btn.disabled = false; toast(e.message, true); }
 }
 async function payWallet(p, btn) {
   btn.disabled = true;
-  try { await api('/api/buy/wallet', { id: p.id }); closePay(); toast("Stars hisobidan to'landi! Fayl botga yuborilmoqda…"); await waitOwned(p.id); }
+  try { await api('/api/buy/wallet', { id: p.id }); closePay(); toast(_t('paid_wal')); await waitOwned(p.id); }
   catch (e) { btn.disabled = false; toast(e.message, true); }
 }
 // ---- Stars wallet top-up ----
 function openTopup(prefill = 0) {
   const t = state.topup || { min: 10, max: 25000, presets: [50, 100, 250, 500, 1000] };
-  $('#payCard').innerHTML = `<h3>${STAR} Stars hisobini to'ldirish</h3>
-    <div class="tp-bal"><span>Hozirgi Stars hisob</span><b class="tnum">${STAR} ${fmt(state.me.stars || 0)}</b></div>
+  $('#payCard').innerHTML = `<h3>${STAR} ${_t('tp_title')}</h3>
+    <div class="tp-bal"><span>${_t('tp_now')}</span><b class="tnum">${STAR} ${fmt(state.me.stars || 0)}</b></div>
     <div class="tp-grid">${t.presets.map((n) => `<button class="tp-b" data-tp="${n}"><b class="tnum">${STAR} ${fmt(n)}</b></button>`).join('')}</div>
-    <form class="tp-custom" id="tpForm"><input id="tpIn" type="number" inputmode="numeric" min="${t.min}" max="${t.max}" step="1" placeholder="Boshqa miqdor (${t.min} - ${fmt(t.max)})" aria-label="Stars miqdori" ${prefill >= t.min ? `value="${Math.min(prefill, t.max)}"` : ''}><button class="btn-ink" type="submit">To'lash</button></form>
+    <form class="tp-custom" id="tpForm"><input id="tpIn" type="number" inputmode="numeric" min="${t.min}" max="${t.max}" step="1" placeholder="${esc(_t('tp_other', t.min, fmt(t.max)))}" aria-label="${esc(_t('tp_aria'))}" ${prefill >= t.min ? `value="${Math.min(prefill, t.max)}"` : ''}><button class="btn-ink" type="submit">${_t('tp_pay')}</button></form>
     <p class="tp-err" id="tpErr" role="alert" hidden></p>
-    <p class="note">To'lov Telegram Stars orqali. Stars darhol hisobingizga tushadi va plaginlarni bir bosishda sotib olishingiz mumkin.</p>
-    <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
+    <p class="note">${_t('tp_note')}</p>
+    <button class="btn-glass btn-block" data-payclose>${_t('close')}</button>`;
   showAnimated($('#pay'));
 }
 async function payTopup(n, btn) {
   const t = state.topup || { min: 10, max: 25000 };
   const fail = (msg) => { const e = $('#tpErr'); if (e) { e.textContent = '⚠️ ' + msg; e.hidden = false; } toast(msg, true); if (btn) btn.disabled = false; };
   const e0 = $('#tpErr'); if (e0) e0.hidden = true;
-  if (!Number.isInteger(n) || n < t.min || n > t.max) return fail(`Miqdor ${t.min} dan ${fmt(t.max)} gacha bo'lgan butun son bo'lsin`);
+  if (!Number.isInteger(n) || n < t.min || n > t.max) return fail(_t('tp_range', t.min, fmt(t.max)));
   if (btn) btn.disabled = true;
   let link;
   try { ({ link } = await api('/api/topup/stars', { amount: n })); }
-  catch (e) { return fail(e.message || "Hisob-faktura yaratib bo'lmadi"); }
+  catch (e) { return fail(e.message || _t('tp_fail_inv')); }
   if (!tg?.openInvoice) { window.open(link, '_blank'); if (btn) btn.disabled = false; return; }
   const before = state.me.stars || 0;
   try {
     tg.openInvoice(link, async (status) => {
       if (btn) btn.disabled = false;
       if (status === 'paid') {
-        closePay(); toast("To'lov qabul qilindi! Stars hisobga tushmoqda…");
+        closePay(); toast(_t('tp_paid'));
         for (let i = 0; i < 20; i++) { await refresh().catch(() => {}); if ((state.me.stars || 0) > before) return; await new Promise((r) => setTimeout(r, 1000)); }
-        toast("To'lov o'tdi, Stars biroz keyin tushadi. Tushmasa botga yozing.", true);
-      } else if (status === 'failed') fail("To'lov amalga oshmadi. Telegram to'lov oynasidagi xabarni o'qing yoki keyinroq urinib ko'ring.");
-      else if (status === 'cancelled') fail("To'lov bekor qilindi");
+        toast(_t('tp_late'), true);
+      } else if (status === 'failed') fail(_t('tp_failed'));
+      else if (status === 'cancelled') fail(_t('tp_cancel'));
     });
-  } catch (e) { fail(`Telegram to'lov oynasini ochib bo'lmadi (${e.message || e}). Telegram ilovasini yangilang yoki botdan /topup ${n} yuboring.`); }
+  } catch (e) { fail(_t('tp_open_fail', e.message || e, n)); }
 }
 async function payCard(p, btn) {
   btn.disabled = true;
   try {
     const r = await api('/api/buy/card', { id: p.id });
-    $('#payCard').innerHTML = `<h3>Buyurtma qabul qilindi</h3>
-      <div class="panel glass"><p>💳 Rekvizitlar <b>bot chatiga</b> yuborildi. <b>${fmt(r.amount)} so'm</b> o'tkazing va <b>chek rasmini botga yuboring</b>. Admin tasdiqlagach fayl avtomatik keladi.</p></div>
-      <p class="note">⏳ 2 soat ichida to'lanmasa, buyurtma avtomatik bekor qilinadi.</p>
-      <button class="btn-ink btn-block" data-tobot>Botga o'tish</button>`;
+    $('#payCard').innerHTML = `<h3>${_t('card_done')}</h3>
+      <div class="panel glass"><p>${_t('card_info', fmt(r.amount))}</p></div>
+      <p class="note">${_t('card_ttl')}</p>
+      <button class="btn-ink btn-block" data-tobot>${_t('to_bot')}</button>`;
   } catch (e) { btn.disabled = false; toast(e.message, true); }
 }
 async function download(orderId) {
@@ -577,6 +614,7 @@ document.addEventListener('click', async (e) => {
     const p = state.products.find((q) => q.id === x.dataset.id); if (!p) return;
     return ({ stars: payStars, wallet: payWallet, balance: payBalance, card: payCard }[x.dataset.pay])(p, x);
   }
+  if ((x = t.closest('[data-lang]'))) { chooseLang(x.dataset.lang); return; }
   if ((x = t.closest('[data-ptab]'))) {
     if (x.dataset.ptab === state.ptab) return;
     state.ptab = x.dataset.ptab;
@@ -591,17 +629,17 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-dl]'))) { download(Number(x.dataset.dl)); return; }
   if ((x = t.closest('[data-send]'))) {
     x.disabled = true;
-    try { await api('/api/send', { orderId: Number(x.dataset.send) }); toast('Fayl bot chatiga yuborildi'); } catch (err) { toast(err.message, true); }
+    try { await api('/api/send', { orderId: Number(x.dataset.send) }); toast(_t('sent_chat')); } catch (err) { toast(err.message, true); }
     x.disabled = false; return;
   }
   if ((x = t.closest('[data-pshare]'))) {
     const link = state.bot ? `https://t.me/${state.bot}?start=p_${x.dataset.pshare}` : (state.me.referral?.link || '');
     const p = state.products.find((q) => q.id === x.dataset.pshare);
-    const u = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`${p?.name || 'Plagin'} - namuna videoni ko'ring 🎬`)}`;
+    const u = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(_t('share_plugin', p?.name || _t('plugin_word')))}`;
     if (tg?.openTelegramLink) tg.openTelegramLink(u); else window.open(u, '_blank'); return;
   }
-  if ((x = t.closest('[data-dbox]'))) { x.classList.toggle('open'); const m = x.querySelector('.more'); m.textContent = x.classList.contains('open') ? 'Kamroq' : "…ko'proq"; return; }
-  if ((x = t.closest('[data-copyid]'))) { try { await navigator.clipboard.writeText(x.dataset.copyid); toast('ID nusxalandi'); } catch { toast(`ID: ${x.dataset.copyid}`); } return; }
+  if ((x = t.closest('[data-dbox]'))) { x.classList.toggle('open'); const m = x.querySelector('.more'); m.textContent = x.classList.contains('open') ? _t('less') : _t('more'); return; }
+  if ((x = t.closest('[data-copyid]'))) { try { await navigator.clipboard.writeText(x.dataset.copyid); toast(_t('id_copied')); } catch { toast(`ID: ${x.dataset.copyid}`); } return; }
   if ((x = t.closest('[data-faq]'))) {
     const it = x.closest('.faq'); const open = !it.classList.contains('open');
     $$('.faq.open').forEach((f) => { f.classList.remove('open'); f.querySelector('.faq-q').setAttribute('aria-expanded', 'false'); });
@@ -611,9 +649,9 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-cat]'))) { state.cat = x.dataset.cat; renderList(); return; }
   if ((x = t.closest('[data-tab]'))) { e.preventDefault(); setTab(x.dataset.tab); return; }
   if (t.closest('#back')) { closeSheet(); return; }
-  if (t.closest('[data-copy]')) { try { await navigator.clipboard.writeText(state.me.referral?.link || ''); toast('Nusxalandi'); } catch { toast(state.me.referral?.link || ''); } return; }
+  if (t.closest('[data-copy]')) { try { await navigator.clipboard.writeText(state.me.referral?.link || ''); toast(_t('ok_copied')); } catch { toast(state.me.referral?.link || ''); } return; }
   if (t.closest('[data-share]')) {
-    const u = `https://t.me/share/url?url=${encodeURIComponent(state.me.referral?.link || '')}&text=${encodeURIComponent("AI video plaginlar do'koni 🎬 - namuna videolarni ko'ring:")}`;
+    const u = `https://t.me/share/url?url=${encodeURIComponent(state.me.referral?.link || '')}&text=${encodeURIComponent(_t('share_text'))}`;
     if (tg?.openTelegramLink) tg.openTelegramLink(u); else window.open(u, '_blank'); return;
   }
   if ((x = t.closest('[data-open]'))) { openProduct(x.dataset.open); }
@@ -635,9 +673,10 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
 
 // ---------- boot ----------
 (async () => {
+  applyStatic();
   render();
   if (!initData && !devUser) {
-    $('#main').innerHTML = `<div class="empty glass center-note">${ic('bolt')}<b>Telegram Mini App</b><span>Botni Telegramda oching va "Do'kon" tugmasini bosing.</span></div>`;
+    $('#main').innerHTML = `<div class="empty glass center-note">${ic('bolt')}<b>${_t('open_in_tg')}</b><span>${_t('open_in_tg_t')}</span></div>`;
     return;
   }
   try {
@@ -646,7 +685,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
     const want = new URLSearchParams(location.search).get('p');
     if (want) openProduct(want);
   } catch (e) {
-    $('#main').innerHTML = `<div class="empty glass center-note">${ic('search-off')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`;
+    $('#main').innerHTML = `<div class="empty glass center-note">${ic('search-off')}<b>${_t('err')}</b><span>${esc(e.message)}</span></div>`;
   }
 })();
 
