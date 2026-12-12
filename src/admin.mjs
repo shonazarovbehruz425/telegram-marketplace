@@ -249,6 +249,11 @@ export function createAdmin({ db, core, tg, env, root }) {
       const page = Math.max(1, int(url.searchParams.get('page')) || 1);
       return json(res, 200, { ...(await db.adminOrders({ status: STATUSES.includes(st) ? st : null, q: url.searchParams.get('q') || '', limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
     }
+    if (route === 'GET /payments') {
+      const page = Math.max(1, int(url.searchParams.get('page')) || 1);
+      const type = url.searchParams.get('type') || '', cur = url.searchParams.get('cur') || '';
+      return json(res, 200, { ...(await db.adminPayments({ type, cur, q: url.searchParams.get('q') || '', limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
+    }
     m = /^POST \/orders\/(\d+)\/(approve|reject|refund|redeliver)$/.exec(route);
     if (m) {
       const o = await db.getOrder(Number(m[1]));

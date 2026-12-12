@@ -237,6 +237,21 @@ ok('dashboard and broadcast (audience, button, silent, history)');
   ok('Stars wallet: admin adjust/list/dashboard, top-up refund (once, own, unspent), Mini App topup + wallet purchase');
 }
 
+// payments history (all customers)
+{
+  const all = await call('/payments');
+  assert.equal(all.status, 200); assert.ok(all.body.total > 0 && all.body.rows.length);
+  assert.ok(all.body.rows.every((r, i) => i === 0 || all.body.rows[i - 1].ts >= r.ts), 'newest first');
+  assert.ok(all.body.rows.some((r) => r.kind === 'tx' && r.title === 'topup') && all.body.rows.some((r) => r.kind === 'order'), 'orders and top-ups together');
+  assert.ok(!all.body.rows.some((r) => r.kind === 'tx' && r.title === 'purchase'), 'no duplicated purchase rows');
+  const tp = await call('/payments?type=topup'); assert.ok(tp.body.rows.length && tp.body.rows.every((r) => r.title === 'topup'));
+  assert.ok(tp.body.sum.topups > 0);
+  const xt = await call('/payments?cur=XTR'); assert.ok(xt.body.rows.every((r) => r.currency === 'XTR'));
+  assert.ok((await call('/payments?q=alice')).body.rows.every((r) => r.user_id === 1001));
+  assert.equal((await call("/payments?q=%27%20OR%201%3D1--")).status, 200, 'search is injection-safe');
+  ok('payments history: orders + wallet events, filters, search, totals');
+}
+
 // broadcast with attachment
 const putMedia = (kind, body, name = 'a.jpg') => fetch(`${url}/telegram-plugin/api/broadcast/media?kind=${kind}&name=${name}`, { method: 'PUT', headers: { cookie, 'x-admin': '1' }, body });
 assert.equal((await putMedia('photo', Buffer.from('not an image at all'))).status, 400);

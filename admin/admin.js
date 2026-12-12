@@ -35,11 +35,11 @@ const who = (r) => `<div class="who">${avatar({ ...r, telegram_id: r.telegram_id
 
 const TITLES = {
   dash: ['Dashboard', "Do'kon holati bir qarashda"], users: ['Mijozlar', 'Qidiring, balans bering, plagin sovg\'a qiling'],
-  orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], products: ['Mahsulotlar', 'Narx va ko\'rinishni boshqaring'],
+  orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Narx va ko\'rinishni boshqaring'],
   broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', 'Karta rekvizitlari va referal dasturi'],
 };
 let view = 'dash';
-const st = { users: { q: '', page: 1 }, orders: { status: '', page: 1, q: '' } };
+const st = { users: { q: '', page: 1 }, orders: { status: '', page: 1, q: '' }, payments: { type: '', cur: '', page: 1, q: '' } };
 let productsCache = [];
 
 // ---------- infra ----------
@@ -111,7 +111,7 @@ async function show(v) {
   $('#title').textContent = TITLES[v][0]; $('#subtitle').textContent = TITLES[v][1];
   const el = $('#view');
   el.innerHTML = skeleton(110, 3);
-  try { await ({ dash, users, orders, products, settings, broadcast }[v])(el); }
+  try { await ({ dash, users, orders, payments, products, settings, broadcast }[v])(el); }
   catch (e) { if (e.message !== 'Sessiya tugadi') el.innerHTML = `<div class="card empty">${ic('x')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`; }
   el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
 }
@@ -284,6 +284,33 @@ async function orders(el) {
     <div class="toolbar"><div class="chips">${filters.map(([k, l]) => `<button data-ost="${k}" class="${k === status ? 'on' : ''}">${l}</button>`).join('')}</div></div>${ordersTable(d.rows)}${pager(d.page, d.total, d.per, 'orders')}`;
   const inp = $('#oq');
   inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.orders = { ...st.orders, q: inp.value.trim(), page: 1 }; show('orders').then(() => { const n = $('#oq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });
+}
+
+// ---------- payments history ----------
+const PAY_TYPES = [['', 'Hammasi'], ['order', 'Xaridlar'], ['topup', "Stars to'ldirish"], ['bonus', 'Referal bonus'], ['refund', 'Qaytarishlar'], ['admin', 'Admin']];
+const TX_LABEL = { topup: ["⭐ Stars to'ldirish", 'ok'], referral: ['🤝 Referal bonus', 'info'], refund: ['↩ Qaytarish', 'bad'], admin: ['🛠 Admin', 'acc'] };
+function payRow(r) {
+  const isOrder = r.kind === 'order';
+  const [lbl, tone] = isOrder ? ['🛍 Xarid', 'ok'] : (TX_LABEL[r.title] || [r.title, 'acc']);
+  const minus = isOrder ? (r.status === 'paid' && r.sub === 'balance') : r.amount < 0;
+  const plus = !isOrder && r.amount > 0;
+  const val = isOrder ? money(r) : (r.currency === 'XTR' ? `⭐ ${fmt(Math.abs(r.amount))}` : `${fmt(Math.abs(r.amount))} so'm`);
+  const desc = isOrder ? `<b>${esc(r.title)}</b><span>${pid(r)} · ${method(r.sub)}</span>` : `<b>${esc(r.sub || lbl.replace(/^\S+\s/, ''))}</b><span>${r.currency === 'XTR' ? 'Stars hisob' : "So'm hisob"}</span>`;
+  return `<tr class="click" data-open-user="${r.user_id}"><td class="muted">${dt(r.ts)}</td><td>${who(r)}</td><td><span class="tag ${tone}">${lbl}</span></td><td><div class="pdesc">${desc}</div></td>
+    <td class="num"><b class="${plus ? 'ok' : minus ? 'bad' : ''}">${plus ? '+' : minus ? '−' : ''}${val}</b></td><td>${isOrder ? pill(r.status) : '<span class="dim">—</span>'}</td></tr>`;
+}
+async function payments(el) {
+  const { type, cur, page, q } = st.payments;
+  const d = await api(`/payments?type=${encodeURIComponent(type)}&cur=${cur}&q=${encodeURIComponent(q)}&page=${page}`);
+  const s = d.sum;
+  el.innerHTML = `<div class="toolbar"><label class="gsearch grow" style="width:auto">${ic('search')}<input id="pq" placeholder="Mijoz, @username, ID yoki to'lov ID (P-XXXXXXXX)" value="${esc(q)}" autocomplete="off"></label><span class="muted">${fmt(d.total)} ta yozuv</span></div>
+    <div class="toolbar"><div class="chips">${PAY_TYPES.map(([k, l]) => `<button data-ptype="${k}" class="${k === type ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="chips" style="margin-left:auto">${[['', 'Hammasi'], ['UZS', "So'm"], ['XTR', '⭐ Stars']].map(([k, l]) => `<button data-pcur="${k}" class="${k === cur ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="pay-sum"><div class="card"><span>Xaridlar (so'm)</span><b>${fmt(s.uzs_sales)}</b></div><div class="card"><span>Xaridlar (⭐)</span><b>⭐ ${fmt(s.stars_sales)}</b></div><div class="card"><span>Stars to'ldirishlar</span><b>⭐ ${fmt(s.topups)}</b></div></div>
+    <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Vaqt</th><th>Mijoz</th><th>Turi</th><th>Tavsif</th><th class="num">Summa</th><th>Holat</th></tr></thead><tbody>
+    ${d.rows.map(payRow).join('') || `<tr><td colspan="6">${emptyState("To'lov topilmadi", "Filtrni o'zgartiring")}</td></tr>`}</tbody></table></div></div>${pager(d.page, d.total, d.per, 'payments')}`;
+  const inp = $('#pq');
+  inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.payments = { ...st.payments, q: inp.value.trim(), page: 1 }; show('payments').then(() => { const n = $('#pq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });
 }
 
 // ---------- products ----------
@@ -623,6 +650,8 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-pg]'))) { const [k, p] = x.dataset.pg.split(':'); st[k].page = Math.max(1, Number(p)); return show(view); }
   if ((x = t.closest('[data-go]'))) return show(x.dataset.go);
   if ((x = t.closest('[data-seg]'))) { chartState.metric = x.dataset.seg; return renderChart(); }
+  if ((x = t.closest('[data-ptype]'))) { st.payments = { ...st.payments, type: x.dataset.ptype, page: 1 }; return show('payments'); }
+  if ((x = t.closest('[data-pcur]'))) { st.payments = { ...st.payments, cur: x.dataset.pcur, page: 1 }; return show('payments'); }
   if ((x = t.closest('[data-ost]'))) { st.orders = { ...st.orders, status: x.dataset.ost, page: 1 }; return show('orders'); }
   if ((x = t.closest('[data-receipt]'))) { const v = $('#lbvid'); v.pause(); v.hidden = true; $('#lbcap').textContent = `Chek · buyurtma ${x.dataset.receipt}`; $('#lbimg').hidden = false; $('#lbimg').src = `${BASE}/api/receipt/${encodeURIComponent(x.dataset.receipt)}`; $('#lightbox').hidden = false; return; }
   if (t.id === 'lightbox' || t.closest('#lightbox .close')) { closeLightbox(); return; }

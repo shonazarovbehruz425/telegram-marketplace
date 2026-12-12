@@ -366,6 +366,39 @@ export async function createDb(conn) {
         FROM referrals r JOIN users u ON u.telegram_id = r.referrer_id GROUP BY u.telegram_id, u.first_name, u.username ORDER BY n DESC, earned DESC LIMIT 5`);
       return { stats, sales, signups, pending: pending.rows, recent: recent.rows, inviters };
     },
+    // every payment event of every customer: orders (all statuses) + wallet movements (top-ups, bonuses, refunds, admin)
+    async adminPayments({ type = '', cur = '', q = '', limit = 25, offset = 0 }) {
+      const params = []; const conds = [];
+      if (type === 'order') conds.push(`kind = 'order'`);
+      else if (type === 'topup') conds.push(`kind = 'tx' AND title = 'topup'`);
+      else if (type === 'bonus') conds.push(`kind = 'tx' AND title = 'referral'`);
+      else if (type === 'admin') conds.push(`kind = 'tx' AND title = 'admin'`);
+      else if (type === 'refund') conds.push(`((kind = 'tx' AND title = 'refund') OR (kind = 'order' AND status = 'refunded'))`);
+      if (cur === 'XTR' || cur === 'UZS') { params.push(cur); conds.push(`currency = $${params.length}`); }
+      const qq = String(q).trim();
+      if (qq) {
+        params.push(`%${qq.toLowerCase().replace(/^@/, '').replace(/[\\%_]/g, (m) => '\\' + m)}%`, /^#?\d+$/.test(qq) ? qq.replace(/\D/g, '') : 'x');
+        const a = params.length - 1, b = params.length;
+        conds.push(`(lower(coalesce(ref,'')) LIKE $${a} OR lower(coalesce(username,'')) LIKE $${a} OR lower(first_name) LIKE $${a} OR user_id::text = $${b})`);
+      }
+      const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+      const base = `WITH h AS (
+        SELECT 'order' AS kind, o.id, extract(epoch from COALESCE(o.paid_at, o.created_at))::bigint AS ts, p.name AS title, o.method AS sub,
+               o.amount::bigint AS amount, o.currency, o.status, o.public_id AS ref, o.user_id, u.first_name, u.last_name, u.username
+          FROM orders o JOIN products p ON p.id = o.product_id JOIN users u ON u.telegram_id = o.user_id WHERE o.method <> 'grant'
+        UNION ALL
+        SELECT 'tx', t.id, extract(epoch from t.created_at)::bigint, t.type, COALESCE(t.note, ''), t.delta, t.currency, 'done', NULL, t.user_id, u.first_name, u.last_name, u.username
+          FROM balance_tx t JOIN users u ON u.telegram_id = t.user_id WHERE t.type <> 'purchase'
+      )`;
+      const sum = (await query(`${base} SELECT count(*) AS total,
+          COALESCE(sum(amount) FILTER (WHERE kind = 'order' AND status = 'paid' AND currency = 'UZS'), 0)::bigint AS uzs_sales,
+          COALESCE(sum(amount) FILTER (WHERE kind = 'order' AND status = 'paid' AND currency = 'XTR'), 0)::bigint AS stars_sales,
+          COALESCE(sum(amount) FILTER (WHERE kind = 'tx' AND title = 'topup' AND currency = 'XTR'), 0)::bigint AS topups
+        FROM h ${where}`, params))[0];
+      const rows = await query(`${base} SELECT * FROM h ${where} ORDER BY ts DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`, [...params, limit, offset]);
+      for (const r of rows) { r.id = Number(r.id); r.ts = Number(r.ts); r.amount = Number(r.amount); }
+      return { rows, total: Number(sum.total), sum: { uzs_sales: Number(sum.uzs_sales), stars_sales: Number(sum.stars_sales), topups: Number(sum.topups) } };
+    },
     async adminUsers({ q = '', limit = 25, offset = 0 }) {
       const s = String(q).trim();
       let where = 'TRUE';
