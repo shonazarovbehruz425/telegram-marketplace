@@ -1,0 +1,13 @@
+{
+  "name": "telegram-plugin-mmarketplace",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Telegram bot + Mini App marketplace for AI video plugins (Stars + card payments, preview videos, secure delivery)",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "prepare-assets": "node scripts/prepare.mjs",
+    "start": "node src/server.mjs",
+    "check": "node --check src/server.mjs && node --check src/bot.mjs && node --check src/http.mjs && node --check src/db.mjs && node --check src/tg.mjs && node --check src/core.mjs && node --check scripts/prepare.mjs"
+  }
+}

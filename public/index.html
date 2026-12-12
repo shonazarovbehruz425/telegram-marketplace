@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f14">
+<title>AI Plugin Market</title>
+<link rel="stylesheet" href="/style.css">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand"><span class="logo">🎬</span><div><b>AI Plugin Market</b><small id="sub">Video plaginlar do'koni</small></div></div>
+    <nav class="tabs" id="tabs">
+      <button data-tab="shop" class="on">Do'kon</button>
+      <button data-tab="mine">Xaridlarim</button>
+    </nav>
+  </header>
+
+  <section id="shop">
+    <div class="search"><input id="q" type="search" placeholder="Plagin qidirish..." autocomplete="off"></div>
+    <div class="chips" id="chips"></div>
+    <div class="grid" id="grid"></div>
+  </section>
+
+  <section id="mine" hidden>
+    <div class="list" id="mineList"></div>
+  </section>
+
+  <div id="empty" class="empty" hidden></div>
+</div>
+
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-body">
+    <button class="back" id="back" aria-label="Orqaga">‹ Orqaga</button>
+    <div class="player"><video id="vid" playsinline loop muted controls preload="metadata"></video></div>
+    <div class="info">
+      <div class="meta"><span id="dCat" class="tag"></span><span id="dVer" class="tag ghost"></span><span id="dSize" class="tag ghost"></span></div>
+      <h1 id="dName"></h1>
+      <p class="tagline" id="dTag"></p>
+      <p id="dDesc" class="desc"></p>
+      <ul id="dFeat" class="feat"></ul>
+    </div>
+  </div>
+  <div class="buybar" id="buybar"></div>
+</div>
+
+<div id="pay" class="modal" hidden>
+  <div class="modal-card">
+    <h3 id="payTitle"></h3>
+    <div id="payBtns"></div>
+    <button class="ghost-btn" id="payClose">Yopish</button>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,185 @@
+{
+  "currency_note": "price_stars = Telegram Stars (XTR); price_uzs = so'm (karta orqali). Botda /setprice bilan o'zgartiriladi.",
+  "products": [
+    {
+      "id": "stickman-studio", "name": "Stickman Studio", "category": "Animatsiya", "version": "1.5.0",
+      "tagline": "Stickman tushuntirish videolari - kod orqali, to'liq avtomatik",
+      "description": "Uzun YouTube formatidagi stickman tushuntirish videolarini AI agent o'zi yasaydi: stsenariy, har gapni ijro etuvchi stickman, ingliz tilidagi Fish Audio diktor ovozi va tayyor render.",
+      "features": ["Vektor canvas animatsiya", "Har gap uchun alohida stickman harakati", "Fish Audio diktor ovozi", "Claude / Codex / Antigravity bilan ishlaydi"],
+      "price_stars": 500,
+      "package": { "kind": "zip", "path": "C:/AnimationClaude/stickman-studio/dist/stickman-studio-1.5.0.zip" },
+      "preview": { "src": "C:/AnimationClaude/f8551b4e-7c33-431c-b909-9476c94d55a8.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "toonreel-video", "name": "ToonReel", "category": "Animatsiya", "version": "3.1.0",
+      "tagline": "Multfilm uslubidagi tushuntirish videolar: 2D qahramon + 3D sahna",
+      "description": "'What if...' va tarixiy hikoya formatidagi multfilm videolar. Qahramonlar, three.js 3D sahnalar, ovoz, musiqa va subtitrlar bir buyruq bilan tayyor bo'ladi.",
+      "features": ["2D personaj + 3D dunyo", "three.js kamera harakati", "Ovoz va subtitr sinxroni", "Tayyor namuna loyihalar"],
+      "price_stars": 1500,
+      "package": { "kind": "zip", "path": "C:/ClaudeStickmanAnimation/dist/toonreel-video-3.1.0-buyer.zip" },
+      "preview": { "src": "C:/ClaudeStickmanAnimation/toonreel-video/seller/previews/demo_15s.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "toonworld-shorts", "name": "Toonworld Shorts", "category": "Animatsiya", "version": "4.4.0",
+      "tagline": "9:16 multfilm Shorts: rangli 3D dunyoda 2D personajlar",
+      "description": "55-70 soniyalik vertikal hikoya videolari: bean-head multfilm personajlar, bo'yalgan 3D shahar, silliq kamera, diktor ovozi va musiqa.",
+      "features": ["9:16 Shorts / Reels / TikTok", "Diktor + SFX + musiqa", "Blender va three.js integratsiya", "Ko'p namuna loyihalar"],
+      "price_stars": 1500,
+      "package": { "kind": "folder", "path": "C:/Claude Bratga/toonworld-shorts", "exclude": ["node_modules", ".git", "output", "tmp", "_ref"] },
+      "preview": { "src": "C:/Claude Bratga/braess/the-bridge-that-made-traffic-worse.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "reelforge", "name": "Reelforge 3D", "category": "3D video", "version": "1.2.0",
+      "tagline": "Fotorealistik 3D tushuntirish Shorts - kod orqali render",
+      "description": "Fizik kamera, chuqurlik xiraligi (DOF), harakat xiraligi, PBR obyektlar, 3D qo'llar va personajlar bilan 'satisfying science' va tushuntirish videolari.",
+      "features": ["1080x1920 render", "DOF + motion blur", "Subtitr, ovoz, musiqa, SFX", "Avtomatik testlangan engine"],
+      "price_stars": 1500,
+      "package": { "kind": "zip", "path": "C:/Claude3DSkill/reelforge/dist/reelforge-1.2.0.zip" },
+      "preview": { "src": "C:/Claude3DSkill/reelforge/seller/previews/ice_floats_share.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "roblox-story-studio", "name": "Roblox Story Studio", "category": "3D video", "version": "1.9.0",
+      "tagline": "Roblox uslubidagi qo'rqinchli va dramatik hikoya Shorts",
+      "description": "Blokli R6 personajlar, tez kesish kamerasi, so'zma-so'z sinxron subtitr va diktor ovozi bilan 9:16 Roblox storytime videolari.",
+      "features": ["Avtomatik vizual direktor", "Beat-snap montaj", "-14 LUFS master", "Bir qo'shiq bilan to'liq render"],
+      "price_stars": 1000,
+      "package": { "kind": "zip", "path": "C:/$Recycle.Bin/S-1-5-21-684290106-572795473-2751837150-1001/$RJ1X6ZT/dist/roblox-story-studio-1.9.0-sale.zip" },
+      "preview": { "src": "C:/$Recycle.Bin/S-1-5-21-684290106-572795473-2751837150-1001/$RJ1X6ZT/dist/showcase_neighbor_v1.9.0.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "polystory", "name": "PolyStory", "category": "3D video", "version": "1.10.1",
+      "tagline": "Low-poly 3D hikoya videolari - 27 ifoda, 37 harakat, 15 sahna",
+      "description": "Vertikal storytime videolari: low-poly personajlar, 15 ta tayyor sahna, 75 ta rekvizit, to'qnashuvni biluvchi harakat va har kadrni ovozga tekshiradigan review gate.",
+      "features": ["27 yuz ifodasi, 37 harakat", "15 sahna, 75 rekvizit", "So'zma-so'z subtitr", "Fish Audio ovoz"],
+      "price_stars": 1000,
+      "package": { "kind": "zip", "path": "C:/TrainPluginText/PolyStory-v1.10.1.zip" },
+      "preview": { "src": "C:/TrainPluginText/the_red_cap/out/final.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "lowpoly-studio", "name": "LowPoly Studio", "category": "3D video", "version": "1.6.0",
+      "tagline": "'How to build X' - retro low-poly diorama explainer Shorts",
+      "description": "Meiko personaji yordamida muhandislik va fan mavzularini kesim (cutaway) diorama ko'rinishida tushuntiradigan 9:16 videolar. Hammasi bitta story.json dan three.js bilan render qilinadi.",
+      "features": ["Avto-rig va lip-sync personaj", "22 yuz ifodasi", "Chiptune musiqa va retro SFX", "Rasm modellar kerak emas"],
+      "price_stars": 1500,
+      "package": { "kind": "zip", "path": "C:/LowPoly/dist/LowPoly-Studio-1.6.0.zip" },
+      "preview": { "src": "C:/LowPoly/projects/well/build/video.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "voxeltale", "name": "VoxelTale", "category": "3D video", "version": "1.0.0",
+      "tagline": "Minecraft ko'rinishidagi hikoya va tushuntirish videolar",
+      "description": "Voxel personajlar, tabiat va sahnalar bilan Minecraft uslubidagi videolar yasaydigan plagin: engine, shablonlar va tayyor namunalar bilan.",
+      "features": ["Minecraft uslubi", "Shablonlar va namunalar", "MCP integratsiya", "Bir nechta AI hostlar"],
+      "price_stars": 800,
+      "package": { "kind": "zip", "path": "C:/ClaudeMinecraftRoblox/voxeltale_plugin.zip" },
+      "preview": { "src": "C:/ClaudeMinecraftRoblox/stop_at_the_stone.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "vox-animation", "name": "Vox Animation", "category": "Hujjatli video", "version": "1.2.0",
+      "tagline": "Vox uslubidagi kollaj-hujjatli video: arxiv, xarita, matn animatsiyasi",
+      "description": "Arxiv fotolar, kesilgan kollajlar, animatsion xaritalar va matn effektlari bilan 'Vox' kanali ruhidagi tushuntirish videolar.",
+      "features": ["Kollaj kamerasi", "Ovoz + musiqa + SFX", "Tayyor namuna loyiha", "O'rnatish skripti"],
+      "price_stars": 800,
+      "package": { "kind": "zip", "path": "C:/VoxClaudeCOde/vox-collage/dist/vox-animation-1.2.0.zip" },
+      "preview": { "src": "C:/VoxClaudeCOde/poyais_vox_final.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "ballmap-video", "name": "BallMap Video", "category": "Geografiya", "version": "1.4.0",
+      "tagline": "Countryball xarita videolari - tarix va geosiyosat",
+      "description": "Urush, ittifoq, chegara va inqirozlarni Age-of-History uslubidagi xaritada countryball personajlar bilan o'ynab beradigan 9:16 videolar. Ovoz, musiqa va urush SFX bilan.",
+      "features": ["Countryball personajlar", "Samolyot, raketa, kema, portlash", "So'zma-so'z subtitr", "Sana va nutq pufaklari"],
+      "price_stars": 800,
+      "package": { "kind": "zip", "path": "C:/CluadeGeoMap/ballmap-video/dist/ballmap-video-1.4.0.zip" },
+      "preview": { "src": "C:/CluadeGeoMap/ballmap-video/marketing/preview_45s.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "geomap-video", "name": "GeoMap Video", "category": "Geografiya", "version": "1.1.0",
+      "tagline": "Sun'iy yo'ldosh xaritasi ustida geografiya Shorts",
+      "description": "Kamera haqiqiy sun'iy yo'ldosh rasmi ustida uchadi, davlatlar qizil porlaydi, pinlar va yozuvlar so'z bilan birga paydo bo'ladi.",
+      "features": ["Haqiqiy satellite xarita", "Davlat porlashi, pin, piktogramma", "AI ovoz + musiqa + SFX", "Thumbnail generatsiya"],
+      "price_stars": 800,
+      "package": { "kind": "folder", "path": "C:/GeographyClaude/geomap-video", "exclude": ["node_modules", ".git", "projects", "output", "tmp"] },
+      "preview": { "src": "C:/GeographyClaude/geomap-video/marketing/preview_double_landlocked.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "geoglobe", "name": "GeoGlobe", "category": "Geografiya", "version": "1.1.0",
+      "tagline": "3D globus ustida davlatlar haqidagi video",
+      "description": "Aylanuvchi 3D globus, davlat tanlash, kamera uchishi va ma'lumot kartalari bilan geografik tushuntirish videolari.",
+      "features": ["3D globus kamerasi", "Namuna videolar (UK, Nauru)", "O'rnatish skripti", "Bir nechta AI hostlar"],
+      "price_stars": 800,
+      "package": { "kind": "folder", "path": "C:/ClaudeBratGlobe/geoglobe", "exclude": ["node_modules", ".git", "_flowtest", "output", "tmp"] },
+      "preview": { "src": "C:/ClaudeBratGlobe/geoglobe-namuna-nauru.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "mathbattle-studio", "name": "MathBattle Studio", "category": "Animatsiya", "version": "1.1.0",
+      "tagline": "Matematik jang uslubidagi virusli videolar",
+      "description": "Raqamlar va shakllar bellashadigan, matematik g'oyalarni ko'rgazmali tushuntiradigan qisqa videolar uchun studiya.",
+      "features": ["Namuna video (quarter turn)", "Tayyor shablonlar", "Tez render", "Bir nechta AI hostlar"],
+      "price_stars": 600,
+      "package": { "kind": "zip", "path": "C:/ClaudeMathPlugin/MathBattleStudio-1.1.0.zip" },
+      "preview": { "src": "C:/ClaudeMathPlugin/namuna_video_quarter_turn.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "casefile-video", "name": "CaseFile Video", "category": "Hujjatli video", "version": "1.2.0",
+      "tagline": "True-crime bodycam hujjatli film (10-25 daqiqa)",
+      "description": "Ochiq manbalardagi bodycam va so'roq lavhalarini iqtibos bo'yicha kesib, subtitr, sana kartalari, dalillar xronologiyasi va kuchli diktor ovozi bilan uzun true-crime video yasaydi.",
+      "features": ["Iqtibos bo'yicha kesish", "Rangli subtitrlar", "Qorong'i score + SFX", "YouTube tavsif va manbalar"],
+      "price_stars": 1000,
+      "package": { "kind": "zip", "path": "C:/FlowKINO/casefile-video-1.2.0.zip" },
+      "preview": { "src": "C:/FlowKINO/demo_output/chris-watts.mp4", "start": 30, "duration": 45 }
+    },
+    {
+      "id": "inkstory-video", "name": "InkStory Video", "category": "Hujjatli video", "version": "0.2.0",
+      "tagline": "'Agar ... bo'lsa nima bo'lardi?' - rasmli tushuntirish videolar",
+      "description": "Qo'lda chizilgan siyoh va akvarel illyustratsiyalar, animatsion infografika kartalari, so'zma-so'z subtitr va fortepiano musiqasi bilan 3-7 daqiqalik videolar.",
+      "features": ["Siyoh + akvarel illyustratsiya", "Animatsion infografika", "Ingliz diktor ovozi", "-14 LUFS master"],
+      "price_stars": 800,
+      "package": { "kind": "zip", "path": "C:/BratGA/inkstory/dist/inkstory-video-0.2.0.zip" },
+      "preview": { "src": "C:/ext123/projects/boston_molasses_flood/video/boston_molasses_flood_final_explainer.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "chronicle-video", "name": "Chronicle", "category": "Hujjatli video", "version": "1.0.0",
+      "tagline": "Tarixiy imperiya va jang hujjatli filmlari",
+      "description": "Kings & Generals uslubidagi tarixiy videolar: davr plakatlari, komandirlar portretlari, imperiya xaritalari, jang va qamal simulyatsiyalari, muzey lower-third matnlari.",
+      "features": ["3D relyef imperiya xaritalari", "Jang va qamal simulyatsiyasi", "Ingliz diktor ovozi", "Tarixiy score"],
+      "price_stars": 1200,
+      "package": { "kind": "folder", "path": "C:/AntigravityHistory", "exclude": ["node_modules", ".git", "projects", "output", "tmp"] },
+      "preview": { "src": "C:/AntigravityHistory/projects/caspian_raid_1220/out/caspian_raid_1220_draft.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "paperlore-studio", "name": "PaperLore Studio", "category": "Hujjatli video", "version": "7.0.0",
+      "tagline": "'The ENTIRE History Of...' - 20-35 daqiqalik 3D diorama lore videolar",
+      "description": "Organik haykaltaroshlik uslubidagi 3D personajlar, 45 ta PBR bino va manzara, orbital kamera, bokeh DOF, chunk render va -14 LUFS master bilan uzun lore/biografiya hujjatli filmlar.",
+      "features": ["45 ta 3D bino va manzara", "20-35+ daqiqa videolar", "Chunk bo'lib render (davom ettiriladi)", "10 xil kayfiyatli score"],
+      "price_stars": 1500,
+      "package": { "kind": "zip", "path": "C:/AntigravityNewNiche/paperlore-studio-v7.0.0.zip" },
+      "preview": { "src": "C:/AntigravityNewNiche/projects/genghis_khan/out/genghis_khan.mp4", "start": 20, "duration": 45 }
+    },
+    {
+      "id": "blender-object-bundle", "name": "Blender Object Bundle", "category": "3D video", "version": "1.1.0",
+      "tagline": "Blender uchun tayyor 3D obyektlar to'plami",
+      "description": "AI agent Blender ichida ishlatadigan tayyor obyektlar, skriptlar va misollar: 3D sahnalarni tezroq yig'ish uchun.",
+      "features": ["Tayyor obyektlar", "Skill va tool'lar", "Misollar", "LICENSE bilan"],
+      "price_stars": 600,
+      "package": { "kind": "folder", "path": "C:/Claude Bratga/3DModelPlugin", "exclude": ["node_modules", ".git", "tmp"] },
+      "preview": { "src": "C:/ClaudeMinecraftRoblox/video (16).mp4", "start": 0, "duration": 30 }
+    },
+    {
+      "id": "google-flow", "name": "Google Flow Plugin", "category": "Vositalar", "version": "1.3.3",
+      "tagline": "Google Flow / ImageFX orqali bepul rasm va video generatsiya",
+      "description": "Server xarajatisiz Google Labs ImageFX va Flow orqali rasm va stickman explainer videolar yasaydi, Fish Audio ovoz bilan. Boshqa plaginlarga rasm manbai sifatida ham ishlaydi.",
+      "features": ["$0 server xarajati", "Rasm + video generatsiya", "MCP server", "Uzbek va English README"],
+      "price_stars": 500,
+      "package": { "kind": "folder", "path": "C:/ext123/google-flow-plugin", "exclude": ["node_modules", ".git", "flow_outputs", "projects", "flow_netcap.jsonl"] },
+      "preview": { "src": "C:/ext123/projects/ai_flow_bridge_promo/video/ai_flow_bridge_promo_final_explainer.mp4", "start": 0, "duration": 45 }
+    },
+    {
+      "id": "flow-studio", "name": "AI Flow Studio", "category": "Vositalar", "version": "1.2.0",
+      "tagline": "Brauzer kengaytmasi + plagin: Flow bilan to'liq ishlash",
+      "description": "Chrome kengaytmasi va AI agent plagini birgalikda: Google Flow generatsiyalarini agentdan boshqarish, namuna loyihalar bilan.",
+      "features": ["Extension + plugin", "Namuna loyihalar", "O'rnatish qo'llanmasi", "Muntazam yangilanish"],
+      "price_stars": 700,
+      "package": { "kind": "zip", "path": "C:/ext123/FlowStudio/dist/AI-Flow-Studio_v1.2.0_ext+plugin+namuna.zip" },
+      "preview": { "src": "C:/ext123/projects/ai_flow_bridge_promo/video/ai_flow_bridge_promo_9x16_captions.mp4", "start": 0, "duration": 45 }
+    }
+  ]
+}

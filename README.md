@@ -1,0 +1,17 @@
+# telegram-plugin-mmarketplace
+
+Telegram bot + Mini App that sells the AI video plugins (20 products in `catalog.json`).
+
+* Chat: /start, /catalog, /my - every product card sends its preview video; buy with Telegram Stars (invoice in chat) or by card transfer (receipt -> admin approves).
+* Mini App: grid, search, categories, preview player, Stars checkout (`openInvoice`), card checkout, "my purchases", download / send-to-bot.
+* Delivery: zip is sent to the buyer's chat (<=49 MB) and a per-order signed link `/dl/<token>` (7 days, 10 downloads, resumable) is always created; big files (LowPoly 451 MB, GeoGlobe 194 MB, ...) use the link.
+* Security: Mini App API validates Telegram `initData` HMAC; invoices bind order id + user + amount in `pre_checkout_query`; downloads only for paid orders; seller kits and `-key` editions are never sold.
+
+## Run
+```
+node scripts/prepare.mjs      # one-time: preview videos, posters, zips (data/)
+start.cmd                     # or: node src/server.mjs
+node scripts/set-url.mjs https://<your https host>   # Mini App needs public HTTPS (domain/VPS or any tunnel -> localhost:8787)
+```
+Admin: send `/claim <code>` (code is in `data/setup-code.txt` until used), then `/admin`.
+Card payments: `/setcard Karta: 8600 .... \n Egasi: ...` (turns the button on). Prices: `/setprice <id> <stars> [so'm]`.

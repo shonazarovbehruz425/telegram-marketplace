@@ -1,0 +1,146 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const fmt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const DOC_LIMIT = 49 * 1024 * 1024;
+
+export function createCore({ db, tg, env, root }) {
+  const catalog = JSON.parse(fs.readFileSync(path.join(root, 'catalog.json'), 'utf8')).products;
+  const byId = new Map(catalog.map((p) => [p.id, p]));
+  for (const p of catalog) db.seedProduct(p);
+
+  const dataDir = path.join(root, 'data');
+  const manifestFile = path.join(dataDir, 'manifest.json');
+  let manifestCache = { mtime: 0, data: {} };
+  function manifest() {
+    try {
+      const st = fs.statSync(manifestFile);
+      if (st.mtimeMs !== manifestCache.mtime) manifestCache = { mtime: st.mtimeMs, data: JSON.parse(fs.readFileSync(manifestFile, 'utf8')) };
+    } catch { /* no manifest yet */ }
+    return manifestCache.data;
+  }
+
+  function publicUrl() {
+    try {
+      const t = fs.readFileSync(path.join(dataDir, 'public_url.txt'), 'utf8').trim();
+      if (t) return t.replace(/\/+$/, '');
+    } catch { /* ignore */ }
+    return (env.PUBLIC_URL || '').replace(/\/+$/, '');
+  }
+  const httpsUrl = () => (publicUrl().startsWith('https://') ? publicUrl() : '');
+
+  function adminIds() {
+    const fromEnv = (env.ADMIN_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean);
+    return [...new Set([...fromEnv, ...db.adminIds()])];
+  }
+  const isAdmin = (id) => adminIds().includes(id);
+
+  function product(id) {
+    const c = byId.get(id);
+    if (!c) return null;
+    const row = db.getProduct(id);
+    const m = manifest()[id];
+    return {
+      ...c,
+      price_stars: row.price_stars,
+      price_uzs: row.price_uzs,
+      available: !!(row.active && m?.package && m?.preview),
+      size: m?.package?.size || 0,
+      sha256: m?.package?.sha256 || '',
+      fileName: m?.package?.fileName || '',
+      packageFile: m?.package?.file || '',
+      previewFile: m?.preview?.file || '',
+      posterFile: m?.preview?.poster || '',
+    };
+  }
+  const products = () => catalog.map((c) => product(c.id)).filter((p) => p.available);
+  const cardText = () => db.getSetting('card_text');
+  const owns = (userId, productId) => !!db.paidOrderFor(userId, productId);
+
+  const tgSafe = async (method, params, files) => {
+    try { return await tg.call(method, params, files); } catch (e) { console.error('[tg]', e.message); return null; }
+  };
+
+  // ---------- orders / payments ----------
+  function starsOrderFor(userId, productId) {
+    const p = product(productId);
+    const open = db.openStarsOrder(userId, productId);
+    if (open && open.amount === p.price_stars) return open;
+    const id = db.createOrder(userId, productId, 'stars', p.price_stars, 'XTR', 'pending');
+    return db.getOrder(id);
+  }
+
+  function invoiceParams(order) {
+    const p = product(order.product_id);
+    return {
+      title: p.name.slice(0, 32),
+      description: `${p.tagline}`.slice(0, 255),
+      payload: `o:${order.id}`,
+      currency: 'XTR',
+      prices: [{ label: `${p.name} v${p.version}`.slice(0, 32), amount: order.amount }],
+    };
+  }
+  const invoiceLink = (order) => tg.call('createInvoiceLink', invoiceParams(order));
+  const sendInvoice = (chatId, order) => tg.call('sendInvoice', { chat_id: chatId, ...invoiceParams(order) });
+
+  function cardOrderFor(userId, productId) {
+    const p = product(productId);
+    const open = db.latestAwaiting(userId);
+    if (open && open.product_id === productId && open.amount === p.price_uzs) return open;
+    const id = db.createOrder(userId, productId, 'card', p.price_uzs, 'UZS', 'awaiting_receipt');
+    return db.getOrder(id);
+  }
+
+  function cardInstructions(order) {
+    const p = product(order.product_id);
+    return `💳 <b>Karta orqali to'lov</b>\n\n📦 ${esc(p.name)} v${p.version}\n💰 Summa: <b>${fmt(order.amount)} so'm</b>\n🧾 Buyurtma: <b>#${order.id}</b>\n\n${esc(cardText())}\n\n1️⃣ Yuqoridagi kartaga <b>${fmt(order.amount)} so'm</b> o'tkazing.\n2️⃣ To'lov chekining <b>rasmini (skrinshot)</b> shu chatga yuboring.\n3️⃣ Admin tasdiqlagach fayl avtomatik yuboriladi.`;
+  }
+
+  // ---------- delivery ----------
+  async function deliver(order) {
+    const p = product(order.product_id);
+    if (!p) return false;
+    const token = db.createDownload(order);
+    const base = httpsUrl();
+    const link = base ? `${base}/dl/${token}` : '';
+    const sizeMb = (p.size / 1048576).toFixed(1);
+    let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> v${p.version} (${sizeMb} MB)\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b> zipni oching va ichidagi <code>INSTALL.md</code> / <code>README.md</code> bo'yicha o'rnating (yoki shu fayllarni AI agentingizga ko'rsating).`;
+    if (link) text += `\n\n⬇️ Yuklab olish havolasi 7 kun amal qiladi (10 martagacha).`;
+    const kb = link ? { inline_keyboard: [[{ text: '⬇️ Yuklab olish', url: link }]] } : undefined;
+    let sent = false;
+    if (p.size <= DOC_LIMIT) {
+      const cacheKey = `pkg:${p.id}:${p.sha256}`;
+      const cached = db.getCache(cacheKey);
+      const r = await tgSafe('sendDocument', { chat_id: order.user_id, document: cached || undefined, caption: text, parse_mode: 'HTML', reply_markup: kb },
+        cached ? null : { document: { path: p.packageFile, filename: p.fileName } });
+      if (r?.document?.file_id) { db.putCache(cacheKey, r.document.file_id); sent = true; }
+    }
+    if (!sent) {
+      const r = await tgSafe('sendMessage', { chat_id: order.user_id, text: link ? text : text + `\n\n⏳ Yuklab olish havolasi tayyorlanmoqda, admin yuboradi.`, parse_mode: 'HTML', reply_markup: kb });
+      sent = !!r && !!link;
+    }
+    db.setDelivered(order.id, sent);
+    if (!sent) await notifyAdmins(`⚠️ Buyurtma #${order.id} (${esc(p.name)}) yetkazilmadi: PUBLIC_URL (https) sozlanmagan yoki fayl 49MB dan katta. Sozlagach /redeliver ${order.id}`);
+    return sent;
+  }
+
+  async function notifyAdmins(text, extra = {}) {
+    for (const id of adminIds()) await tgSafe('sendMessage', { chat_id: id, text, parse_mode: 'HTML', ...extra });
+  }
+
+  async function completeOrder(orderId, chargeId) {
+    const o = db.getOrder(orderId);
+    if (!o) return null;
+    if (o.status !== 'paid') db.markPaid(orderId, chargeId);
+    const fresh = db.getOrder(orderId);
+    if (!fresh.delivered) await deliver(fresh);
+    return fresh;
+  }
+
+  return {
+    catalog, product, products, manifest, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
+    starsOrderFor, invoiceLink, sendInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, notifyAdmins, tgSafe,
+    DOC_LIMIT,
+  };
+}

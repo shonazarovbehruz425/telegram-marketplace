@@ -1,0 +1,189 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon', '.mp4': 'video/mp4', '.webmanifest': 'application/manifest+json',
+};
+
+export function verifyInitData(initData, botToken, maxAgeSec = 86400) {
+  if (!initData || initData.length > 4096) return null;
+  const params = new URLSearchParams(initData);
+  const hash = params.get('hash');
+  if (!hash) return null;
+  params.delete('hash');
+  const check = [...params.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join('\n');
+  const secret = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const calc = crypto.createHmac('sha256', secret).update(check).digest('hex');
+  const a = Buffer.from(calc, 'hex');
+  const b = Buffer.from(hash, 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  const age = Math.floor(Date.now() / 1000) - Number(params.get('auth_date') || 0);
+  if (!(age >= 0 && age <= maxAgeSec)) return null;
+  try { const u = JSON.parse(params.get('user') || ''); return u?.id ? u : null; } catch { return null; }
+}
+
+function serveFile(req, res, file, { type, name, cache = 'no-store' } = {}) {
+  let st;
+  try { st = fs.statSync(file); } catch { res.writeHead(404).end('Not found'); return; }
+  const size = st.size;
+  const headers = { 'Content-Type': type || MIME[path.extname(file)] || 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Cache-Control': cache, 'X-Content-Type-Options': 'nosniff' };
+  if (name) headers['Content-Disposition'] = `attachment; filename="${name.replace(/[^\w.\-+]/g, '_')}"`;
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (m && (m[1] || m[2])) {
+    if (m[1]) { start = Number(m[1]); end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1; } else { start = Math.max(0, size - Number(m[2])); }
+    if (start > end || start >= size) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end(); return; }
+    status = 206;
+    headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  }
+  headers['Content-Length'] = end - start + 1;
+  res.writeHead(status, headers);
+  if (req.method === 'HEAD') { res.end(); return; }
+  pipeline(fs.createReadStream(file, { start, end }), res).catch(() => res.destroy());
+}
+
+const json = (res, code, obj) => {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(body) }).end(body);
+};
+
+async function readJson(req) {
+  let n = 0;
+  const chunks = [];
+  for await (const c of req) { n += c.length; if (n > 65536) throw new Error('too large'); chunks.push(c); }
+  try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; }
+}
+
+export function createHttp({ db, core, bot, env, root }) {
+  const pub = path.join(root, 'public');
+  const buckets = new Map();
+  const limited = (key, max = 120, windowMs = 60000) => {
+    const now = Date.now();
+    const b = buckets.get(key) || { n: 0, t: now };
+    if (now - b.t > windowMs) { b.n = 0; b.t = now; }
+    b.n++;
+    buckets.set(key, b);
+    return b.n > max;
+  };
+  setInterval(() => { const now = Date.now(); for (const [k, b] of buckets) if (now - b.t > 120000) buckets.delete(k); }, 60000).unref();
+
+  function authUser(req) {
+    const h = req.headers['x-tg-init'];
+    const u = verifyInitData(Array.isArray(h) ? h[0] : h, env.BOT_TOKEN);
+    if (u) return u;
+    const host = (req.headers.host || '').split(':')[0];
+    if (env.DEV_AUTH === '1' && ['localhost', '127.0.0.1'].includes(host) && !req.headers['x-forwarded-for'] && req.headers['x-dev-user']) {
+      return { id: Number(req.headers['x-dev-user']), first_name: 'Dev', username: 'dev' };
+    }
+    return null;
+  }
+
+  const view = (p, userId) => {
+    const paid = db.paidOrderFor(userId, p.id);
+    return {
+      id: p.id, name: p.name, category: p.category, version: p.version, tagline: p.tagline, description: p.description,
+      features: p.features, price_stars: p.price_stars, price_uzs: p.price_uzs, size: p.size,
+      video: `/media/${p.id}.mp4?v=${p.size}`, poster: `/media/${p.id}.jpg?v=${p.size}`,
+      owned: !!paid, orderId: paid?.id || null,
+    };
+  };
+
+  async function api(req, res, url) {
+    const user = authUser(req);
+    if (!user) return json(res, 401, { error: "Telegram ichida oching (initData tasdiqlanmadi)" });
+    if (limited(`u${user.id}`)) return json(res, 429, { error: 'Juda ko\'p so\'rov' });
+    db.touchUser(user);
+    const route = `${req.method} ${url.pathname}`;
+
+    if (route === 'GET /api/state') {
+      return json(res, 200, {
+        user: { id: user.id, name: user.first_name },
+        bot: bot.me?.username || null,
+        payments: { stars: true, card: !!core.cardText() },
+        products: core.products().map((p) => view(p, user.id)),
+      });
+    }
+    if (req.method !== 'POST') return json(res, 404, { error: 'not found' });
+    const body = await readJson(req);
+
+    if (url.pathname === '/api/buy/stars') {
+      const p = core.product(String(body.id));
+      if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
+      if (core.owns(user.id, p.id)) return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      const order = core.starsOrderFor(user.id, p.id);
+      try { return json(res, 200, { link: await core.invoiceLink(order), orderId: order.id }); }
+      catch (e) { console.error('[invoice]', e.message); return json(res, 502, { error: 'Hisob-faktura yaratib bo\'lmadi' }); }
+    }
+    if (url.pathname === '/api/buy/card') {
+      const p = core.product(String(body.id));
+      if (!p?.available) return json(res, 404, { error: 'Mahsulot mavjud emas' });
+      if (!core.cardText()) return json(res, 409, { error: 'Karta orqali to\'lov hozircha yoqilmagan' });
+      if (core.owns(user.id, p.id)) return json(res, 409, { error: 'Siz allaqachon sotib olgansiz' });
+      const order = core.cardOrderFor(user.id, p.id);
+      const sent = await core.tgSafe('sendMessage', { chat_id: user.id, text: core.cardInstructions(order), parse_mode: 'HTML' });
+      if (!sent) return json(res, 409, { error: 'Avval botga /start yuboring' });
+      return json(res, 200, { orderId: order.id, amount: order.amount });
+    }
+    if (url.pathname === '/api/download' || url.pathname === '/api/send') {
+      const o = db.getOrder(Number(body.orderId));
+      if (!o || o.user_id !== user.id || o.status !== 'paid') return json(res, 404, { error: 'Buyurtma topilmadi' });
+      if (url.pathname === '/api/send') { const ok = await core.deliver(o); return json(res, ok ? 200 : 502, { ok }); }
+      const base = core.httpsUrl();
+      if (!base) return json(res, 409, { error: 'Server manzili sozlanmagan' });
+      return json(res, 200, { url: `${base}/dl/${db.createDownload(o)}` });
+    }
+    return json(res, 404, { error: 'not found' });
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://x');
+      if (url.pathname === '/healthz') return json(res, 200, { ok: true });
+      if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+
+      let m = /^\/media\/([a-z0-9-]+)\.(mp4|jpg)$/.exec(url.pathname);
+      if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+        const p = core.product(m[1]);
+        if (!p?.available) return res.writeHead(404).end('Not found');
+        return serveFile(req, res, m[2] === 'mp4' ? p.previewFile : p.posterFile, { cache: 'public, max-age=3600' });
+      }
+
+      m = /^\/dl\/([\w-]{20,64})$/.exec(url.pathname);
+      if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+        if (limited(`dl:${req.socket.remoteAddress}`, 60)) return res.writeHead(429).end('Too many requests');
+        const d = db.getDownload(m[1]);
+        const o = d && db.getOrder(d.order_id);
+        const p = d && core.product(d.product_id);
+        if (!d || !o || o.status !== 'paid' || !p) return res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Havola yaroqsiz');
+        if (d.expires_at < db.now()) return res.writeHead(410, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Havola muddati tugagan - botdan yangisini oling');
+        const rangeStart = /^bytes=(\d+)-/.exec(req.headers.range || '');
+        if (req.method === 'GET' && (!rangeStart || rangeStart[1] === '0')) {
+          if (d.uses >= d.max_uses) return res.writeHead(429, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Yuklab olish limiti tugagan - botdan yangi havola oling');
+          db.useDownload(m[1]);
+        }
+        return serveFile(req, res, p.packageFile, { type: 'application/zip', name: p.fileName });
+      }
+
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');
+        const file = path.resolve(pub, rel);
+        if (!file.startsWith(pub + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return res.writeHead(404).end('Not found');
+        return serveFile(req, res, file, { cache: 'no-cache' });
+      }
+      res.writeHead(405).end();
+    } catch (e) {
+      console.error('[http]', e);
+      if (!res.headersSent) json(res, 500, { error: 'Server xatosi' }); else res.destroy();
+    }
+  });
+  server.requestTimeout = 0; // large downloads
+  server.headersTimeout = 30000;
+  return server;
+}

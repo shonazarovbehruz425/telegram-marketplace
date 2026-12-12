@@ -1,0 +1,7 @@
+.env
+node_modules/
+*.log
+.claude/
+# runtime + paid files never go to git
+data/*
+!data/previews/
