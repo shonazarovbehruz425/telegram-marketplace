@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import { esc, fmt } from './core.mjs';
 
 const PAGE = 8;
+// "where did the customer come from": a screen's back button returns there. Only known screens are accepted from callback data.
+const RET_OK = /^(home|my|my:pf|pf|about|dm:\d+)$/;
+const retArg = (s) => (RET_OK.test(s || '') ? s : '');
+const withRet = (base, ret) => (ret ? `${base}:${ret}` : base);
 const enc = encodeURIComponent;
 
 export function createBot({ db, tg, core, env }) {
@@ -25,7 +29,7 @@ export function createBot({ db, tg, core, env }) {
     return c;
   }
 
-  async function productKeyboard(p, userId) {
+  async function productKeyboard(p, userId, ret = '') {
     const rows = [];
     const paid = await db.paidOrderFor(userId, p.id);
     if (paid) rows.push([{ text: '⬇️ Faylni qayta yuborish', callback_data: `dl:${paid.id}` }]);
@@ -37,18 +41,18 @@ export function createBot({ db, tg, core, env }) {
     }
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: `${base}/?p=${encodeURIComponent(p.id)}` } }]);
-    rows.push(backRow('pg:0'));
+    rows.push(backRow(withRet('pg:0', ret)));
     return { inline_keyboard: rows };
   }
 
-  async function showProduct(chatId, userId, id) {
+  async function showProduct(chatId, userId, id, ret = '') {
     const p = core.product(id);
     if (!p?.available) return send(chatId, 'Bu mahsulot hozir mavjud emas.');
     const owned = await core.owns(userId, id);
     // cache key changes whenever the preview video is replaced (new storage key / file)
     const key = `vid:${p.id}:${p.previewKey || p.previewSize || p.size}:${p.mediaVer}`;
     const cached = db.getCache(key);
-    const markup = await productKeyboard(p, userId);
+    const markup = await productKeyboard(p, userId, ret);
     let files = null;
     if (!cached) {
       if (p.previewFile) files = { video: { path: p.previewFile, filename: `${p.id}.mp4` } };
@@ -62,7 +66,7 @@ export function createBot({ db, tg, core, env }) {
     else if (!r) await send(chatId, caption(p, owned), { reply_markup: markup });
   }
 
-  async function catalogPage(page, userId) {
+  async function catalogPage(page, userId, ret = '') {
     const all = core.allProducts();
     if (!all.length) return { text: '📦 Katalog hozircha bo\'sh. Tez orada yangi plaginlar qo\'shiladi.', markup: { inline_keyboard: [backRow('home')] } };
     const owned = new Set((await db.userPaid(userId)).map((o) => o.product_id));
@@ -70,29 +74,29 @@ export function createBot({ db, tg, core, env }) {
     page = Math.min(Math.max(0, page), pages - 1);
     const slice = all.slice(page * PAGE, page * PAGE + PAGE);
     const rows = slice.map((p) => (p.available
-      ? [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: `p:${p.id}`, style: 'success' }]
+      ? [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: withRet(`p:${p.id}`, ret), style: 'success' }]
       : [{ text: `⛔ ${p.name} - sotuvda yo'q`, callback_data: `na:${p.id}`, style: 'danger' }]));
     const nav = [];
-    if (page > 0) nav.push({ text: '⬅️', callback_data: `pg:${page - 1}` });
+    if (page > 0) nav.push({ text: '⬅️', callback_data: withRet(`pg:${page - 1}`, ret) });
     nav.push({ text: `${page + 1}/${pages}`, callback_data: 'noop' });
-    if (page < pages - 1) nav.push({ text: '➡️', callback_data: `pg:${page + 1}` });
+    if (page < pages - 1) nav.push({ text: '➡️', callback_data: withRet(`pg:${page + 1}`, ret) });
     rows.push(nav);
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: base } }]);
-    rows.push(backRow('home'));
+    rows.push(backRow(ret || 'home'));
     const live = all.filter((p) => p.available).length;
     return { text: `📦 <b>Plaginlar katalogi</b> · ${all.length} ta\n<i>🟢 sotuvda: ${live}${live < all.length ? ` · 🔴 sotuvda yo'q: ${all.length - live}` : ''}. Birini tanlang - namuna video va narx chiqadi.</i>`, markup: { inline_keyboard: rows } };
   }
 
-  async function sendCatalog(chatId, userId, page = 0, editMsg = null) {
-    const v = await catalogPage(page, userId);
+  async function sendCatalog(chatId, userId, page = 0, editMsg = null, ret = '') {
+    const v = await catalogPage(page, userId, ret);
     if (editMsg) return tgSafe('editMessageText', { chat_id: chatId, message_id: editMsg, text: v.text, parse_mode: 'HTML', reply_markup: v.markup });
     return send(chatId, v.text, { reply_markup: v.markup });
   }
 
   async function purchasesView(userId, back = 'home') {
     const paid = await db.userPaid(userId);
-    if (!paid.length) return { text: '🧾 <b>Xaridlaringiz</b>\n<i>Sizda hali xaridlar yo\'q.</i>', markup: { inline_keyboard: [[{ text: '📦 Katalog', callback_data: 'pg:0' }], backRow(back)] } };
+    if (!paid.length) return { text: '🧾 <b>Xaridlaringiz</b>\n<i>Sizda hali xaridlar yo\'q.</i>', markup: { inline_keyboard: [[{ text: '📦 Katalog', callback_data: withRet('pg:0', back === 'pf' ? 'my:pf' : 'my') }], backRow(back)] } };
     const rows = paid.map((o) => [{ text: `⬇️ ${core.product(o.product_id)?.name || o.product_id}`, callback_data: `dm:${o.id}` }]);
     rows.push(backRow(back));
     return { text: `🧾 <b>Xaridlaringiz</b> · ${paid.length} ta\n<i>Faylni qayta olish uchun tanlang:</i>`, markup: { inline_keyboard: rows } };
@@ -119,7 +123,7 @@ export function createBot({ db, tg, core, env }) {
   function aboutView() {
     return {
       text: `❓ <b>Plagin nima?</b>\n\n<blockquote><b>Plagin</b> - AI agentingizga (Claude, Codex, Antigravity va boshqalar) qo'shiladigan tayyor <i>qo'shimcha</i>. U agentga yangi qobiliyat beradi: masalan, <b>bitta buyruq bilan to'liq video yasash</b>.</blockquote>\n\n<b>Misol:</b>\n<blockquote>"Stickman Studio" o'rnatilgach agentga <i>"futbol haqida video yasa"</i> desangiz - u stsenariy yozadi, animatsiyani chizadi, ovoz qo'shadi va tayyor video beradi.</blockquote>\n\n<b>Qanday ishlaydi:</b>\n1️⃣ Plaginni tanlang va <b>namuna videosini</b> ko'ring\n2️⃣ Stars, karta yoki balans bilan to'lang\n3️⃣ Fayl (ZIP) shu chatga keladi\n4️⃣ ZIP ichidagi <code>INSTALL.md</code> ni AI agentingizga ko'rsating - u o'zi o'rnatadi\n5️⃣ Agentga video g'oyangizni ayting - plagin ishga tushadi\n\n<b>Nimalar kerak:</b>\n• AI agent (Claude Code / Claude Desktop, Codex yoki Antigravity)\n• Kompyuter (Windows yoki Mac)\n• Ba'zi plaginlar ovoz uchun alohida kalit so'raydi - ko'rsatma ZIP ichida\n\n<i>Plagin bir marta sotib olinadi. Faylni istalgan payt "Xaridlarim" bo'limidan qayta yuklab olasiz.</i>`,
-      markup: { inline_keyboard: [[{ text: '📦 Katalogni ochish', callback_data: 'pg:0', style: 'success' }], backRow('home')] },
+      markup: { inline_keyboard: [[{ text: '📦 Katalogni ochish', callback_data: 'pg:0:about', style: 'success' }], backRow('home')] },
     };
   }
 
@@ -416,14 +420,17 @@ export function createBot({ db, tg, core, env }) {
     if (kind === 'na') return answer(cb.id, 'Bu plagin hozir sotuvda yo\'q. Keyinroq qaytib ko\'ring.', true);
     if (kind === 'pg') {
       await answer(cb.id);
-      if (m?.text) return sendCatalog(chat, uid, Number(arg), m.message_id);
+      const [pageNo, ...rest] = arg.split(':');
+      const ret = retArg(rest.join(':'));
+      if (m?.text) return sendCatalog(chat, uid, Number(pageNo), m.message_id, ret);
       if (deletable) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
-      return sendCatalog(chat, uid, Number(arg));
+      return sendCatalog(chat, uid, Number(pageNo), null, ret);
     }
     if (kind === 'p') {
       await answer(cb.id);
+      const [pid, ...rest] = arg.split(':');
       if (m && (m.text || deletable)) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
-      return showProduct(chat, uid, arg);
+      return showProduct(chat, uid, pid, retArg(rest.join(':')));
     }
 
     if (kind === 'bs') {

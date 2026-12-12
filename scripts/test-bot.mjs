@@ -92,7 +92,7 @@ ok('Xaridlarim edits in place (back -> home / profile)');
   assert.ok(ed, 'edited in place');
   for (const must of [/Plagin nima\?/, /AI agent/, /bitta buyruq/, /INSTALL\.md/, /namuna videosi/, /Xaridlarim/]) assert.match(ed.params.text, must);
   const kb = ed.params.reply_markup.inline_keyboard.flat();
-  assert.ok(kb.some((b) => b.callback_data === 'pg:0') && kb.some((b) => b.callback_data === 'home'));
+  assert.ok(kb.some((b) => b.callback_data === 'pg:0:about') && kb.some((b) => b.callback_data === 'home'));
   clear();
   await msg(alice, '/about');
   assert.ok(sent(1001, /Plagin nima\?/));
@@ -126,6 +126,39 @@ ok('Xaridlarim edits in place (back -> home / profile)');
   globalThis.__failEdit = false;
   assert.ok(log.some((l) => l.method === 'sendDocument' && l.params.chat_id === 1001), 'fallback: new message with the file');
   ok('Xaridlarim: plugin button edits the list message into the file; fallback to a new message');
+}
+
+// 3e. the catalog's back button returns to where the customer came from (the file card)
+{
+  const mine = (await db.userPaid(1001))[0];
+  clear();
+  await cbq(alice, `dm:${mine.id}`, { message_id: 130, chat: { id: 1001 }, text: 'list' });
+  const card = log.find((l) => l.method === 'editMessageMedia');
+  const toCat = card.params.reply_markup.inline_keyboard.flat().find((b) => /^pg:0/.test(b.callback_data));
+  assert.equal(toCat.callback_data, `pg:0:dm:${mine.id}`, 'file card links to the catalog with a return address');
+  clear();
+  await cbq(alice, toCat.callback_data, { message_id: 130, chat: { id: 1001 }, document: { file_id: 'f' } });
+  const cat2 = log.find((l) => l.method === 'sendMessage' && /katalogi/.test(l.params.text || ''));
+  const kb2 = cat2.params.reply_markup.inline_keyboard.flat();
+  assert.ok(kb2.some((b) => b.callback_data === `dm:${mine.id}` && /Orqaga/.test(b.text)), 'catalog back -> the file card');
+  assert.ok(!kb2.some((b) => b.callback_data === 'home'), 'not the main menu');
+  assert.ok(kb2.filter((b) => /^p:/.test(b.callback_data)).every((b) => b.callback_data.endsWith(`:dm:${mine.id}`)), 'product buttons keep the return address');
+  // product card inside that catalog: its back goes to the catalog page, which still remembers the origin
+  clear();
+  await cbq(alice, kb2.find((b) => /^p:/.test(b.callback_data)).callback_data, { message_id: 131, chat: { id: 1001 }, text: 'cat' });
+  const prod = log.find((l) => l.method === 'sendVideo');
+  assert.ok(prod.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === `pg:0:dm:${mine.id}`), 'product back keeps the chain');
+  // pagination keeps it too; forged return addresses are ignored
+  const nextBtn = kb2.find((b) => /^pg:1/.test(b.callback_data));
+  assert.equal(nextBtn.callback_data, `pg:1:dm:${mine.id}`);
+  clear();
+  await cbq(alice, 'pg:0:evil:payload', { message_id: 132, chat: { id: 1001 }, text: 'cat' });
+  assert.ok(log.find((l) => l.method === 'editMessageText').params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'home'), 'unknown return address -> main menu');
+  // coming back converts the catalog message into the file card again
+  clear();
+  await cbq(alice, `dm:${mine.id}`, { message_id: 133, chat: { id: 1001 }, text: 'catalog' });
+  assert.ok(log.some((l) => l.method === 'editMessageMedia' && l.params.message_id === 133), 'catalog message becomes the file card again');
+  ok('catalog opened from the file card returns to the file card (chain kept through pages and products)');
 }
 
 // 4. bob joins via alice's link -> alice notified

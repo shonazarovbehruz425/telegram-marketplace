@@ -187,7 +187,9 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> · <i>v${p.version}</i> · ${sizeMb} MB\n🆔 To'lov ID: <code>${order.public_id}</code>\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b>\n<blockquote>1. Zipni oching\n2. Ichidagi <code>INSTALL.md</code> yoki <code>README.md</code> ni o'qing\n3. Yoki shu faylni AI agentingizga ko'rsating</blockquote>`;
     if (link) text += `\n\n⬇️ <i>Havola 7 kun amal qiladi (10 martagacha).</i>`;
     const edit = opts.edit;
-    const nav = edit ? [{ text: '⬅️ Xaridlarim', callback_data: 'mb' }, { text: '📦 Katalog', callback_data: 'pg:0' }] : [{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '🧾 Xaridlarim', callback_data: 'my' }];
+    // the catalog's back button returns to this very file card (dm:<order>)
+    const toCatalog = { text: '📦 Katalog', callback_data: `pg:0:dm:${order.id}` };
+    const nav = edit ? [{ text: '⬅️ Xaridlarim', callback_data: 'mb' }, toCatalog] : [toCatalog, { text: '🧾 Xaridlarim', callback_data: 'my' }];
     const kb = { inline_keyboard: [...(link ? [[{ text: '⬇️ Yuklab olish', url: link }]] : []), nav] };
     let sent = false;
     if (p.size <= DOC_LIMIT) {
