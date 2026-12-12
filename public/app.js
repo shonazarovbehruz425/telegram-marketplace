@@ -44,66 +44,51 @@ function filtered() {
   const q = state.q.trim().toLowerCase();
   return state.products.filter((p) => (state.cat === 'Hammasi' || p.category === state.cat) && (!q || `${p.name} ${p.tagline} ${p.category}`.toLowerCase().includes(q)));
 }
-function featured() {
-  if (!state.products.length) return null;
-  const week = Math.floor(Date.now() / (7 * 864e5));
-  return state.products[week % state.products.length];
-}
+const hue = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+const avatar = (p) => `<span class="yt-av" style="background:hsl(${hue(p.category)} 75% 72%)">${esc((p.name.trim()[0] || 'P').toUpperCase())}</span>`;
 
-// ---------- components ----------
-function card(p) {
-  return `<article class="card glass" data-open="${esc(p.id)}">
-    <header class="card-h"><div class="thumb" style="background-image:url('${esc(p.poster)}')"></div>
-      <div class="t"><div class="row"><h3>${esc(p.name)}</h3><span class="tag y mono">v${esc(p.version)}</span></div><p class="sub tnum">${esc(p.category)} · ${mb(p.size)}</p></div></header>
-    <p class="desc">${esc(p.tagline)}</p>
-    <footer class="card-f">
-      ${p.owned ? `<div class="price">Sizniki<small>sotib olingan</small></div>` : `<div class="price tnum">⭐ ${fmt(p.price_stars)}<small>${fmt(p.price_uzs)} so'm</small></div>`}
-      ${p.owned ? `<button class="btn-mint btn-sm" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button>` : `<button class="btn-ink btn-sm" data-buy="${esc(p.id)}">Sotib olish</button>`}
-    </footer></article>`;
+// ---------- components (YouTube-style) ----------
+function thumb(p, { small = false } = {}) {
+  return `<div class="yt-thumb" data-vid="${esc(p.video)}">
+    <span class="bgb" style="background-image:url('${esc(p.poster)}')"></span><img src="${esc(p.poster)}" alt="" loading="lazy">
+    <span class="yt-play">${ic('play')}</span>
+    ${small ? '' : '<span class="yt-badge l">▶ NAMUNA</span>'}
+    ${p.owned ? '<span class="yt-badge r mint">✓ Sizniki</span>' : `<span class="yt-badge r tnum">⭐ ${fmt(p.price_stars)}</span>`}
+  </div>`;
+}
+function ytCard(p, { mine = false } = {}) {
+  return `<article class="yt" data-open="${esc(p.id)}">
+    ${thumb(p)}
+    <div class="yt-meta">${avatar(p)}
+      <div class="yt-txt"><h3>${esc(p.name)} - ${esc(p.tagline)}</h3>
+        <p class="tnum">${esc(p.category)} · v${esc(p.version)} · ${mb(p.size)}</p>
+        <p class="pr tnum">${p.owned ? 'Sotib olingan ✓' : `⭐ ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} so'm`}</p></div>
+      ${mine ? '' : p.owned ? `<button class="btn-mint btn-sm yt-act" data-dl="${p.orderId}" aria-label="Yuklab olish">${ic('down', 'sm')}</button>` : `<button class="btn-ink btn-sm yt-act" data-buy="${esc(p.id)}">Olish</button>`}
+    </div>
+    ${mine ? `<div class="mine-acts"><button class="btn-mint btn-block" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button><button class="btn-glass btn-block" data-send="${p.orderId}">${ic('send', 'sm')}Botga yuborish</button></div>` : ''}
+  </article>`;
+}
+function shortsCard(p) {
+  return `<article class="sh" data-open="${esc(p.id)}" style="background-image:url('${esc(p.poster)}')">
+    <span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">⭐ ${fmt(p.price_stars)}</span>`}
+    <div class="txt"><b>${esc(p.name)}</b><span>${esc(p.category)} · v${esc(p.version)}</span></div></article>`;
 }
 const emptyBox = (icon, title, text) => `<div class="empty glass">${ic(icon)}<b>${esc(title)}</b><span>${esc(text)}</span></div>`;
-const searchBar = () => `<form class="search glass-pill" id="sform" role="search" onsubmit="return false"><svg class="ic"><use href="#i-search"/></svg><input id="q" type="search" placeholder="Plagin, AI yoki kategoriya qidiring…" value="${esc(state.q)}" autocomplete="off" aria-label="Qidirish"><span class="tune">${ic('tune', 'sm')}</span></form>`;
+const searchBar = () => `<form class="search glass-pill" role="search" onsubmit="return false"><svg class="ic"><use href="#i-search"/></svg><input id="q" type="search" placeholder="Plagin, AI yoki kategoriya qidiring…" value="${esc(state.q)}" autocomplete="off" aria-label="Qidirish"></form>`;
 const chipsBar = () => `<nav class="chips" id="chips" aria-label="Kategoriyalar">${cats().map((c) => `<button data-cat="${esc(c)}" class="${c === state.cat ? 'on' : ''}">${esc(c)}</button>`).join('')}</nav>`;
-const listHtml = (items) => (items.length ? items.map(card).join('') : emptyBox('search-off', 'Hech narsa topilmadi', "Boshqa kalit so'z yoki kategoriya tanlab ko'ring."));
+const noResult = () => emptyBox('search-off', 'Hech narsa topilmadi', "Boshqa kalit so'z yoki kategoriya tanlab ko'ring.");
 
 // ---------- views ----------
-function viewHome() {
-  const f = featured(); const items = filtered();
-  const showFeat = f && !state.q.trim() && state.cat === 'Hammasi';
-  return `
-    <section class="hero">
-      <div><span class="chip glass-pill"><i class="dot"></i>YANGI: ${state.products.length} ta tayyor plagin</span></div>
-      <h1>Eng zo'r <span class="hl">plaginlar</span> bir joyda.</h1>
-      <p>AI video plaginlarini namuna videosi bilan ko'ring, keyin sotib oling. Fayl darhol botga keladi.</p>
-    </section>
-    ${searchBar()}${chipsBar()}
-    ${showFeat ? `<section class="sec"><div class="sec-h"><h2>Hafta tanlovi</h2><span>Tahririyat tavsiyasi</span></div>
-      <article class="card glass feat-card" data-open="${esc(f.id)}">
-        <header class="feat-top"><div class="dots"><i style="background:var(--ink)"></i><i style="background:var(--yellow)"></i><i style="background:var(--mint)"></i></div>
-          <div class="r"><span class="tag y mono">v${esc(f.version)}</span><span class="tag">${esc(f.category)}</span></div></header>
-        <div class="feat-img" style="background-image:url('${esc(f.poster)}')"><span class="play">${ic('play', 'fill')}</span></div>
-        <div><h3>${esc(f.name)}</h3><p>${esc(f.tagline)}</p></div>
-        <footer class="grid2">
-          ${f.owned ? `<button class="btn-mint btn-block" data-dl="${f.orderId}">${ic('down', 'sm')}Yuklab olish</button>` : `<button class="btn-ink btn-block tnum" data-buy="${esc(f.id)}">Sotib olish · ⭐${fmt(f.price_stars)}</button>`}
-          <button class="btn-glass btn-block" data-open="${esc(f.id)}">Demo ko'rish</button>
-        </footer></article></section>` : ''}
-    <section class="sec"><div class="sec-h"><h2>Mashhur plaginlar</h2><span class="tnum" id="cnt">${items.length} ta plagin</span></div>
-      <div class="list" id="plist">${listHtml(items.slice(0, state.q.trim() || state.cat !== 'Hammasi' ? 50 : 4))}</div>
-      ${!state.q.trim() && state.cat === 'Hammasi' && items.length > 4 ? `<button class="btn-glass btn-block" data-tab="catalog">Barchasini ko'rish (${items.length}) ${ic('grid', 'sm')}</button>` : ''}
-    </section>`;
+function listHtml(items) {
+  if (!items.length) return noResult();
+  return state.tab === 'catalog' ? `<div class="shorts">${items.map(shortsCard).join('')}</div>` : `<div class="feed">${items.map((p) => ytCard(p)).join('')}</div>`;
 }
-function viewCatalog() {
-  const items = filtered();
-  return `<section class="sec"><div class="sec-h"><h2>Katalog</h2><span class="tnum" id="cnt">${items.length} ta plagin</span></div></section>${searchBar()}${chipsBar()}<div class="list" id="plist">${listHtml(items)}</div>`;
-}
+const viewHome = () => `${searchBar()}${chipsBar()}<div id="plist">${listHtml(filtered())}</div>`;
+const viewCatalog = () => `<section class="sec"><div class="sec-h"><h2>Katalog</h2><span class="tnum" id="cnt">${filtered().length} ta plagin</span></div></section>${searchBar()}${chipsBar()}<div id="plist">${listHtml(filtered())}</div>`;
 function viewMine() {
   const items = owned();
   return `<section class="sec"><div class="sec-h"><h2>Xaridlarim</h2><span class="tnum">${items.length} ta</span></div></section>
-    <div class="list">${items.length ? items.map((p) => `<article class="card glass" data-open="${esc(p.id)}">
-      <header class="card-h"><div class="thumb" style="background-image:url('${esc(p.poster)}')"></div><div class="t"><div class="row"><h3>${esc(p.name)}</h3><span class="tag y mono">v${esc(p.version)}</span></div><p class="sub tnum">${esc(p.category)} · ${mb(p.size)}</p></div></header>
-      <footer class="grid2"><button class="btn-mint btn-block" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button><button class="btn-glass btn-block" data-send="${p.orderId}">${ic('send', 'sm')}Botga yuborish</button></footer></article>`).join('')
-      : emptyBox('bag', "Hali xaridlar yo'q", "Katalogdan namuna videolarni ko'rib tanlang.")}</div>
-    ${items.length ? '' : `<button class="btn-ink btn-block" data-tab="catalog">Katalogga o'tish</button>`}`;
+    ${items.length ? `<div class="feed">${items.map((p) => ytCard(p, { mine: true })).join('')}</div>` : `${emptyBox('bag', "Hali xaridlar yo'q", "Lentadan namuna videolarni ko'rib tanlang.")}<button class="btn-ink btn-block" data-tab="home">Lentaga o'tish</button>`}`;
 }
 function viewProfile() {
   const m = state.me; const r = m.referral || {};
@@ -125,25 +110,52 @@ function renderHeader() {
   $$('.dock button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.tab));
 }
 function render() {
+  stopPlay();
   const views = { home: viewHome, catalog: viewCatalog, mine: viewMine, profile: viewProfile };
   $('#main').innerHTML = state.loaded ? views[state.tab]() : '<div class="skel"></div><div class="skel"></div><div class="skel"></div>';
-  renderHeader();
-  wireDynamic();
+  renderHeader(); wireDynamic(); observeFeed();
 }
 function renderList() {
+  stopPlay();
   const items = filtered();
-  const limit = state.tab === 'home' && !state.q.trim() && state.cat === 'Hammasi' ? 4 : 50;
-  $('#plist').innerHTML = listHtml(items.slice(0, limit));
+  $('#plist').innerHTML = listHtml(items);
   const cnt = $('#cnt'); if (cnt) cnt.textContent = `${items.length} ta plagin`;
   const ch = $('#chips'); if (ch) ch.outerHTML = chipsBar();
+  observeFeed();
 }
 function wireDynamic() {
-  const q = $('#q');
-  if (q) q.addEventListener('input', (e) => { state.q = e.target.value; if (state.tab === 'home') render(), $('#q').focus(), $('#q').setSelectionRange(state.q.length, state.q.length); else renderList(); });
+  $('#q')?.addEventListener('input', (e) => { state.q = e.target.value; renderList(); });
   $('#getPhone')?.addEventListener('click', () => {
     if (!tg?.requestContact) return toast('Botda /profile orqali ulang', true);
     tg.requestContact((ok) => { if (ok) { toast('Raqam yuborildi'); setTimeout(() => refresh().catch(() => {}), 1500); } });
   });
+}
+
+// ---------- feed autoplay: the video that is mostly in view plays (muted), like a YouTube feed ----------
+let io = null; let playingEl = null;
+function stopPlay() {
+  if (!playingEl) return;
+  const v = playingEl.querySelector('video');
+  if (v) { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); }
+  playingEl.classList.remove('playing'); playingEl = null;
+}
+function startPlay(t) {
+  const v = document.createElement('video');
+  v.muted = true; v.loop = true; v.playsInline = true; v.autoplay = true; v.preload = 'auto'; v.src = t.dataset.vid;
+  t.appendChild(v); v.play().catch(() => {}); t.classList.add('playing'); playingEl = t;
+}
+function pickPlayer() {
+  let best = null; let br = 0.6;
+  for (const t of $$('#main .yt-thumb[data-vid]')) if ((t._ratio || 0) > br) { best = t; br = t._ratio; }
+  if (best === playingEl) return;
+  stopPlay(); if (best && !state.open) startPlay(best);
+}
+function observeFeed() {
+  io?.disconnect(); io = null;
+  if (navigator.connection?.saveData || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const thumbs = $$('#main .yt-thumb[data-vid]'); if (!thumbs.length) return;
+  io = new IntersectionObserver((entries) => { for (const e of entries) e.target._ratio = e.isIntersecting ? e.intersectionRatio : 0; pickPlayer(); }, { threshold: [0, 0.25, 0.5, 0.6, 0.75, 0.9, 1] });
+  thumbs.forEach((t) => io.observe(t));
 }
 
 function setTab(t) {
@@ -151,7 +163,7 @@ function setTab(t) {
   tg?.HapticFeedback?.selectionChanged();
 }
 
-// ---------- product sheet ----------
+// ---------- watch page (product sheet) ----------
 function buyBar(p) {
   const bar = $('#buybar');
   if (p.owned) {
@@ -162,13 +174,23 @@ function buyBar(p) {
 }
 function openProduct(id) {
   const p = state.products.find((x) => x.id === id); if (!p) return;
-  state.open = p;
-  $('#sTitle').textContent = p.name;
-  $('#sBody').innerHTML = `<div class="player"><video id="vid" playsinline loop muted controls preload="metadata" poster="${esc(p.poster)}" src="${esc(p.video)}"></video></div>
-    <div class="metas"><span class="tag y mono">v${esc(p.version)}</span><span class="tag">${esc(p.category)}</span><span class="tag mono">${mb(p.size)}</span>${p.owned ? '<span class="tag" style="background:var(--mint)">✓ Sizniki</span>' : ''}</div>
-    <div><h1>${esc(p.name)}</h1><p class="tagline">${esc(p.tagline)}</p></div>
-    ${p.description ? `<div class="panel glass"><h4>Tavsif</h4><p>${esc(p.description)}</p></div>` : ''}
-    ${p.features?.length ? `<div><h4 class="sec-h" style="font:800 14px/18px var(--f-head);text-transform:uppercase;letter-spacing:.5px;margin:0 0 8px">Nimalar bor</h4><ul class="feats">${p.features.map((f) => `<li><span class="ok">${ic('check', 'sm')}</span>${esc(f)}</li>`).join('')}</ul></div>` : ''}`;
+  stopPlay(); state.open = p;
+  const rel = state.products.filter((x) => x.id !== p.id && (x.category === p.category || true)).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
+  const desc = [p.description, ...(p.features?.length ? ['', ...p.features.map((f) => '✓ ' + f)] : [])].filter((x) => x !== undefined).join('\n');
+  $('#sBody').innerHTML = `<div class="watch">
+    <div class="player"><video id="vid" playsinline loop muted controls preload="metadata" poster="${esc(p.poster)}" src="${esc(p.video)}"></video></div>
+    <div class="pad">
+      <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${esc(p.category)} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ' · <b>✓ Sizniki</b>' : ''}</p>
+        <p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p></div>
+      <div class="acts">
+        ${p.owned ? `<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button><button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}Botga yuborish</button>`
+          : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">Sotib olish · ⭐ ${fmt(p.price_stars)}</button>`}
+        <button class="btn-glass" data-pshare="${esc(p.id)}">${ic('share', 'sm')}Ulashish</button>
+      </div>
+      <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${state.products.length} ta plagin · ${esc(p.category)}</span></div></div>
+      <div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">…ko'proq</div></div>
+      <div class="rel"><h4>Keyingi plaginlar</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(r.category)}</p><p class="pr tnum">${r.owned ? 'Sotib olingan ✓' : `⭐ ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
+    </div></div>`;
   buyBar(p);
   $('#sheet').hidden = false; $('#sBody').scrollTop = 0;
   const v = $('#vid'); v.muted = true; v.play().catch(() => {});
@@ -178,6 +200,7 @@ function closeSheet() {
   if ($('#sheet').hidden) return;
   const v = $('#vid'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
   $('#sheet').hidden = true; state.open = null; $('#pay').hidden = true; tg?.BackButton?.hide();
+  pickPlayer();
 }
 
 // ---------- payment ----------
@@ -254,7 +277,14 @@ document.addEventListener('click', async (e) => {
     try { await api('/api/send', { orderId: Number(x.dataset.send) }); toast('Fayl bot chatiga yuborildi'); } catch (err) { toast(err.message, true); }
     x.disabled = false; return;
   }
-  if ((x = t.closest('[data-cat]'))) { state.cat = x.dataset.cat; if (state.tab === 'home') render(); else renderList(); return; }
+  if ((x = t.closest('[data-pshare]'))) {
+    const link = state.bot ? `https://t.me/${state.bot}?start=p_${x.dataset.pshare}` : (state.me.referral?.link || '');
+    const p = state.products.find((q) => q.id === x.dataset.pshare);
+    const u = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`${p?.name || 'Plagin'} - namuna videoni ko'ring 🎬`)}`;
+    if (tg?.openTelegramLink) tg.openTelegramLink(u); else window.open(u, '_blank'); return;
+  }
+  if ((x = t.closest('[data-dbox]'))) { x.classList.toggle('open'); const m = x.querySelector('.more'); m.textContent = x.classList.contains('open') ? 'Kamroq' : "…ko'proq"; return; }
+  if ((x = t.closest('[data-cat]'))) { state.cat = x.dataset.cat; renderList(); return; }
   if ((x = t.closest('[data-tab]'))) { e.preventDefault(); setTab(x.dataset.tab); return; }
   if (t.closest('#back')) { closeSheet(); return; }
   if (t.closest('[data-copy]')) { try { await navigator.clipboard.writeText(state.me.referral?.link || ''); toast('Nusxalandi'); } catch { toast(state.me.referral?.link || ''); } return; }
@@ -265,7 +295,7 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-open]'))) { openProduct(x.dataset.open); }
 });
 tg?.BackButton?.onClick(closeSheet);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && state.loaded) refresh().catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopPlay(); else if (state.loaded) refresh().catch(() => {}); });
 
 // ---------- boot ----------
 (async () => {
