@@ -32,7 +32,7 @@ export function createBot({ db, tg, core, env }) {
     }
     const base = core.httpsUrl();
     if (base) rows.push([{ text: '🛒 Mini appda ochish', web_app: { url: `${base}/?p=${encodeURIComponent(p.id)}` } }]);
-    rows.push([{ text: '⬅️ Katalog', callback_data: 'pg:0' }]);
+    rows.push([{ text: '⬅️ Orqaga', callback_data: 'pg:0' }]);
     return { inline_keyboard: rows };
   }
 
@@ -50,6 +50,7 @@ export function createBot({ db, tg, core, env }) {
 
   function catalogPage(page, userId) {
     const all = core.products();
+    if (!all.length) return { text: '📦 Katalog hozircha bo\'sh. Tez orada yangi plaginlar qo\'shiladi.', markup: { inline_keyboard: [] } };
     const pages = Math.max(1, Math.ceil(all.length / PAGE));
     page = Math.min(Math.max(0, page), pages - 1);
     const slice = all.slice(page * PAGE, page * PAGE + PAGE);
@@ -72,8 +73,9 @@ export function createBot({ db, tg, core, env }) {
 
   async function sendPurchases(chatId, userId) {
     const paid = db.userPaid(userId);
-    if (!paid.length) return send(chatId, 'Sizda hali xaridlar yo\'q. /catalog');
+    if (!paid.length) return send(chatId, 'Sizda hali xaridlar yo\'q.', { reply_markup: { inline_keyboard: [[{ text: '📦 Katalog', callback_data: 'pg:0' }]] } });
     const rows = paid.map((o) => [{ text: `⬇️ ${core.product(o.product_id)?.name || o.product_id}`, callback_data: `dl:${o.id}` }]);
+    rows.push([{ text: '⬅️ Orqaga', callback_data: 'pg:0' }]);
     return send(chatId, `🧾 <b>Xaridlaringiz</b> (${paid.length})\nFaylni qayta olish uchun tanlang:`, { reply_markup: { inline_keyboard: rows } });
   }
 
@@ -248,14 +250,19 @@ export function createBot({ db, tg, core, env }) {
 
     if (cb.data === 'noop') return answer(cb.id);
     if (cb.data === 'my') { await answer(cb.id); return sendPurchases(chat, uid); }
+    const m = cb.message;
+    const deletable = !!(m && (m.video || m.invoice));
     if (kind === 'pg') {
       await answer(cb.id);
-      const msgId = cb.message?.message_id;
-      // list message may be a video card -> send new list; otherwise edit in place
-      if (cb.message?.text) return sendCatalog(chat, uid, Number(arg), msgId);
+      if (m?.text) return sendCatalog(chat, uid, Number(arg), m.message_id);
+      if (deletable) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
       return sendCatalog(chat, uid, Number(arg));
     }
-    if (kind === 'p') { await answer(cb.id); return showProduct(chat, uid, arg); }
+    if (kind === 'p') {
+      await answer(cb.id);
+      if (m && (m.text || deletable)) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
+      return showProduct(chat, uid, arg);
+    }
 
     if (kind === 'bs') {
       const p = core.product(arg);
@@ -274,7 +281,7 @@ export function createBot({ db, tg, core, env }) {
       if (!core.cardText()) return answer(cb.id, 'Karta orqali to\'lov hozircha yoqilmagan. Stars dan foydalaning.', true);
       if (db.paidOrderFor(uid, p.id)) return answer(cb.id, 'Siz allaqachon sotib olgansiz', true);
       await answer(cb.id);
-      return send(chat, core.cardInstructions(core.cardOrderFor(uid, p.id)));
+      return send(chat, core.cardInstructions(core.cardOrderFor(uid, p.id)), { reply_markup: { inline_keyboard: [[{ text: '⬅️ Orqaga', callback_data: `p:${p.id}` }]] } });
     }
     if (kind === 'dl') {
       const o = db.getOrder(Number(arg));

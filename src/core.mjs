@@ -100,7 +100,10 @@ export function createCore({ db, tg, env, root, r2 = null }) {
     };
   }
   const invoiceLink = (order) => tg.call('createInvoiceLink', invoiceParams(order));
-  const sendInvoice = (chatId, order) => tg.call('sendInvoice', { chat_id: chatId, ...invoiceParams(order) });
+  const sendInvoice = (chatId, order) => tg.call('sendInvoice', {
+    chat_id: chatId, ...invoiceParams(order),
+    reply_markup: { inline_keyboard: [[{ text: `⭐ ${order.amount} Stars to'lash`, pay: true }], [{ text: '⬅️ Orqaga', callback_data: `p:${order.product_id}` }]] },
+  });
 
   function cardOrderFor(userId, productId) {
     const p = product(productId);
@@ -125,7 +128,7 @@ export function createCore({ db, tg, env, root, r2 = null }) {
     const sizeMb = (p.size / 1048576).toFixed(1);
     let text = `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(p.name)}</b> v${p.version} (${sizeMb} MB)\n🔐 SHA-256: <code>${p.sha256.slice(0, 16)}…</code>\n\n<b>O'rnatish:</b> zipni oching va ichidagi <code>INSTALL.md</code> / <code>README.md</code> bo'yicha o'rnating (yoki shu fayllarni AI agentingizga ko'rsating).`;
     if (link) text += `\n\n⬇️ Yuklab olish havolasi 7 kun amal qiladi (10 martagacha).`;
-    const kb = link ? { inline_keyboard: [[{ text: '⬇️ Yuklab olish', url: link }]] } : undefined;
+    const kb = { inline_keyboard: [...(link ? [[{ text: '⬇️ Yuklab olish', url: link }]] : []), [{ text: '📦 Katalog', callback_data: 'pg:0' }, { text: '🧾 Xaridlarim', callback_data: 'my' }]] };
     let sent = false;
     if (p.size <= DOC_LIMIT) {
       const cacheKey = `pkg:${p.id}:${p.sha256}`;
