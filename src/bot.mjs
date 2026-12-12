@@ -349,8 +349,7 @@ export function createBot({ db, tg, core, env }) {
         }
         if (payload.startsWith('p_') && core.product(payload.slice(2))?.available) return showProduct(chat, uid, payload.slice(2));
         await sendStart(msg);
-        if (user.is_new && !user.phone) await askPhone(chat);
-        return;
+        return; // telefon raqam avtomatik so'ralmaydi (faqat profildagi tugma orqali ixtiyoriy)
       }
       if (cmd === 'catalog' || cmd === 'shop') return sendCatalog(chat, uid, 0);
       if (cmd === 'about') { const v = aboutView(); return send(chat, v.text, { reply_markup: v.markup }); }

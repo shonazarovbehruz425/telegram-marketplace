@@ -44,11 +44,11 @@ const alice = U(1001, 'Alice', 'alice');
 const bob = U(2002, 'Bob', 'bob');
 const admin = U(9001, 'Admin', 'boss');
 
-// 1. alice starts, is new -> welcome + phone prompt
+// 1. alice starts, is new -> welcome, NO phone prompt
 await msg(alice, '/start');
 assert.ok(sent(1001, /Salom/));
-assert.ok(log.some((l) => l.params.reply_markup?.keyboard?.[0]?.[0]?.request_contact), 'phone prompt shown');
-ok('/start welcomes and asks for phone');
+assert.ok(!log.some((l) => l.params.reply_markup?.keyboard?.[0]?.[0]?.request_contact), 'phone is never requested on /start');
+ok('/start welcomes and does not ask for phone');
 
 // 2. contact sharing: own contact saved, foreign contact refused
 clear();
