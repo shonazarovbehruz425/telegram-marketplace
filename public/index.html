@@ -13,6 +13,16 @@
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+    <linearGradient id="gStar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFE766"/><stop offset=".5" stop-color="#FFC81E"/><stop offset="1" stop-color="#F9A21B"/></linearGradient>
+    <linearGradient id="gStarHi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".75"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  </defs>
+  <!-- iOS-style star: golden gradient, rounded tips, darker amber rim, soft top highlight -->
+  <symbol id="i-appstar" viewBox="0 0 64 64">
+    <polygon points="32,12.5 37.58,25.81 51.97,27.01 41.04,36.44 44.34,50.49 32,43 19.66,50.49 22.96,36.44 12.03,27.01 26.42,25.81" fill="#F2940F" stroke="#F2940F" stroke-width="10" stroke-linejoin="round"/>
+    <polygon points="32,12.5 37.58,25.81 51.97,27.01 41.04,36.44 44.34,50.49 32,43 19.66,50.49 22.96,36.44 12.03,27.01 26.42,25.81" fill="url(#gStar)" stroke="url(#gStar)" stroke-width="6" stroke-linejoin="round"/>
+    <polygon points="32,17 36.2,26.6 46,27.4 38.9,33.6 33,32 27,33.6 18,27.4 27.8,26.6" fill="url(#gStarHi)" stroke="url(#gStarHi)" stroke-width="2" stroke-linejoin="round" opacity=".7"/>
+  </symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
   <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>

@@ -4,6 +4,8 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(n > 10485760 ? 0 : 1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+// Telegram Stars shown as the iOS-style star on every platform (the emoji looks different on Android / Windows)
+const STAR = '<svg class="star" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-appstar"/></svg>';
 const ic = (n, c = '') => `<svg class="ic ${c}"><use href="#i-${n}"/></svg>`;
 
 const initData = tg?.initData || '';
@@ -55,12 +57,12 @@ function thumb(p, { small = false } = {}) {
     <span class="bgb" style="background-image:url('${esc(p.poster)}')"></span><img src="${esc(p.poster)}" alt="" loading="lazy">
     <span class="yt-play">${ic('play')}</span>
     ${small ? '' : '<span class="yt-badge l">▶ NAMUNA</span>'}
-    ${p.owned ? '<span class="yt-badge r mint">✓ Sizniki</span>' : `<span class="yt-badge r tnum">⭐ ${fmt(p.price_stars)}</span>`}
+    ${p.owned ? '<span class="yt-badge r mint">✓ Sizniki</span>' : `<span class="yt-badge r tnum">${STAR} ${fmt(p.price_stars)}</span>`}
   </div>`;
 }
 function shortsCard(p) {
   return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="background-image:url('${esc(p.poster)}')">
-    <span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">⭐ ${fmt(p.price_stars)}</span>`}
+    <span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
     <div class="txt"><b>${esc(p.name)}</b><span>${esc(p.category)} · v${esc(p.version)}</span></div></article>`;
 }
 const emptyBox = (icon, title, text) => `<div class="empty glass">${ic(icon)}<b>${esc(title)}</b><span>${esc(text)}</span></div>`;
@@ -222,7 +224,7 @@ function buyBar(p) {
   if (p.owned) {
     bar.innerHTML = `<button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}Botga yuborish</button><button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button>`;
   } else {
-    bar.innerHTML = `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">Sotib olish<small>⭐ ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} so'm</small></span></button>`;
+    bar.innerHTML = `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">Sotib olish<small>${STAR} ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} so'm</small></span></button>`;
   }
 }
 function openProduct(id) {
@@ -238,12 +240,12 @@ function openProduct(id) {
         <p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p></div>
       <div class="acts">
         ${p.owned ? `<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}Yuklab olish</button><button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}Botga yuborish</button>`
-          : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">Sotib olish · ⭐ ${fmt(p.price_stars)}</button>`}
+          : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">Sotib olish · ${STAR} ${fmt(p.price_stars)}</button>`}
         <button class="btn-glass" data-pshare="${esc(p.id)}">${ic('share', 'sm')}Ulashish</button>
       </div>
       <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${state.products.length} ta plagin · ${esc(p.category)}</span></div></div>
       <div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">…ko'proq</div></div>
-      <div class="rel"><h4>Keyingi plaginlar</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(r.category)}</p><p class="pr tnum">${r.owned ? 'Sotib olingan ✓' : `⭐ ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
+      <div class="rel"><h4>Keyingi plaginlar</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(r.category)}</p><p class="pr tnum">${r.owned ? 'Sotib olingan ✓' : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
     </div></div>`;
   buyBar(p);
   $('#sheet').hidden = false; $('#sBody').scrollTop = 0;
@@ -263,7 +265,7 @@ function closeSheet() {
 function openPay(p) {
   const canBal = state.me.balance >= p.price_uzs;
   $('#payCard').innerHTML = `<h3>${esc(p.name)} · to'lov usuli</h3>
-    <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${ic('star', 'sm fill')} Telegram Stars</b><small>Telegram ichida to'lanadi, fayl darhol keladi</small></div><span class="amt tnum">⭐ ${fmt(p.price_stars)}</span></button>
+    <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} Telegram Stars</b><small>Telegram ichida to'lanadi, fayl darhol keladi</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>
     ${canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} Balans bilan</b><small>Balansingiz: ${fmt(state.me.balance)} so'm</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     ${state.payments.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} Karta orqali</b><small>Chek yuborasiz, admin tasdiqlaydi</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     <button class="btn-glass btn-block" data-payclose>Yopish</button>`;
