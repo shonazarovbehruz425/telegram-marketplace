@@ -68,6 +68,17 @@ assert.ok(sent(1001, new RegExp(`start=ref_${code}`)), 'referral link in profile
 assert.ok(sent(1001, /\+998901234567/));
 ok('/profile shows phone, balance and referral link');
 
+// 3b. "Xaridlarim" edits the current message instead of sending a new one
+clear();
+await cbq(alice, 'my', { message_id: 77, chat: { id: 1001 }, text: 'menu' });
+assert.ok(log.some((l) => l.method === 'editMessageText' && l.params.message_id === 77 && /Xaridlaringiz/.test(l.params.text)), 'edited in place');
+assert.ok(!log.some((l) => l.method === 'sendMessage'), 'no new message');
+assert.ok(log.find((l) => l.method === 'editMessageText').params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'home'));
+clear();
+await cbq(alice, 'my:pf', { message_id: 78, chat: { id: 1001 }, text: 'profile' });
+assert.ok(log.find((l) => l.method === 'editMessageText').params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'pf'), 'back goes to the profile');
+ok('Xaridlarim edits in place (back -> home / profile)');
+
 // 4. bob joins via alice's link -> alice notified
 clear();
 await msg(bob, `/start ref_${code}`);

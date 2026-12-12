@@ -82,12 +82,16 @@ export function createBot({ db, tg, core, env }) {
     return send(chatId, v.text, { reply_markup: v.markup });
   }
 
-  async function sendPurchases(chatId, userId) {
+  async function purchasesView(userId, back = 'home') {
     const paid = await db.userPaid(userId);
-    if (!paid.length) return send(chatId, 'Sizda hali xaridlar yo\'q.', { reply_markup: { inline_keyboard: [[{ text: '📦 Katalog', callback_data: 'pg:0' }], backRow('home')] } });
+    if (!paid.length) return { text: '🧾 <b>Xaridlaringiz</b>\n<i>Sizda hali xaridlar yo\'q.</i>', markup: { inline_keyboard: [[{ text: '📦 Katalog', callback_data: 'pg:0' }], backRow(back)] } };
     const rows = paid.map((o) => [{ text: `⬇️ ${core.product(o.product_id)?.name || o.product_id}`, callback_data: `dl:${o.id}` }]);
-    rows.push(backRow('pf'));
-    return send(chatId, `🧾 <b>Xaridlaringiz</b> · ${paid.length} ta\n<i>Faylni qayta olish uchun tanlang:</i>`, { reply_markup: { inline_keyboard: rows } });
+    rows.push(backRow(back));
+    return { text: `🧾 <b>Xaridlaringiz</b> · ${paid.length} ta\n<i>Faylni qayta olish uchun tanlang:</i>`, markup: { inline_keyboard: rows } };
+  }
+  async function sendPurchases(chatId, userId) {
+    const v = await purchasesView(userId);
+    return send(chatId, v.text, { reply_markup: v.markup });
   }
 
   // ---------- home / profile / referral ----------
@@ -121,7 +125,7 @@ export function createBot({ db, tg, core, env }) {
     const rows = [
       [{ text: p.phone ? '📱 Raqamni yangilash' : '📱 Raqamni ulashish', callback_data: 'ph' }],
       [{ text: '🔗 Do\'stlarga yuborish', url: `https://t.me/share/url?url=${enc(link)}&text=${enc('AI video plaginlar do\'koni 🎬 - namuna videolarni ko\'ring:')}` }],
-      [{ text: '🧾 Xaridlarim', callback_data: 'my' }, { text: '👥 Referallar / tarix', callback_data: 'refs' }],
+      [{ text: '🧾 Xaridlarim', callback_data: 'my:pf' }, { text: '👥 Referallar / tarix', callback_data: 'refs' }],
       backRow('home'),
     ];
     return { text, markup: { inline_keyboard: rows } };
@@ -387,7 +391,8 @@ export function createBot({ db, tg, core, env }) {
     if (cb.data === 'home') { await answer(cb.id); return editOrSend(cb, homeView(cb.from.first_name)); }
     if (cb.data === 'pf') { await answer(cb.id); return editOrSend(cb, await profileView(uid)); }
     if (cb.data === 'refs') { await answer(cb.id); return editOrSend(cb, await refsView(uid)); }
-    if (cb.data === 'my') { await answer(cb.id); return sendPurchases(chat, uid); }
+    // "Xaridlarim": edit the current message in place (from the profile it goes back to the profile)
+    if (cb.data === 'my' || cb.data === 'my:pf') { await answer(cb.id); return editOrSend(cb, await purchasesView(uid, cb.data === 'my:pf' ? 'pf' : 'home')); }
     if (cb.data === 'ph') { await answer(cb.id); return askPhone(chat); }
 
     if (kind === 'na') return answer(cb.id, 'Bu plagin hozir sotuvda yo\'q. Keyinroq qaytib ko\'ring.', true);
