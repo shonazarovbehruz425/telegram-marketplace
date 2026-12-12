@@ -124,10 +124,33 @@ export function createAdmin({ db, core, tg, env, root }) {
     ...(o.silent ? { disable_notification: true } : {}),
     ...(o.button ? { reply_markup: { inline_keyboard: [[{ text: o.button.text, url: o.button.url }]] } } : {}),
   });
+  // one pending attachment (photo | video | document); Telegram file_id is cached after the first delivery
+  let bcMedia = null;
+  const MEDIA = { photo: { method: 'sendPhoto', max: 10 * 1024 * 1024 }, video: { method: 'sendVideo', max: 48 * 1024 * 1024 }, document: { method: 'sendDocument', max: 48 * 1024 * 1024 } };
+  const mediaOk = (kind, b) => kind === 'photo'
+    ? (b[0] === 0xff && b[1] === 0xd8) || (b[0] === 0x89 && b.toString('latin1', 1, 4) === 'PNG') || (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP')
+    : kind === 'video' ? b.toString('latin1', 4, 8) === 'ftyp' || (b[0] === 0x1a && b[1] === 0x45) : b.length > 0;
+  const fileIdOf = (r) => r?.video?.file_id || r?.document?.file_id || r?.photo?.at(-1)?.file_id || r?.animation?.file_id || null;
   async function sendOne(id, o) {
     const extra = msgExtra(o);
-    let r = await core.tgSafe('sendMessage', { chat_id: id, text: o.text, parse_mode: 'HTML', ...extra });
-    if (!r) { const { reply_markup, ...rest } = extra; r = await core.tgSafe('sendMessage', { chat_id: id, text: o.text, ...rest, ...(reply_markup ? { reply_markup } : {}) }); } // bad HTML -> plain
+    const m = o.media;
+    if (!m) {
+      let r = await core.tgSafe('sendMessage', { chat_id: id, text: o.text, parse_mode: 'HTML', ...extra });
+      if (!r) { const { reply_markup, ...rest } = extra; r = await core.tgSafe('sendMessage', { chat_id: id, text: o.text, ...rest, ...(reply_markup ? { reply_markup } : {}) }); } // bad HTML -> plain
+      return r;
+    }
+    const { link_preview_options, reply_markup, ...base } = extra;
+    const cap = o.text.length <= 1024;
+    const go = async (html) => {
+      const params = { chat_id: id, [m.kind]: m.fileId || undefined, ...base, ...(m.kind === 'video' ? { supports_streaming: true } : {}),
+        ...(cap ? { ...(o.text ? { caption: o.text, ...(html ? { parse_mode: 'HTML' } : {}) } : {}), ...(reply_markup ? { reply_markup } : {}) } : {}) };
+      const files = m.fileId ? null : { [m.kind]: { buffer: m.buffer, filename: m.filename } };
+      const r = await core.tgSafe(MEDIA[m.kind].method, params, files);
+      if (r && !m.fileId) m.fileId = fileIdOf(r);
+      return r;
+    };
+    const r = (await go(true)) || (await go(false));
+    if (r && !cap) return sendOne(id, { ...o, media: null }); // long text: separate message (carries the button)
     return r;
   }
   async function startBroadcast(o) {
@@ -141,7 +164,8 @@ export function createAdmin({ db, core, tg, env, root }) {
         await new Promise((ok) => setTimeout(ok, 45));
       }
       bc.running = false;
-      const h = [{ at: bc.startedAt, seg: o.seg, total: bc.total, sent: bc.sent, failed: bc.failed, cancelled: bc.cancelled, text: o.text.slice(0, 160) }, ...loadHist()].slice(0, 10);
+      if (o.media && bcMedia === o.media) bcMedia = null;
+      const h = [{ at: bc.startedAt, seg: o.seg, total: bc.total, sent: bc.sent, failed: bc.failed, cancelled: bc.cancelled, media: o.media?.kind || null, text: o.text.slice(0, 160) }, ...loadHist()].slice(0, 10);
       await db.setSetting('bc_history', JSON.stringify(h)).catch(() => {});
     })().catch((e) => { console.error('[broadcast]', e); bc.running = false; });
     return true;
@@ -342,11 +366,25 @@ export function createAdmin({ db, core, tg, env, root }) {
       const [all, buyers, nobuyers] = await Promise.all(SEGS.map((s) => db.audienceIds(s).then((a) => a.length)));
       return json(res, 200, { all, buyers, nobuyers });
     }
+    if (route === 'PUT /broadcast/media') {
+      const kind = url.searchParams.get('kind');
+      if (!MEDIA[kind]) return json(res, 400, { error: 'Tur noto\'g\'ri' });
+      const size = Number(req.headers['content-length']);
+      if (!(size > 0) || size > MEDIA[kind].max) return json(res, 413, { error: `Fayl hajmi chegaradan oshdi (${MEDIA[kind].max >> 20} MB gacha)` });
+      const chunks = []; let n = 0;
+      for await (const c of req) { n += c.length; if (n > MEDIA[kind].max) return json(res, 413, { error: 'Fayl juda katta' }); chunks.push(c); }
+      const buffer = Buffer.concat(chunks);
+      if (!mediaOk(kind, buffer)) return json(res, 400, { error: kind === 'photo' ? 'Rasm JPG, PNG yoki WEBP bo\'lsin' : kind === 'video' ? 'Video MP4 yoki WEBM bo\'lsin' : 'Fayl bo\'sh' });
+      const filename = (url.searchParams.get('name') || 'file').replace(/[^\w.\- ]+/g, '_').slice(-80) || 'file';
+      bcMedia = { kind, buffer, filename, fileId: null, size: n };
+      return json(res, 200, { ok: true, kind, size: n, filename });
+    }
+    if (route === 'POST /broadcast/media/clear') { bcMedia = null; return json(res, 200, { ok: true }); }
     if (route === 'POST /broadcast/cancel') { bc.cancelled = true; return json(res, 200, { ok: true }); }
     if (route === 'POST /broadcast' || route === 'POST /broadcast/test') {
       const b = await readJson(req);
       const text = String(b.text || '').trim();
-      if (!text || text.length > 4000) return json(res, 400, { error: 'Matn 1-4000 belgi bo\'lsin' });
+      if ((!text && !(b.media && bcMedia)) || text.length > 4000) return json(res, 400, { error: 'Matn 1-4000 belgi bo\'lsin (yoki fayl biriktiring)' });
       const seg = SEGS.includes(b.seg) ? b.seg : 'all';
       let button = null;
       const bt = String(b.btnText || '').trim(), bu = String(b.btnUrl || '').trim();
@@ -355,7 +393,8 @@ export function createAdmin({ db, core, tg, env, root }) {
         if (!/^https:\/\/[^\s]{3,500}$/i.test(bu)) return json(res, 400, { error: 'Tugma havolasi https:// bilan boshlansin' });
         button = { text: bt, url: bu };
       }
-      const o = { text, seg, button, silent: !!b.silent };
+      const useMedia = !!b.media && !!bcMedia;
+      const o = { text, seg, button, silent: !!b.silent, media: useMedia ? bcMedia : null };
       if (route.endsWith('/test')) {
         const to = core.adminIds(); let n = 0;
         for (const id of to) if (await sendOne(id, o)) n++;

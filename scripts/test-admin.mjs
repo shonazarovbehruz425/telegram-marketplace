@@ -23,6 +23,7 @@ const tg = { token: '1:test', call: async (method, params = {}, files) => {
   calls.push({ method, params, files });
   if (method === 'getMe') return { username: 'testbot' };
   if (method === 'sendDocument') return { document: { file_id: 'd' } };
+  if (method === 'sendPhoto') return { photo: [{ file_id: 'small' }, { file_id: 'big' }] };
   if (method === 'getFile') return { file_path: 'photos/x.jpg' };
   return { message_id: 1 };
 } };
@@ -186,6 +187,29 @@ await new Promise((res) => setTimeout(res, 400));
 const bm = calls.find((c) => c.method === 'sendMessage' && c.params.text === 'Tugmali');
 if (bm) { assert.equal(bm.params.reply_markup.inline_keyboard[0][0].url, 'https://t.me/bot'); assert.equal(bm.params.disable_notification, true); }
 ok('dashboard and broadcast (audience, button, silent, history)');
+
+// broadcast with attachment
+const putMedia = (kind, body, name = 'a.jpg') => fetch(`${url}/telegram-plugin/api/broadcast/media?kind=${kind}&name=${name}`, { method: 'PUT', headers: { cookie, 'x-admin': '1' }, body });
+assert.equal((await putMedia('photo', Buffer.from('not an image at all'))).status, 400);
+assert.equal((await putMedia('exe', Buffer.from('x'))).status, 400);
+assert.equal((await fetch(`${url}/telegram-plugin/api/broadcast/media?kind=photo`, { method: 'PUT', headers: { 'x-admin': '1' }, body: Buffer.from([0xff, 0xd8, 0xff]) })).status, 401);
+const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64)]);
+assert.equal((await putMedia('photo', jpg)).status, 200);
+await new Promise((res) => setTimeout(res, 300));
+calls.length = 0;
+assert.equal((await call('/broadcast', { text: 'Rasmli xabar', media: true, btnText: 'Ochish', btnUrl: 'https://t.me/bot' })).status, 200);
+await new Promise((res) => setTimeout(res, 500));
+const ph = calls.filter((c) => c.method === 'sendPhoto');
+assert.ok(ph.length >= 2, 'photo sent to every recipient');
+assert.equal(ph[0].params.caption, 'Rasmli xabar'); assert.equal(ph[0].params.reply_markup.inline_keyboard[0][0].text, 'Ochish');
+assert.ok(ph[0].files?.photo?.buffer, 'first send uploads the bytes'); assert.equal(ph[1].params.photo, 'big'); assert.equal(ph[1].files, null, 'then the cached file_id is reused');
+assert.equal((await call('/broadcast', { text: '', media: true })).status, 400, 'attachment is cleared after sending');
+assert.equal((await putMedia('photo', jpg)).status, 200);
+calls.length = 0;
+await call('/broadcast', { text: 'L'.repeat(1100), media: true });
+await new Promise((res) => setTimeout(res, 500));
+assert.ok(calls.some((c) => c.method === 'sendPhoto' && !c.params.caption) && calls.some((c) => c.method === 'sendMessage' && c.params.text.length === 1100), 'long text goes as a separate message');
+ok('broadcast attachments (validation, caption, file_id reuse, long text split)');
 
 // ---------- product management: upload, create, edit, delete ----------
 {

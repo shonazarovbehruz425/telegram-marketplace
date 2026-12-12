@@ -527,13 +527,14 @@ async function broadcast(el) {
   el.innerHTML = `<form id="bform" class="two"><div class="card"><div class="card-h"><h3>Yangi xabar</h3><span class="muted" id="bAud"></span></div>
     <div class="chips" id="bSeg" style="margin-bottom:12px">${Object.entries(BC_SEG).map(([k, v], i) => `<button type="button" class="${i ? "" : "on"}" data-bseg="${k}">${v} <b>${fmt(aud[k])}</b></button>`).join('')}</div>
     <div class="fmt-bar"><button type="button" class="btn sm" data-fmt="b" title="Qalin"><b>B</b></button><button type="button" class="btn sm" data-fmt="i" title="Qiya"><i>I</i></button><button type="button" class="btn sm" data-fmt="u" title="Tagiga chizilgan"><u>U</u></button><button type="button" class="btn sm" data-fmt="s" title="O'chirilgan"><s>S</s></button><button type="button" class="btn sm" data-fmt="blockquote">❝ Iqtibos</button><button type="button" class="btn sm" data-fmt="code">&lt;/&gt;</button><button type="button" class="btn sm" data-fmt="tg-spoiler">Spoyler</button><button type="button" class="btn sm" data-bemoji>😊</button><select id="bTpl" class="btn sm" style="margin-left:auto"><option value="">Shablon…</option>${BC_TPL.map((t, i) => `<option value="${i}">${t[0]}</option>`).join('')}</select></div>
-    <textarea name="text" id="bText" style="min-height:200px" maxlength="4000" placeholder="Xabar matni…" required></textarea>
+    <textarea name="text" id="bText" style="min-height:200px" maxlength="4000" placeholder="Xabar matni…"></textarea>
+    <div class="bc-media"><label class="drop"><input type="file" id="bFile" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.pdf,.zip,.txt,.doc,.docx,.xlsx,.mp3,.json" hidden>${ic('plus')}<span id="bFileNm">Rasm, video yoki fayl biriktirish <em class="muted">(ixtiyoriy · rasm 10 MB, video/fayl 48 MB gacha)</em></span></label><div class="bc-mrow" id="bMRow" hidden><span class="muted" id="bMInfo"></span><label class="bc-silent" id="bAsDocL" style="margin:0"><input type="checkbox" id="bAsDoc"> Fayl sifatida (siqmasdan)</label><button type="button" class="btn sm danger" id="bMDel">Olib tashlash</button></div><div class="prog hidden" id="bMProg"><i></i></div></div>
     <div class="bc-btn"><span class="muted">Havola tugmasi <em>(ixtiyoriy)</em></span><div class="grid2"><input name="btnText" id="bBtnT" maxlength="32" placeholder="Tugma matni, masalan: Ochish"><input name="btnUrl" id="bBtnU" placeholder="https://t.me/youtube_pluginBot"></div></div>
     <label class="bc-silent"><input type="checkbox" name="silent" id="bSilent"> Ovozsiz yuborish <em class="muted">(bildirishnoma tovushisiz)</em></label>
     <div class="row-act" style="justify-content:space-between;margin-top:12px"><span class="muted" id="bCount">0 / 4000</span><span class="row-act"><button type="button" class="btn" id="bTest">${ic('send')}O'zimga test</button><button class="btn primary" id="bSend">${ic('send')}Yuborish</button></span></div>
     <div id="bProg" hidden><div class="prog"><i id="bBar" style="width:0"></i></div><div class="row-act" style="justify-content:space-between;margin-top:8px"><p class="muted" id="bStat" style="margin:0"></p><button type="button" class="btn sm danger" id="bCancel" hidden>To'xtatish</button></div></div>
     <div id="bHist"></div></div>
-    <div><div class="muted" style="margin:0 0 8px;font-weight:600">Telegramdagi ko'rinishi</div><div class="bubble-wrap"><div class="bubble" id="bPrev"><i class="dim">Matn shu yerda ko'rinadi…</i></div><div class="bubble-btn" id="bPrevBtn" hidden></div><div class="bubble-meta muted" id="bPrevMeta"></div></div></div></form>`;
+    <div><div class="muted" style="margin:0 0 8px;font-weight:600">Telegramdagi ko'rinishi</div><div class="bubble-wrap"><div id="bPrevMedia"></div><div class="bubble" id="bPrev"><i class="dim">Matn shu yerda ko'rinadi…</i></div><div class="bubble-btn" id="bPrevBtn" hidden></div><div class="bubble-meta muted" id="bPrevMeta"></div></div></div></form>`;
   const t = $('#bText'); let seg = 'all';
   const upd = () => {
     $('#bCount').textContent = `${t.value.length} / 4000`;
@@ -547,11 +548,40 @@ async function broadcast(el) {
   $('#bTpl').addEventListener('change', (e) => { if (e.target.value === '') return; if (!t.value.trim() || confirm('Joriy matn almashtirilsinmi?')) { t.value = BC_TPL[Number(e.target.value)][1]; upd(); } e.target.value = ''; });
   el.querySelector('[data-bemoji]').addEventListener('click', () => { const em = ['🔥', '🎁', '✅', '🚀', '⭐', '📣', '💡', '🎬', '👇', '❤️']; const i = (el._em = ((el._em ?? -1) + 1) % em.length); t.setRangeText(em[i], t.selectionStart, t.selectionEnd, 'end'); upd(); t.focus(); });
   $('#bTest').addEventListener('click', async () => {
-    if (!t.value.trim()) return toast('Avval matn yozing', true);
+    if (!t.value.trim() && !(bMedia && bMedia.ready)) return toast('Avval matn yozing yoki fayl biriktiring', true);
     const r = await act(() => api('/broadcast/test', bcPayload()), 'Test o\'zingizga yuborildi'); void r;
   });
   $('#bCancel').addEventListener('click', async () => { await act(() => api('/broadcast/cancel', {}), "To'xtatilmoqda…"); });
-  const bcPayload = () => ({ text: t.value, seg, btnText: $('#bBtnT').value, btnUrl: $('#bBtnU').value, silent: $('#bSilent').checked });
+  const bcPayload = () => ({ text: t.value, seg, btnText: $('#bBtnT').value, btnUrl: $('#bBtnU').value, silent: $('#bSilent').checked, media: !!(bMedia && bMedia.ready) });
+  // ----- attachment -----
+  let bMedia = null; let bUrl = null;
+  const kindFor = (f, asDoc) => asDoc ? 'document' : /^image\/(jpeg|png|webp)$/.test(f.type) ? 'photo' : /^video\/(mp4|webm|quicktime)$/.test(f.type) ? 'video' : 'document';
+  const KL = { photo: 'Rasm', video: 'Video', document: 'Fayl' };
+  const showMedia = () => {
+    const box = $('#bPrevMedia'); box.innerHTML = '';
+    $('#bMRow').hidden = !bMedia;
+    if (!bMedia) { $('#bFileNm').firstChild.textContent = 'Rasm, video yoki fayl biriktirish '; return; }
+    $('#bMInfo').textContent = `${KL[bMedia.kind]} · ${bMedia.file.name} · ${(bMedia.file.size / 1048576).toFixed(1)} MB${bMedia.ready ? ' · tayyor ✓' : ' · yuklanmoqda…'}`;
+    $('#bAsDocL').hidden = !/^(image|video)\//.test(bMedia.file.type);
+    if (bMedia.kind === 'photo') box.innerHTML = `<img class="bmedia" src="${bUrl}" alt="">`;
+    else if (bMedia.kind === 'video') box.innerHTML = `<video class="bmedia" src="${bUrl}" controls playsinline preload="metadata"></video>`;
+    else box.innerHTML = `<div class="bmedia bdoc">${ic('box')}<span>${esc(bMedia.file.name)}</span></div>`;
+  };
+  const uploadMedia = async () => {
+    if (!bMedia) return; const m = bMedia; m.ready = false; showMedia();
+    const pg = $('#bMProg'); pg.classList.remove('hidden'); const bar = pg.querySelector('i'); bar.style.width = '0';
+    $('#bSend').disabled = true;
+    try { await xhrPut(`${BASE}/api/broadcast/media?kind=${m.kind}&name=${encodeURIComponent(m.file.name)}`, m.file, (r) => { bar.style.width = Math.round(r * 100) + '%'; }, { 'x-admin': '1' }); if (bMedia === m) m.ready = true; }
+    catch (e) { toast(e.message, true); if (bMedia === m) { bMedia = null; $('#bFile').value = ''; } }
+    pg.classList.add('hidden'); $('#bSend').disabled = false; showMedia(); upd();
+  };
+  $('#bFile').addEventListener('change', (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    if (bUrl) URL.revokeObjectURL(bUrl); bUrl = URL.createObjectURL(f);
+    $('#bAsDoc').checked = false; bMedia = { file: f, kind: kindFor(f, false), ready: false }; uploadMedia();
+  });
+  $('#bAsDoc').addEventListener('change', (e) => { if (!bMedia) return; bMedia.kind = kindFor(bMedia.file, e.target.checked); uploadMedia(); });
+  $('#bMDel').addEventListener('click', async () => { bMedia = null; $('#bFile').value = ''; showMedia(); upd(); await api('/broadcast/media/clear', {}).catch(() => {}); });
   el._payload = bcPayload; el._seg = () => seg; el._aud = aud;
   upd();
   clearInterval(bcTimer);
@@ -561,7 +591,7 @@ async function broadcast(el) {
 }
 function renderBcHistory(h) {
   const el = $('#bHist'); if (!el) return;
-  el.innerHTML = h.length ? `<h4 style="margin:22px 0 8px">Oxirgi yuborilganlar</h4>${h.map((x) => `<div class="bc-h"><div class="bc-ht">${esc(x.text)}</div><div class="muted">${new Date(x.at).toLocaleString('uz-UZ')} · ${BC_SEG[x.seg] || ''} · ${x.sent}/${x.total} yuborildi${x.failed ? ` · ${x.failed} xato` : ''}${x.cancelled ? ' · to\'xtatilgan' : ''}</div></div>`).join('')}` : '';
+  el.innerHTML = h.length ? `<h4 style="margin:22px 0 8px">Oxirgi yuborilganlar</h4>${h.map((x) => `<div class="bc-h"><div class="bc-ht">${esc(x.text) || '(faqat fayl)'}</div><div class="muted">${x.media ? { photo: '🖼 rasm', video: '🎬 video', document: '📎 fayl' }[x.media] + ' · ' : ''}${new Date(x.at).toLocaleString('uz-UZ')} · ${BC_SEG[x.seg] || ''} · ${x.sent}/${x.total} yuborildi${x.failed ? ` · ${x.failed} xato` : ''}${x.cancelled ? ' · to\'xtatilgan' : ''}</div></div>`).join('')}` : '';
 }
 async function watchBroadcast() {
   clearInterval(bcTimer);
@@ -672,7 +702,7 @@ document.addEventListener('submit', async (e) => {
   } else if (f.id === 'bform') {
     const seg = $('#bSeg .on')?.dataset.bseg || 'all';
     if (!(await confirmDlg('Xabar yuborilsinmi?', `${BC_SEG[seg]} yuboriladi (${$('#bAud').textContent}). Bekor qilib bo'lmaydi - avval "O'zimga test" bilan tekshiring.`, 'Yuborish'))) return;
-    if (await act(() => api('/broadcast', { text: fd.text, seg, btnText: fd.btnText, btnUrl: fd.btnUrl, silent: !!f.silent.checked }), 'Yuborish boshlandi')) watchBroadcast();
+    if (await act(() => api('/broadcast', { text: fd.text, media: $('#bMRow') && !$('#bMRow').hidden && !$('#bSend').disabled, seg, btnText: fd.btnText, btnUrl: fd.btnUrl, silent: !!f.silent.checked }), 'Yuborish boshlandi')) watchBroadcast();
   }
 });
 
