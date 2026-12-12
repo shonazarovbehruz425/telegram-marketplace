@@ -242,6 +242,7 @@ function render(quiet = false) {
   if (first) { state.rendered = true; restart(main, 'page-in'); }
   renderHeader(); wireDynamic(); settleImages();
   if (y) window.scrollTo(0, y);
+  schedAutoplay(500);
 }
 function renderList(quiet = false) {
   stopPreview();
@@ -250,6 +251,7 @@ function renderList(quiet = false) {
   const lh = listHtml(items); const pl = $('#plist');
   if (!(quiet && pl.dataset.h === lh)) { pl.innerHTML = lh; pl.dataset.h = lh; settleImages(); }
   const cnt = $('#cnt'); if (cnt) cnt.textContent = `${items.length} ta plagin`;
+  schedAutoplay(500);
   const ch = $('#chips'); if (ch) { const cb = chipsBar(); if (ch.dataset.h !== cb) { const x = ch.scrollLeft; ch.outerHTML = cb; $('#chips').scrollLeft = x; $('#chips').dataset.h = cb; } }
 }
 function wireDynamic() {
@@ -283,6 +285,25 @@ function startPreview(card) {
   pvIO.observe(card);
 }
 document.addEventListener('pointerdown', (e) => { const c = e.target.closest('.sh[data-vid]'); if (c) startPreview(c); }, { passive: true });
+// YouTube-style autoplay while scrolling: the card nearest the middle of the visible area plays (muted), the rest stay still
+let apTimer = 0;
+function pickAutoplay() {
+  if (state.tab !== 'catalog' || state.open || document.hidden || navigator.connection?.saveData || !$('#pay')?.hidden) return stopPreview();
+  const top = 64, bottom = innerHeight - 96, mid = (top + bottom) / 2;   // sticky header and floating dock hide the edges
+  let best = null, bd = 1e9;
+  for (const c of document.querySelectorAll('#plist .sh[data-vid]')) {
+    const r = c.getBoundingClientRect();
+    const vis = Math.min(r.bottom, bottom) - Math.max(r.top, top);
+    if (vis < r.height * 0.7) continue;
+    const d = Math.abs((r.top + r.bottom) / 2 - mid);
+    if (d < bd - 6) { best = c; bd = d; }   // ties (two cards in one row) keep the left one
+  }
+  if (!best) return stopPreview();
+  if (pv?.card !== best) startPreview(best);
+}
+const schedAutoplay = (ms = 260) => { clearTimeout(apTimer); apTimer = setTimeout(pickAutoplay, ms); };
+addEventListener('scroll', () => schedAutoplay(), { passive: true });
+document.addEventListener('visibilitychange', () => (document.hidden ? stopPreview() : schedAutoplay(400)));
 document.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse') { const c = e.target.closest('.sh[data-vid]'); if (c) startPreview(c); } }, { passive: true });
 
 // ---------- custom video player for the Mini App ----------
@@ -411,7 +432,7 @@ function closeSheet() {
   if ($('#sheet').hidden || $('#sheet').classList.contains('closing')) return;
   const v = $('#vid'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
   if (document.fullscreenElement) document.exitFullscreen?.();
-  hideAnimated($('#sheet')); document.body.classList.remove('lock'); state.open = null; closePay(); tg?.BackButton?.hide();
+  hideAnimated($('#sheet')); document.body.classList.remove('lock'); state.open = null; closePay(); tg?.BackButton?.hide(); schedAutoplay(600);
 }
 
 // ---------- payment ----------
