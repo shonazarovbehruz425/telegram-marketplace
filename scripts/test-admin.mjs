@@ -305,6 +305,29 @@ ok('dashboard and broadcast (audience, button, silent, history)');
   ok('promo codes: admin CRUD, validation, redeem (stars + so\'m), limits, window, audience, history, brute-force guard');
 }
 
+// ---------- where a balance came from (admin user list / drawer) ----------
+{
+  await db.touchUser({ id: 9400, first_name: 'Src' });
+  const sources = async () => (await call('/users?q=9400')).body.rows[0].src;
+  assert.deepEqual(await sources(), { uzs: [], stars: [] }, 'empty accounts show nothing');
+  await call('/users/9400/balance', { delta: 40, cur: 'XTR', note: 'sovga' });              // admin gift
+  await conn.query(`INSERT INTO promo_codes (code, stars, uzs) VALUES ('SRCTEST', 25, 7000) ON CONFLICT DO NOTHING`);
+  assert.ok((await db.redeemPromo(9400, 'SRCTEST')).stars === 25);                          // promo code
+  await db.topupStars(9400, 100, 'ch_src_1');                                                // real Telegram payment
+  await call('/users/9400/balance', { delta: 300000, note: 'Click', paid: true });          // card transfer marked as paid -> NOT "admin"
+  await call('/users/9400/balance', { delta: 5000, note: 'sovga' });                         // plain gift
+  let src = await sources();
+  const kinds = (l) => Object.fromEntries(l.map((x) => [x.k, x.n]));
+  assert.deepEqual(kinds(src.stars), { pay: 100, promo: 25, admin: 40 }, 'Stars: top-up = payment, promo, gift');
+  assert.deepEqual(kinds(src.uzs), { pay: 300000, promo: 7000, admin: 5000 }, "so'm: card transfer marked paid counts as payment, not as admin");
+  assert.equal(src.stars[0].k, 'pay', 'biggest source first');
+  // spending uses the oldest money first, so what is LEFT comes from the newest credits
+  const p0 = core.products().find((p) => p.available && p.price_stars <= 150 && p.price_stars >= 100);
+  if (p0) { assert.ok(!(await db.payWithStarsBalance(9400, p0.id, p0.price_stars)).error); src = await sources(); assert.equal(Object.values(kinds(src.stars)).reduce((a, b) => a + b, 0), 165 - p0.price_stars, 'attribution adds up to the balance'); assert.ok(!kinds(src.stars).admin, 'the oldest money (gift) was spent first'); }
+  const det = (await call('/users/9400')).body; assert.ok(det.src && det.src.uzs.length === 3);
+  ok('balance sources: payment / promo / admin gift told apart, marked card transfers count as payment, newest credits keep the balance');
+}
+
 // ---------- analytics: events from the Mini App + server-side purchases ----------
 {
   const mini = async (p, body, who) => { const r = await fetch(`${url}${p}`, { method: 'POST', headers: { 'x-dev-user': String(who), 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };

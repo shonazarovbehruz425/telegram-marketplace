@@ -625,6 +625,30 @@ export async function createDb(conn) {
         products: n(products).map((p) => ({ ...p, paid: num(paidBy.find((x) => x.id === p.id)?.n), bot: num(botOpens.find((x) => x.id === p.id)?.n) })),
       };
     },
+    // Where the money on a customer's accounts came from. The CURRENT balance is attributed to the most recent credits
+    // (money received first is spent first). pay = Telegram Stars top-up or an admin credit marked "paid by card transfer".
+    async balanceSources(ids) {
+      if (!ids.length) return {};
+      const bal = await query('SELECT telegram_id, balance_uzs, balance_stars FROM users WHERE telegram_id = ANY($1::bigint[])', [ids]);
+      const tx = await query(`SELECT user_id, currency, delta, type, paid_real FROM balance_tx WHERE user_id = ANY($1::bigint[]) AND delta > 0 ORDER BY id DESC`, [ids]);
+      const kind = (t) => (t.type === 'topup' || (t.type === 'admin' && t.paid_real) ? 'pay' : t.type === 'promo' ? 'promo' : t.type === 'admin' ? 'admin' : t.type === 'referral' ? 'referral' : t.type === 'refund' ? 'refund' : 'other');
+      const out = {};
+      for (const u of bal) {
+        const one = (cur, left) => {
+          const m = new Map();
+          for (const t of tx) {
+            if (left <= 0) break;
+            if (t.user_id !== u.telegram_id || t.currency !== cur) continue;
+            const take = Math.min(left, Number(t.delta)); left -= take;
+            m.set(kind(t), (m.get(kind(t)) || 0) + take);
+          }
+          if (left > 0) m.set('other', (m.get('other') || 0) + left);
+          return [...m].map(([k, n]) => ({ k, n })).sort((a, b) => b.n - a.n);
+        };
+        out[u.telegram_id] = { uzs: one('UZS', Number(u.balance_uzs) || 0), stars: one('XTR', Number(u.balance_stars) || 0) };
+      }
+      return out;
+    },
     async adminUsers({ q = '', limit = 25, offset = 0 }) {
       const s = String(q).trim();
       let where = 'TRUE';
@@ -643,6 +667,8 @@ export async function createDb(conn) {
         for (const k of ['referrals_count', 'referral_earned', 'purchases_count', 'balance_uzs', 'balance_stars']) r[k] = Number(r[k]) || 0;
         r.created_at = Math.floor(new Date(r.created_at).getTime() / 1000);
       }
+      const src = await api.balanceSources(rows.map((r) => r.telegram_id));
+      for (const r of rows) r.src = src[r.telegram_id] || { uzs: [], stars: [] };
       return { rows, total };
     },
     async adminUserDetail(id) {
@@ -653,7 +679,8 @@ export async function createDb(conn) {
         extract(epoch from o.created_at)::bigint AS created_at FROM orders o JOIN products p ON p.id = o.product_id WHERE o.user_id = $1 ORDER BY o.id DESC LIMIT 50`, [id]);
       const tx = await query(`SELECT id, delta, balance_after, type, note, currency, paid_real, (charge_id IS NOT NULL) AS has_charge, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 40`, [id]);
       const refs = await query(`SELECT u.telegram_id, u.first_name, u.username, r.total_bonus FROM referrals r JOIN users u ON u.telegram_id = r.referred_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 50`, [id]);
-      return { profile, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by, lang: user.lang }, orders, tx, refs };
+      const src = (await api.balanceSources([id]))[id] || { uzs: [], stars: [] };
+      return { profile, src, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by, lang: user.lang }, orders, tx, refs };
     },
     async adminOrders({ status = null, limit = 25, offset = 0, q = '' }) {
       const conds = [];

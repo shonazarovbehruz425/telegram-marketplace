@@ -357,3 +357,9 @@ td .ok{color:var(--ok)}td .bad{color:var(--bad)}
 .grid.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
 td .bad,.tbl b.bad{color:var(--bad)}
 @media(max-width:900px){.grid.kpis{grid-template-columns:repeat(2,1fr)}.an-row{grid-template-columns:minmax(90px,38%) 1fr 64px}.an-step{grid-template-columns:1fr 100px}}
+
+/* where a balance came from */
+.srcs{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;margin-top:4px}
+.list-i .l .srcs{justify-content:flex-start}
+.src{display:inline-block;padding:1px 8px;border-radius:99px;font-size:10.5px;font-weight:600;line-height:16px;white-space:nowrap;background:var(--elev);color:var(--mut)}
+.src.ok{background:var(--ok-bg);color:var(--ok)}.src.warn{background:var(--warn-bg);color:var(--warn)}.src.info{background:var(--info-bg);color:var(--info)}.src.acc{background:var(--acc-bg);color:var(--acc)}.src.bad{background:var(--bad-bg);color:var(--bad)}
