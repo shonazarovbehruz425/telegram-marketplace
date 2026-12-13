@@ -97,11 +97,22 @@ $('#loginForm').addEventListener('submit', async (e) => {
 });
 $('#logout').addEventListener('click', async () => { await act(() => api('/logout', {})); showLogin(); });
 $('#refresh').addEventListener('click', () => show(view));
-$('#nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) show(b.dataset.v); });
+$('#nav').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { show(b.dataset.v); document.body.classList.remove('nav-open'); } });
+// phone: the menu is a slide-in panel
+$('#menuBtn').addEventListener('click', () => document.body.classList.toggle('nav-open'));
+$('#navScrim').addEventListener('click', () => document.body.classList.remove('nav-open'));
+// phone: tables turn into cards, every cell needs its column name
+function labelTables(root) {
+  root.querySelectorAll('.tbl table').forEach((t) => {
+    const heads = [...t.querySelectorAll('thead th')].map((h) => h.textContent.trim());
+    t.querySelectorAll('tbody tr').forEach((tr) => [...tr.children].forEach((td, i) => { if (heads[i] && td.getAttribute('data-label') !== heads[i]) td.setAttribute('data-label', heads[i]); }));
+  });
+}
+new MutationObserver(() => labelTables($('#view'))).observe($('#view'), { childList: true, subtree: true });
 $('#gs').addEventListener('keydown', (e) => { if (e.key === 'Enter') { st.users = { q: e.target.value.trim(), page: 1 }; show('users'); } });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !$('#app').hidden) { e.preventDefault(); $('#gs').focus(); }
-  if (e.key === 'Escape') { if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#pmodal').hidden) { $('#pmodal').hidden = true; return; } if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
+  if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) { document.body.classList.remove('nav-open'); return; } if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#pmodal').hidden) { $('#pmodal').hidden = true; return; } if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
 });
 async function pollBadge() {
   if ($('#app').hidden) return;

@@ -43,6 +43,7 @@
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4.5L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14 4.5L20 15"/><path d="M20 20v-5h-5"/></symbol>
   <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 13l2.5-8h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l1.5 2.5h5L16 13h5"/></symbol>
 </svg>
@@ -73,6 +74,7 @@
 </div>
 
 <div id="app" class="app" hidden>
+  <div id="navScrim" class="nav-scrim"></div>
   <aside class="sidebar">
     <div class="brand"><span class="logo"><svg class="ic"><use href="#i-box"/></svg></span><div><b>Marketplace</b><small>Admin panel</small></div></div>
     <nav id="nav">
@@ -93,7 +95,8 @@
   </aside>
   <div class="content">
     <header class="topbar">
-      <div><h1 id="title">Dashboard</h1><div id="subtitle" class="muted"></div></div>
+      <button id="menuBtn" class="icon-btn menu-btn" aria-label="Menyu"><svg class="ic"><use href="#i-menu"/></svg></button>
+      <div class="tb-title"><h1 id="title">Dashboard</h1><div id="subtitle" class="muted"></div></div>
       <div class="top-actions">
         <label class="gsearch"><svg class="ic"><use href="#i-search"/></svg><input id="gs" placeholder="Mijozni qidirish…  ( / )" autocomplete="off"></label>
         <button id="refresh" class="icon-btn" title="Yangilash"><svg class="ic"><use href="#i-refresh"/></svg></button>
