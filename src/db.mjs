@@ -75,6 +75,15 @@ export async function createDb(conn) {
       VALUES (p_user, p_delta, v_new, p_type, p_order, p_note, 'XTR', p_charge);
       RETURN v_new;
     END $$`);
+    // ---- analytics: what customers do (Mini App screens / taps, bot buttons, server-side purchases) ----
+    await query(`CREATE TABLE IF NOT EXISTS events (
+      id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ NOT NULL DEFAULT now(), user_id BIGINT, sid TEXT,
+      src TEXT NOT NULL DEFAULT 'app', name TEXT NOT NULL, target TEXT NOT NULL DEFAULT '')`);
+    await query('CREATE INDEX IF NOT EXISTS events_ts_idx ON events (ts)');
+    await query('CREATE INDEX IF NOT EXISTS events_sid_idx ON events (sid, ts)');
+    await query('CREATE INDEX IF NOT EXISTS events_name_idx ON events (name, ts)');
+    await query(`DELETE FROM events WHERE ts < now() - interval '120 days'`);
+
     // ---- deleted products stay deleted: catalog.json / the schema seed must never bring them back on a restart ----
     await query('CREATE TABLE IF NOT EXISTS deleted_products (id TEXT PRIMARY KEY, deleted_at TIMESTAMPTZ NOT NULL DEFAULT now())');
 
@@ -241,6 +250,7 @@ export async function createDb(conn) {
     async topupStars(userId, stars, chargeId) {
       const r = await api.creditStars(userId, stars, 'topup', `Stars bilan to'ldirish`, { chargeId });
       if (r === 'dup') return { dup: true };
+      if (r !== null) await query(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'topup_paid', $2)`, [userId, String(stars)]);
       return r === null ? { error: 'user' } : { balance: r };
     },
     async starsBalance(id) { return Number((await query('SELECT balance_stars FROM users WHERE telegram_id = $1', [id]))[0]?.balance_stars) || 0; },
@@ -264,6 +274,7 @@ export async function createDb(conn) {
           await q(`UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1`, [o.id]);
           const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [o.id]))[0].b) || 0;
           const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [userId]))[0].referred_by : null;
+          await q(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'paid', $2)`, [userId, productId]);
           return { order: o, bonus, referrerId };
         });
       } catch (e) {
@@ -403,6 +414,7 @@ export async function createDb(conn) {
       if (!r.length) return { transitioned: false, bonus: 0, referrerId: null };
       const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [id]))[0].b) || 0;
       const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [r[0].user_id]))[0].referred_by : null;
+      if (r[0].method !== 'grant') await q(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'paid', $2)`, [r[0].user_id, r[0].product_id]);
       return { transitioned: true, bonus, referrerId, order: r[0] };
     }),
 
@@ -416,6 +428,7 @@ export async function createDb(conn) {
           await q(`UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1`, [o.id]);
           const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [o.id]))[0].b) || 0;
           const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [userId]))[0].referred_by : null;
+          await q(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'paid', $2)`, [userId, productId]);
           return { order: o, bonus, referrerId };
         });
       } catch (e) {
@@ -550,6 +563,64 @@ export async function createDb(conn) {
           return { code: p.code, stars: Number(p.stars), uzs: Number(p.uzs), balance, starsBalance: stars };
         });
       } catch (e) { if (e.code === '23505') return { error: 'used' }; throw e; }
+    },
+    // ---------- analytics ----------
+    // Mini App batch: events = [{ n, t, ago }] (ago = ms before "now"), validated by the caller
+    async trackApp(userId, sid, events) {
+      if (!events.length) return;
+      await query(`INSERT INTO events (ts, user_id, sid, src, name, target)
+        SELECT now() - (x.ago * interval '1 millisecond'), $1, $2, 'app', x.n, x.t FROM unnest($3::text[], $4::text[], $5::int[]) AS x(n, t, ago)`,
+      [userId, sid, events.map((e) => e.n), events.map((e) => e.t), events.map((e) => e.ago)]);
+    },
+    trackBot: (userId, name, target = '') => query(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'bot', $2, $3)`, [userId, name, String(target).slice(0, 64)]),
+    async analytics(days = 7) {
+      days = [1, 7, 30, 90].includes(days) ? days : 7;
+      const since = new Date(Date.now() - days * 86400e3).toISOString();
+      const A = `src = 'app' AND sid IS NOT NULL AND ts >= $1`;
+      const num = (v) => Number(v) || 0;
+      // one row per Mini App session with what the visitor did, and whether the same person paid during / right after it
+      const sess = `WITH s AS (
+          SELECT sid, user_id, min(ts) AS t0, max(ts) AS t1,
+                 bool_or(name = 'product') AS prod, bool_or(name = 'play') AS pl, bool_or(name = 'buy') AS buy, bool_or(name = 'pay_opt') AS po
+            FROM events WHERE ${A} GROUP BY sid, user_id),
+        s2 AS (SELECT s.*, EXISTS (SELECT 1 FROM events e WHERE e.name = 'paid' AND e.user_id = s.user_id AND e.ts BETWEEN s.t0 AND s.t1 + interval '2 hours') AS paid FROM s)`;
+      const f = (await query(`${sess} SELECT count(*) AS sessions, count(DISTINCT user_id) AS users,
+          count(*) FILTER (WHERE prod) AS prod,
+          count(*) FILTER (WHERE prod AND buy) AS buy,
+          count(*) FILTER (WHERE prod AND buy AND po) AS po,
+          count(*) FILTER (WHERE prod AND buy AND po AND paid) AS paid,
+          count(*) FILTER (WHERE paid) AS paid_any,
+          count(*) FILTER (WHERE prod AND pl) AS played, count(*) FILTER (WHERE prod AND pl AND buy) AS played_buy,
+          count(*) FILTER (WHERE prod AND NOT pl) AS unplayed, count(*) FILTER (WHERE prod AND NOT pl AND buy) AS unplayed_buy
+        FROM s2`, [since]))[0];
+      const events = num((await query(`SELECT count(*) AS n FROM events WHERE ${A}`, [since]))[0].n);
+      const screens = await query(`SELECT target, count(DISTINCT sid) AS sessions, count(*) AS n FROM events WHERE ${A} AND name = 'view' GROUP BY target ORDER BY sessions DESC, n DESC`, [since]);
+      // where visits ended: the last "place" event of each session (a purchase counts as a happy ending)
+      const exits = await query(`${sess},
+        last AS (SELECT DISTINCT ON (sid) sid, name, target FROM events
+                  WHERE ${A} AND name IN ('view','product','buy','pay_opt','topup_open','topup_pay') ORDER BY sid, ts DESC, id DESC)
+        SELECT CASE WHEN s2.paid THEN '__paid__' WHEN l.name IS NULL THEN '__none__' ELSE l.name || ':' || l.target END AS loc, count(*) AS n
+          FROM s2 LEFT JOIN last l ON l.sid = s2.sid GROUP BY 1 ORDER BY n DESC LIMIT 30`, [since]);
+      const products = await query(`SELECT target AS id,
+          count(DISTINCT sid) FILTER (WHERE name = 'product') AS opened, count(DISTINCT sid) FILTER (WHERE name = 'play') AS played,
+          count(DISTINCT sid) FILTER (WHERE name = 'buy') AS buy
+        FROM events WHERE ${A} AND name IN ('product','play','buy') GROUP BY target`, [since]);
+      const paidBy = await query(`SELECT target AS id, count(*) AS n FROM events WHERE name = 'paid' AND ts >= $1 GROUP BY target`, [since]);
+      const botOpens = await query(`SELECT target AS id, count(*) AS n FROM events WHERE src = 'bot' AND name = 'product' AND ts >= $1 GROUP BY target`, [since]);
+      const actions = await query(`SELECT name, target, count(*) AS n, count(DISTINCT sid) AS sessions FROM events
+        WHERE ${A} AND name NOT IN ('open','view','product','play','buy','search') GROUP BY name, target ORDER BY n DESC LIMIT 40`, [since]);
+      const searches = await query(`SELECT lower(target) AS q, count(*) AS n, count(DISTINCT sid) AS sessions FROM events WHERE ${A} AND name = 'search' AND target <> '' GROUP BY 1 ORDER BY n DESC LIMIT 15`, [since]);
+      const bot = await query(`SELECT name, target, count(*) AS n, count(DISTINCT user_id) AS users FROM events WHERE src = 'bot' AND name IN ('cmd','btn') AND ts >= $1 GROUP BY name, target ORDER BY n DESC LIMIT 30`, [since]);
+      const daily = await query(`SELECT to_char(date_trunc('day', ts), 'YYYY-MM-DD') AS d, count(DISTINCT sid) AS sessions, count(DISTINCT user_id) AS users FROM events WHERE ${A} GROUP BY 1 ORDER BY 1`, [since]);
+      const entries = await query(`SELECT target, count(*) AS n FROM events WHERE ${A} AND name = 'open' GROUP BY target`, [since]);
+      const n = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' && /^\d+$/.test(v) && !['id', 'target', 'name', 'q', 'loc', 'd'].includes(k) ? Number(v) : v])));
+      return {
+        days, sessions: num(f.sessions), users: num(f.users), events,
+        funnel: { sessions: num(f.sessions), product: num(f.prod), buy: num(f.buy), payopt: num(f.po), paid: num(f.paid), paid_any: num(f.paid_any) },
+        video: { played: num(f.played), played_buy: num(f.played_buy), unplayed: num(f.unplayed), unplayed_buy: num(f.unplayed_buy) },
+        screens: n(screens), exits: n(exits), actions: n(actions), searches: n(searches), bot: n(bot), daily: n(daily), entries: n(entries),
+        products: n(products).map((p) => ({ ...p, paid: num(paidBy.find((x) => x.id === p.id)?.n), bot: num(botOpens.find((x) => x.id === p.id)?.n) })),
+      };
     },
     async adminUsers({ q = '', limit = 25, offset = 0 }) {
       const s = String(q).trim();

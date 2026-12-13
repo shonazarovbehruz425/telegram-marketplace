@@ -423,6 +423,7 @@ export function createBot({ db, tg, core, env }) {
     if (cm) {
       const cmd = cm[1].toLowerCase();
       const arg = cm[2] || '';
+      db.trackBot(uid, 'cmd', cmd).catch(() => {});
       if (cmd === 'start') {
         const payload = arg.trim();
         if (payload.startsWith('ref_')) {
@@ -501,6 +502,10 @@ export function createBot({ db, tg, core, env }) {
     const [kind, arg] = [cb.data.split(':')[0], cb.data.slice(cb.data.indexOf(':') + 1)];
     const deletable = !!(m && (m.video || m.invoice));
 
+    if (cb.data !== 'noop') {   // usage statistics: which buttons are pressed
+      db.trackBot(uid, 'btn', kind).catch(() => {});
+      if (kind === 'p') db.trackBot(uid, 'product', arg.split(':')[0]).catch(() => {});
+    }
     if (cb.data === 'noop') return answer(cb.id);
     if (cb.data === 'home') { await answer(cb.id); return editOrSend(cb, homeView(cb.from.first_name, t)); }
     if (cb.data === 'about') { await answer(cb.id); return editOrSend(cb, aboutView(t)); }

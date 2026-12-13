@@ -305,6 +305,48 @@ ok('dashboard and broadcast (audience, button, silent, history)');
   ok('promo codes: admin CRUD, validation, redeem (stars + so\'m), limits, window, audience, history, brute-force guard');
 }
 
+// ---------- analytics: events from the Mini App + server-side purchases ----------
+{
+  const mini = async (p, body, who) => { const r = await fetch(`${url}${p}`, { method: 'POST', headers: { 'x-dev-user': String(who), 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const pid = core.products().find((p) => p.available && p.price_stars > 0).id;
+  for (const id of [9501, 9502, 9503, 9504, 9505]) await db.touchUser({ id, first_name: 'An' + id });
+  const ev = (n, t = '', ago = 0) => ({ n, t, ago });
+  // 9501: browses the catalog and leaves
+  await mini('/api/track', { sid: 'sA1', events: [ev('open', 'menu', 5000), ev('view', 'catalog', 4900)] }, 9501);
+  // 9502: opens a product, watches the video, leaves from the product page
+  await mini('/api/track', { sid: 'sA2', events: [ev('open', 'menu', 9000), ev('view', 'catalog', 8900), ev('product', pid, 8000), ev('play', pid, 7000)] }, 9502);
+  // 9503: product -> buy -> picks a method -> leaves without paying
+  await mini('/api/track', { sid: 'sA3', events: [ev('open', 'link', 9000), ev('view', 'catalog', 8900), ev('product', pid, 8000), ev('buy', pid, 6000), ev('pay_opt', 'stars', 5000), ev('filter', 'kind:long', 4000), ev('search', 'video', 3000)] }, 9503);
+  // 9504: the whole way: product -> buy -> method -> paid (server-side event)
+  await mini('/api/track', { sid: 'sA4', events: [ev('open', 'menu', 9000), ev('product', pid, 8000), ev('play', pid, 7500), ev('buy', pid, 6000), ev('pay_opt', 'balance', 5000)] }, 9504);
+  await db.creditBalance(9504, 5000000, 'admin', 'test'); const bought = await db.payWithBalance(9504, pid, core.product(pid).price_uzs); assert.ok(!bought.error);
+  // 9505: sends junk: unknown event names, control characters, too many events
+  const junk = await mini('/api/track', { sid: 'sA5', events: [ev('drop table', 'x'), ev('view', 'catalog\u0000\u0007' + 'z'.repeat(200)), ...Array.from({ length: 80 }, () => ev('filter', 'Hammasi'))] }, 9505);
+  assert.equal(junk.status, 200); assert.equal(junk.body.n, 49, 'only the first 50 events are read, unknown names are ignored');
+  assert.equal((await mini('/api/track', { events: [] }, 9505)).status, 400, 'session id required');
+  const an = (await call('/analytics?days=7')).body;
+  assert.equal(an.sessions, 5); assert.equal(an.users, 5);
+  assert.deepEqual([an.funnel.sessions, an.funnel.product, an.funnel.buy, an.funnel.payopt, an.funnel.paid], [5, 3, 2, 2, 1], 'funnel counts sessions that really went that far');
+  assert.equal(an.funnel.paid_any, 1);
+  assert.deepEqual([an.video.played, an.video.played_buy, an.video.unplayed, an.video.unplayed_buy], [2, 1, 1, 1], 'video watchers vs the rest');
+  const ex = Object.fromEntries(an.exits.map((e) => [e.loc, e.n]));
+  assert.equal(ex.__paid__, 1, 'a purchase is a happy ending'); assert.equal(ex[`product:${pid}`], 1, 'left from the product page'); assert.equal(ex[`pay_opt:stars`], 1, 'chose a method but did not pay');
+  assert.equal(ex['view:catalog'], 1, 'left from the catalog (9501)');
+  assert.ok(Object.keys(ex).some((k) => k.startsWith('view:catalogzzz') && k.length <= 'view:'.length + 64), 'junk target: control characters stripped, cut to 64 chars');
+  const pr = an.products.find((p) => p.id === pid);
+  assert.equal(pr.opened, 3); assert.equal(pr.played, 2); assert.equal(pr.buy, 2); assert.equal(pr.paid, 1);
+  assert.ok(an.searches.some((s) => s.q === 'video')); assert.ok(an.actions.some((a) => a.name === 'filter' && a.target === 'kind:long'));
+  assert.ok(an.screens.find((s) => s.target === 'catalog').sessions === 3);
+  assert.equal(an.entries.find((e) => e.target === 'link').n, 1);
+  assert.equal((await call('/analytics?days=1')).status, 200);
+  // bot buttons are counted as well
+  await db.trackBot(9501, 'btn', 'bs'); await db.trackBot(9502, 'btn', 'bs'); await db.trackBot(9501, 'cmd', 'catalog');
+  const an2 = (await call('/analytics?days=7')).body;
+  assert.equal(an2.bot.find((b) => b.name === 'btn' && b.target === 'bs').n, 2); assert.equal(an2.bot.find((b) => b.name === 'btn' && b.target === 'bs').users, 2);
+  assert.equal((await call('/analytics')).status, 200);
+  ok('analytics: batched tracking with validation, funnel, exits, video effect, per-product numbers, searches, bot buttons');
+}
+
 // ---------- things the admin changed must survive a restart / redeploy ----------
 {
   // a deleted catalog.json product is NOT brought back by the next boot's seeding
@@ -387,16 +429,17 @@ ok('dashboard and broadcast (audience, button, silent, history)');
 }
 
 // broadcast with attachment
+const bcDone = async () => { for (let k = 0; k < 200; k++) { if (!(await call('/broadcast')).body.running) return; await new Promise((res) => setTimeout(res, 50)); } };
 const putMedia = (kind, body, name = 'a.jpg') => fetch(`${url}/telegram-plugin/api/broadcast/media?kind=${kind}&name=${name}`, { method: 'PUT', headers: { cookie, 'x-admin': '1' }, body });
 assert.equal((await putMedia('photo', Buffer.from('not an image at all'))).status, 400);
 assert.equal((await putMedia('exe', Buffer.from('x'))).status, 400);
 assert.equal((await fetch(`${url}/telegram-plugin/api/broadcast/media?kind=photo`, { method: 'PUT', headers: { 'x-admin': '1' }, body: Buffer.from([0xff, 0xd8, 0xff]) })).status, 401);
 const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64)]);
 assert.equal((await putMedia('photo', jpg)).status, 200);
-await new Promise((res) => setTimeout(res, 300));
+await bcDone();
 calls.length = 0;
 assert.equal((await call('/broadcast', { text: 'Rasmli xabar', media: true, btnText: 'Ochish', btnUrl: 'https://t.me/bot' })).status, 200);
-await new Promise((res) => setTimeout(res, 500));
+await bcDone();
 const ph = calls.filter((c) => c.method === 'sendPhoto');
 assert.ok(ph.length >= 2, 'photo sent to every recipient');
 assert.equal(ph[0].params.caption, 'Rasmli xabar'); assert.equal(ph[0].params.reply_markup.inline_keyboard[0][0].text, 'Ochish');
@@ -405,7 +448,7 @@ assert.equal((await call('/broadcast', { text: '', media: true })).status, 400, 
 assert.equal((await putMedia('photo', jpg)).status, 200);
 calls.length = 0;
 await call('/broadcast', { text: 'L'.repeat(1100), media: true });
-await new Promise((res) => setTimeout(res, 500));
+await bcDone();
 assert.ok(calls.some((c) => c.method === 'sendPhoto' && !c.params.caption) && calls.some((c) => c.method === 'sendMessage' && c.params.text.length === 1100), 'long text goes as a separate message');
 ok('broadcast attachments (validation, caption, file_id reuse, long text split)');
 

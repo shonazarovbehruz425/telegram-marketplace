@@ -281,6 +281,7 @@ export function createAdmin({ db, core, tg, env, root }) {
     m = /^POST \/promos\/(\d+)\/delete$/.exec(route);
     if (m) return (await db.deletePromo(Number(m[1]))) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'Topilmadi' });
 
+    if (route === 'GET /analytics') return json(res, 200, await db.analytics(int(url.searchParams.get('days')) || 7));
     if (route === 'GET /payments') {
       const page = Math.max(1, int(url.searchParams.get('page')) || 1);
       const type = url.searchParams.get('type') || '', cur = url.searchParams.get('cur') || '';

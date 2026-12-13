@@ -6,6 +6,10 @@ import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { tr, isLang } from './i18n.mjs';
 
+// what the Mini App may report (anything else is ignored)
+const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
+  'lang_gate', 'share', 'ref_copy', 'phone', 'fullscreen', 'faq', 'hist_all', 'dl', 'send_bot', 'id_copy']);
+
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
@@ -174,6 +178,19 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     if (req.method !== 'POST') return json(res, 404, { error: 'not found' });
     const body = await readJson(req);
 
+    if (url.pathname === '/api/track') {   // usage statistics from the Mini App (batched)
+      if (limited(`tr${user.id}`, 90, 60000)) return json(res, 429, { error: t.e_many });
+      const sid = String(body.sid || '').replace(/[^\w-]/g, '').slice(0, 40);
+      if (!sid) return json(res, 400, { error: 'sid' });
+      const ev = [];
+      for (const e of (Array.isArray(body.events) ? body.events : []).slice(0, 50)) {
+        const n = String(e?.n || '');
+        if (!TRACK_NAMES.has(n)) continue;
+        ev.push({ n, t: String(e.t ?? '').replace(/[\u0000-\u001f]/g, '').slice(0, 64), ago: Math.max(0, Math.min(3600000, Math.round(Number(e.ago) || 0))) });
+      }
+      await db.trackApp(user.id, sid, ev).catch((err) => console.error('[track]', err.message));
+      return json(res, 200, { ok: true, n: ev.length });
+    }
     if (url.pathname === '/api/lang') {
       if (!isLang(body.lang)) return json(res, 400, { error: t.e_lang });
       const nu = await bot.changeLang(user.id, body.lang);

@@ -35,10 +35,11 @@ const who = (r) => `<div class="who">${avatar({ ...r, telegram_id: r.telegram_id
 
 const TITLES = {
   dash: ['Dashboard', "Do'kon holati bir qarashda"], users: ['Mijozlar', 'Qidiring, balans bering, plagin sovg\'a qiling'],
-  orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], promos: ['Promokodlar', "Stars yoki so'm sovg'a qiluvchi kodlar"], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Narx va ko\'rinishni boshqaring'],
+  orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], analytics: ['Analitika', "Mijozlar qayerga kirib, nimani bosib, qayerdan chiqib ketayotgani"], promos: ['Promokodlar', "Stars yoki so'm sovg'a qiluvchi kodlar"], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Narx va ko\'rinishni boshqaring'],
   broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', 'Karta rekvizitlari va referal dasturi'],
 };
 let view = 'dash';
+const stAn = { days: 7 };
 const st = { users: { q: '', page: 1 }, orders: { status: '', page: 1, q: '' }, payments: { type: '', cur: '', page: 1, q: '' } };
 let productsCache = [];
 
@@ -115,7 +116,7 @@ async function show(v) {
   $('#title').textContent = TITLES[v][0]; $('#subtitle').textContent = TITLES[v][1];
   const el = $('#view');
   el.innerHTML = skeleton(110, 3);
-  try { await ({ dash, users, orders, payments, promos, products, settings, broadcast }[v])(el); }
+  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast }[v])(el); }
   catch (e) { if (e.message !== 'Sessiya tugadi') el.innerHTML = `<div class="card empty">${ic('x')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`; }
   el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
 }
@@ -290,6 +291,119 @@ async function orders(el) {
     <div class="toolbar"><div class="chips">${filters.map(([k, l]) => `<button data-ost="${k}" class="${k === status ? 'on' : ''}">${l}</button>`).join('')}</div></div>${ordersTable(d.rows)}${pager(d.page, d.total, d.per, 'orders')}`;
   const inp = $('#oq');
   inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.orders = { ...st.orders, q: inp.value.trim(), page: 1 }; show('orders').then(() => { const n = $('#oq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });
+}
+
+// ---------- analytics: where customers go, what they tap, where they leave ----------
+const AN_SCREEN = { catalog: 'Katalog', mine: 'Xaridlarim', 'profile:acc': 'Profil · Hisob', 'profile:hist': 'Profil · Tarix', 'profile:ref': 'Profil · Referal', 'profile:help': 'Profil · Yordam', profile: 'Profil' };
+const AN_PAYOPT = { stars: 'Telegram Stars', wallet: 'Stars hisobidan', balance: "So'm balans", card: 'Karta orqali' };
+const AN_LANG = { uz: "O'zbekcha", en: 'English', ru: 'Русский' };
+const AN_FAQ = ['Plagin nima?', "Plaginni qanday o'rnataman?", 'Qaysi AI agentlar bilan ishlaydi?', "To'lovni qanday qilaman?", 'Karta bilan to\'lasam fayl qachon keladi?', "To'lov ID nima?",
+  "Faylni yo'qotib qo'ysam?", 'Referal dasturi', "Balansni qanday to'ldiraman?", 'Promokod nima?', 'Long / Shorts / Moslashuvchan nima?', 'Namuna video nima uchun?', 'Telefon raqam nima uchun?'];
+const AN_BTN = { pg: 'Katalog sahifasi', p: 'Plagin kartasi', bs: 'Stars bilan sotib olish', bb: "So'm balans bilan", bw: 'Stars hisobidan', bc: 'Karta orqali', dl: 'Faylni qayta olish', dm: 'Xaridlardan fayl', my: 'Xaridlarim',
+  pf: 'Profil', refs: 'Referallar', about: 'Plagin nima?', tu: "Stars to'ldirish", pm: 'Promokod', ph: 'Telefon raqam', lg: 'Til tanlash', ls: "Tilni o'zgartirish", home: 'Bosh sahifa', mb: 'Xaridlarga qaytish', na: 'Sotuvda yo\'q plagin' };
+const pctOf = (n, d) => (d > 0 ? Math.round((n / d) * 1000) / 10 : 0);
+const pf = (v) => `${String(v).replace('.', ',')}%`;
+function anBars(rows, { color = 'var(--acc)', empty = "Hali ma'lumot yo'q" } = {}) {
+  if (!rows.length) return `<div class="muted" style="padding:14px 4px">${empty}</div>`;
+  const max = Math.max(...rows.map((r) => r.pct), 1);
+  return `<div class="an-bars">${rows.map((r) => `<div class="an-row"><div class="an-l" title="${esc(r.label)}">${r.label}</div><div class="an-t"><i style="width:${Math.max(2, (r.pct / max) * 100)}%;background:${r.color || color}"></i></div><div class="an-v"><b>${pf(r.pct)}</b><span>${fmt(r.n)}</span></div></div>`).join('')}</div>`;
+}
+async function analytics(el) {
+  const [d, prods] = await Promise.all([api(`/analytics?days=${stAn.days}`), api('/products')]);
+  const pname = (id) => esc(prods.find((p) => p.id === id)?.name || id);
+  const S = d.sessions;
+  const f = d.funnel;
+  const steps = [
+    { k: 'open', label: 'Ilovaga kirdi', n: f.sessions },
+    { k: 'product', label: 'Plagin sahifasini ochdi', n: f.product },
+    { k: 'buy', label: '«Sotib olish» ni bosdi', n: f.buy },
+    { k: 'payopt', label: "To'lov usulini tanladi", n: f.payopt },
+    { k: 'paid', label: 'Xarid qildi', n: f.paid },
+  ];
+  // biggest loss between two steps
+  let worst = null;
+  steps.forEach((s, i) => { if (i) { s.drop = pctOf(steps[i - 1].n - s.n, steps[i - 1].n); if (steps[i - 1].n >= 3 && (!worst || s.drop > worst.drop)) worst = { i, drop: s.drop }; } });
+  const loc = (key) => {
+    if (key === '__paid__') return '✅ Xarid qildi';
+    if (key === '__none__') return "Hech narsa ochmay chiqib ketdi";
+    const [name, ...rest] = key.split(':'); const t = rest.join(':');
+    if (name === 'view') return `Sahifa: ${AN_SCREEN[t] || t}`;
+    if (name === 'product') return `Plagin sahifasi: ${pname(t)}`;
+    if (name === 'buy') return `To'lov oynasi (usul tanlamadi): ${pname(t)}`;
+    if (name === 'pay_opt') return `To'lov usulini tanlab to'lamadi: ${AN_PAYOPT[t] || t}`;
+    if (name === 'topup_open') return "Stars to'ldirish oynasida chiqdi";
+    if (name === 'topup_pay') return `Stars to'ldirishni boshlab to'lamadi (${esc(t)} ⭐)`;
+    return esc(key);
+  };
+  const exitRows = d.exits.map((e) => ({ label: loc(e.loc), n: e.n, pct: pctOf(e.n, S), color: e.loc === '__paid__' ? 'var(--ok)' : e.loc === '__none__' ? 'var(--mut)' : 'var(--bad)', key: e.loc }));
+  const topExit = exitRows.find((e) => e.key !== '__paid__' && e.key !== '__none__');
+  const act = (a) => {
+    const t = a.target;
+    switch (a.name) {
+      case 'filter': return `Filtr: ${t.startsWith('kind:') ? ({ long: 'Long videolar', shorts: 'Shorts videolar', adaptive: 'Moslashuvchan' })[t.slice(5)] : t === 'Hammasi' ? 'Hammasi' : esc(t)}`;
+      case 'pay_opt': return `To'lov usuli: ${AN_PAYOPT[t] || esc(t)}`;
+      case 'topup_open': return "Stars to'ldirish oynasini ochdi";
+      case 'topup_pay': return `Stars to'ldirishni bosdi (${esc(t)} ⭐)`;
+      case 'promo_try': return 'Promokod kiritdi'; case 'promo_ok': return 'Promokod muvaffaqiyatli';
+      case 'lang': return `Tilni tanladi: ${AN_LANG[t] || esc(t)}`; case 'lang_gate': return 'Til tanlash oynasi ko\'rindi';
+      case 'share': return t === 'ref' ? 'Referal havolani ulashdi' : `Plaginni ulashdi: ${pname(t.replace('product:', ''))}`;
+      case 'ref_copy': return 'Referal havolani nusxaladi'; case 'id_copy': return 'ID ni nusxaladi'; case 'phone': return 'Raqam ulashishni bosdi';
+      case 'fullscreen': return `Videoni to'liq ekran qildi: ${pname(t)}`; case 'faq': return `FAQ: ${esc(AN_FAQ[Number(t)] || t)}`;
+      case 'hist_all': return "To'lovlar tarixini to'liq ochdi"; case 'dl': return `Faylni yuklab oldi: ${pname(t)}`; case 'send_bot': return `Faylni botga yubordi: ${pname(t)}`;
+      default: return esc(`${a.name} ${t}`);
+    }
+  };
+  // ---- plain-language advice from the numbers
+  const tips = [];
+  if (S >= 5) {
+    const msgs = {
+      1: `Ilovaga kirganlarning <b>${pf(steps[1].drop)}</b> i hech qaysi plaginni ochmayapti. Katalogdagi poster, nom va narxlarni yaxshilang, eng yaxshi plaginlarni tepaga qo'ying.`,
+      2: `Plagin sahifasiga kirganlarning <b>${pf(steps[2].drop)}</b> i «Sotib olish» ni bosmayapti. Narx, tavsif yoki namuna videoni tekshiring: video yaxshi ko'rinishi va natijani ko'rsatishi kerak.`,
+      3: `To'lov oynasini ochganlarning <b>${pf(steps[3].drop)}</b> i usul tanlamayapti. Narx yoki to'lov usullari tushunarsiz bo'lishi mumkin: Stars hisobini to'ldirishni osonlashtiring.`,
+      4: `To'lov usulini tanlab ham <b>${pf(steps[4].drop)}</b> i to'lamayapti. To'lov jarayonida muammo bo'lishi mumkin (karta rekvizitlari, Stars hisob-faktura, kutish).`,
+    };
+    if (worst && worst.drop >= 30) tips.push(`<b>Eng katta yo'qotish:</b> «${steps[worst.i - 1].label}» → «${steps[worst.i].label}» (−${pf(worst.drop)}). ${msgs[worst.i]}`);
+    if (topExit) tips.push(`<b>Eng ko'p chiqib ketilgan joy:</b> ${topExit.label} (sessiyalarning ${pf(topExit.pct)}). Shu sahifani soddalashtiring yoki keyingi qadamga olib boruvchi aniq tugma qo'shing.`);
+    const v = d.video;
+    if (v.played >= 5 && v.unplayed >= 5) {
+      const a = pctOf(v.played_buy, v.played), b = pctOf(v.unplayed_buy, v.unplayed);
+      if (a > b + 3) tips.push(`<b>Namuna video ishlayapti:</b> videoni ko'rganlarning ${pf(a)} i sotib olishga o'tgan, ko'rmaganlarda esa ${pf(b)}. Videoni sahifada ko'proq ko'rinadigan qiling.`);
+      else if (b > a + 3) tips.push(`<b>Namuna video yordam bermayapti:</b> videoni ko'rganlarda sotib olishga o'tish ${pf(a)}, ko'rmaganlarda ${pf(b)}. Video sifati yoki uzunligini tekshiring.`);
+    }
+    const weak = d.products.filter((p) => p.opened >= 5 && pctOf(p.buy, p.opened) < 10).sort((x, y) => y.opened - x.opened)[0];
+    if (weak) tips.push(`<b>«${pname(weak.id)}»</b> sahifasiga ${weak.opened} marta kirilgan, lekin faqat ${pf(pctOf(weak.buy, weak.opened))} i sotib olishga o'tgan: narx va tavsifni qayta ko'rib chiqing.`);
+  }
+  const range = [[1, '24 soat'], [7, '7 kun'], [30, '30 kun'], [90, '90 kun']];
+  const kpi = (label, val, sub) => `<div class="card kpi"><div class="kpi-top"><span>${label}</span></div><b>${val}</b><small>${sub}</small></div>`;
+  const conv = pctOf(f.paid_any, S);
+  const dmax = Math.max(1, ...d.daily.map((x) => x.sessions));
+  el.innerHTML = `<div class="toolbar"><div class="chips">${range.map(([k, l]) => `<button data-andays="${k}" class="${k === stAn.days ? 'on' : ''}">${l}</button>`).join('')}</div><span class="muted" style="margin-left:auto">Mini App sessiyalari asosida (bitta sessiya = ilovani bir marta ochish)</span></div>
+    ${S ? '' : `<div class="card empty" style="margin-bottom:16px">${ic('trend')}<b>Hali ma'lumot yo'q</b><span>Statistika Mini App ning yangi versiyasi ochilgandan boshlab yig'iladi. Biroz kutib, sahifani yangilang.</span></div>`}
+    <div class="grid kpis" style="margin-bottom:16px">
+      ${kpi('Sessiyalar', fmt(S), `${fmt(d.users)} ta alohida mijoz`)}
+      ${kpi('Sotib oldi', `${pf(conv)}`, `${fmt(f.paid_any)} ta sessiya xarid bilan tugagan`)}
+      ${kpi('Plagin ochdi', `${pf(pctOf(f.product, S))}`, `${fmt(f.product)} ta sessiya`)}
+      ${kpi("O'rtacha harakat", S ? (d.events / S).toFixed(1).replace('.', ',') : '0', 'bitta sessiyada bosish/ko\'rish')}
+    </div>
+    ${tips.length ? `<div class="card an-tips"><div class="card-h"><h3>💡 Nimani yaxshilash kerak</h3></div><ul>${tips.map((t) => `<li>${t}</li>`).join('')}</ul></div>` : ''}
+    <div class="grid cols-2" style="margin-bottom:16px">
+      <div class="card"><div class="card-h"><h3>Voronka: mijoz qayerda to'xtaydi</h3><span class="muted">sessiyalar</span></div>
+        <div class="an-funnel">${steps.map((s, i) => `<div class="an-step ${worst && worst.i === i ? 'worst' : ''}"><div class="an-sb"><i style="width:${Math.max(3, pctOf(s.n, steps[0].n))}%"></i><span>${s.label}</span></div>
+          <div class="an-sv"><b>${fmt(s.n)}</b><span>${pf(pctOf(s.n, steps[0].n))}</span>${i ? `<em class="${s.drop >= 50 ? 'bad' : ''}">−${pf(s.drop)} ketdi</em>` : ''}</div></div>`).join('')}</div></div>
+      <div class="card"><div class="card-h"><h3>Qayerdan chiqib ketishdi</h3><span class="muted">oxirgi ko'rgan joy, % sessiya</span></div>${anBars(exitRows.slice(0, 12))}</div>
+    </div>
+    <div class="grid cols-2" style="margin-bottom:16px">
+      <div class="card"><div class="card-h"><h3>Qaysi sahifalarga kirishdi</h3><span class="muted">% sessiya</span></div>${anBars(d.screens.map((s) => ({ label: AN_SCREEN[s.target] || esc(s.target), n: s.sessions, pct: pctOf(s.sessions, S) })), { color: 'var(--info)' })}</div>
+      <div class="card"><div class="card-h"><h3>Nimalarni ko'p bosishdi</h3><span class="muted">bosishlar soni</span></div>${anBars(d.actions.slice(0, 12).map((a) => ({ label: act(a), n: a.n, pct: pctOf(a.sessions, S) })), { color: 'var(--warn)' })}<div class="muted" style="font-size:12px;margin-top:6px">Foiz = shu harakatni qilgan sessiyalar ulushi</div></div>
+    </div>
+    <div class="tbl" style="margin-bottom:16px"><div class="tbl-scroll"><table><thead><tr><th>Plagin</th><th class="num">Ochildi</th><th class="num">Video</th><th class="num">«Sotib olish»</th><th class="num">Sotildi</th><th class="num">Ochdi → bosdi</th><th class="num">Botda ochildi</th></tr></thead><tbody>
+      ${d.products.slice().sort((x, y) => y.opened - x.opened).map((p) => `<tr><td><b>${pname(p.id)}</b></td><td class="num">${fmt(p.opened)}</td><td class="num">${fmt(p.played)}${p.opened ? ` <span class="muted">(${pf(pctOf(p.played, p.opened))})</span>` : ''}</td><td class="num">${fmt(p.buy)}</td><td class="num">${fmt(p.paid)}</td>
+        <td class="num"><b class="${p.opened >= 5 && pctOf(p.buy, p.opened) < 10 ? 'bad' : ''}">${p.opened ? pf(pctOf(p.buy, p.opened)) : '-'}</b></td><td class="num">${fmt(p.bot)}</td></tr>`).join('') || `<tr><td colspan="7">${emptyState("Hali plagin ochilmagan")}</td></tr>`}</tbody></table></div></div>
+    <div class="grid cols-2">
+      <div class="card"><div class="card-h"><h3>Qidiruv so'zlari</h3><span class="muted">mijozlar nima qidirdi</span></div>${anBars(d.searches.map((s) => ({ label: esc(s.q), n: s.n, pct: pctOf(s.sessions, S) })), { color: 'var(--acc)', empty: "Hali qidiruv bo'lmagan" })}</div>
+      <div class="card"><div class="card-h"><h3>Botdagi tugmalar va buyruqlar</h3><span class="muted">bosilgan soni</span></div>${anBars(d.bot.slice(0, 12).map((b) => ({ label: b.name === 'cmd' ? `/${esc(b.target)}` : (AN_BTN[b.target] || esc(b.target)), n: b.n, pct: pctOf(b.users, Math.max(1, ...d.bot.map((x) => x.users))) })), { color: 'var(--ok)' })}<div class="muted" style="font-size:12px;margin-top:6px">Foiz = eng faol tugma bosgan mijozlarga nisbatan</div></div>
+    </div>
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>Kunlik sessiyalar</h3></div><div class="an-days">${d.daily.map((x) => `<div title="${x.d}: ${x.sessions} sessiya, ${x.users} mijoz"><i style="height:${Math.max(3, (x.sessions / dmax) * 100)}%"></i><span>${x.d.slice(5)}</span></div>`).join('') || '<span class="muted">Ma\'lumot yo\'q</span>'}</div></div>`;
 }
 
 // ---------- payments history ----------
@@ -728,6 +842,7 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if ((x = t.closest('[data-open-user]')) && !$('#pmodal').hidden) $('#pmodal').hidden = true;
+  if ((x = t.closest('[data-andays]'))) { stAn.days = Number(x.dataset.andays); return show('analytics'); }
   if ((x = t.closest('[data-ptype]'))) { st.payments = { ...st.payments, type: x.dataset.ptype, page: 1 }; return show('payments'); }
   if ((x = t.closest('[data-pcur]'))) { st.payments = { ...st.payments, cur: x.dataset.pcur, page: 1 }; return show('payments'); }
   if ((x = t.closest('[data-ost]'))) { st.orders = { ...st.orders, status: x.dataset.ost, page: 1 }; return show('orders'); }

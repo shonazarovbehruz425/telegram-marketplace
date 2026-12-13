@@ -48,6 +48,28 @@ async function api(path, body) {
   return d;
 }
 
+// ---------- usage statistics (screens, taps) - batched; read in the admin panel "Analitika" ----------
+const SID = (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/[^\w-]/g, '').slice(0, 40);
+const trackQ = []; let trackT = 0;
+function flushTrack() {
+  clearTimeout(trackT); trackT = 0;
+  if (!trackQ.length || (!initData && !devUser)) { trackQ.length = 0; return; }
+  const now = Date.now();
+  const events = trackQ.splice(0, 50).map((e) => ({ n: e.n, t: e.t, ago: now - e.a }));
+  const headers = { 'x-tg-init': initData, 'content-type': 'application/json' };
+  if (devUser) headers['x-dev-user'] = devUser;
+  fetch('/api/track', { method: 'POST', headers, body: JSON.stringify({ sid: SID, events }), keepalive: true }).catch(() => {});
+  if (trackQ.length) trackT = setTimeout(flushTrack, 500);
+}
+function track(name, target = '') {
+  trackQ.push({ n: name, t: String(target ?? '').slice(0, 64), a: Date.now() });
+  if (trackQ.length >= 20) flushTrack(); else if (!trackT) trackT = setTimeout(flushTrack, 4000);
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushTrack(); });
+addEventListener('pagehide', flushTrack);
+// where the visitor is right now (an exit is "the last place seen")
+const placeNow = () => (state.tab === 'profile' ? `profile:${state.ptab}` : state.tab);
+
 // ---------- motion helpers: everything that appears or disappears is animated ----------
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const restart = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); };
@@ -61,7 +83,7 @@ function hideAnimated(el) {
   if (reduceMotion) return done();
   el.classList.add('closing'); setTimeout(done, 200);
 }
-const closePay = () => hideAnimated($('#pay'));
+const closePay = () => { const was = !$('#pay').hidden; hideAnimated($('#pay')); if (was && state.open) track('product', state.open.id); };   // closing the payment sheet = back on the product page
 
 let toastT;
 function toast(msg, err = false) {
@@ -256,6 +278,7 @@ function applyLang(l, { notify = false } = {}) {
   if (notify) toast(_t('lang_saved'));
 }
 async function chooseLang(l) {
+  track('lang', l);
   const prev = LANG;
   state.langBusy = true;
   applyLang(l);
@@ -266,6 +289,7 @@ async function chooseLang(l) {
 }
 function showLangGate() {
   if ($('#langgate')) return;
+  track('lang_gate');
   const d = document.createElement('div'); d.id = 'langgate'; d.className = 'modal langgate';
   d.innerHTML = `<div class="modal-card"><h3>${EM('globe')} Tilni tanlang · Choose language · Выберите язык</h3>
     <div class="lang-col">${LANGS.map((l) => `<button class="lang-b big ${l === LANG ? 'on' : ''}" data-lang="${l}"><span class="fl">${EM('flag-' + l, 'flag')}</span><b>${esc(I18N[l].name)}</b></button>`).join('')}</div></div>`;
@@ -285,11 +309,11 @@ async function redeemPromo(form) {
   const code = inp.value.trim();
   const show = (t, ok) => { state.promoNote = { t, ok }; msg.textContent = t; msg.className = 'promo-msg ' + (ok ? 'ok' : 'bad'); msg.hidden = false; };
   if (!code) return show(_t('promo_empty'), false);
-  btn.disabled = true;
+  btn.disabled = true; track('promo_try');
   try {
     const r = await api('/api/promo/redeem', { code });
     const parts = [r.stars > 0 ? `${fmt(r.stars)} ⭐` : '', r.uzs > 0 ? `${fmt(r.uzs)} ${_t('uzs')}` : ''].filter(Boolean).join(' + ');
-    inp.value = ''; show(_t('promo_ok', parts), true); toast(_t('promo_toast', parts));
+    track('promo_ok'); inp.value = ''; show(_t('promo_ok', parts), true); toast(_t('promo_toast', parts));
     tg?.HapticFeedback?.notificationOccurred('success');
     refresh().catch(() => {});
   } catch (e) { show(e.message, false); tg?.HapticFeedback?.notificationOccurred('error'); }
@@ -365,8 +389,13 @@ function renderList(quiet = false) {
   const ch = $('#chips'); if (ch) { const cb = chipsBar(); if (ch.dataset.h !== cb) { const x = ch.scrollLeft; ch.outerHTML = cb; $('#chips').scrollLeft = x; $('#chips').dataset.h = cb; } }
 }
 function wireDynamic() {
-  $('#q')?.addEventListener('input', (e) => { state.q = e.target.value; renderList(); });
+  $('#q')?.addEventListener('input', (e) => {
+    state.q = e.target.value; renderList();
+    clearTimeout(wireDynamic._sq); const q = state.q.trim().toLowerCase();
+    if (q.length >= 2) wireDynamic._sq = setTimeout(() => track('search', q), 1400);   // typing paused: that is what they looked for
+  });
   $('#getPhone')?.addEventListener('click', () => {
+    track('phone');
     if (!tg?.requestContact) return toast(_t('phone_hint'), true);
     tg.requestContact((ok) => { if (ok) { toast(_t('phone_sent')); setTimeout(() => refresh().catch(() => {}), 1500); } });
   });
@@ -506,7 +535,7 @@ function initPlayer(box) {
   const exitPfs = () => { box.classList.remove('pfs', 'rot'); document.body.classList.remove('pfs'); removeEventListener('resize', syncRot); show(); };
   state.exitPfs = exitPfs;
   const toggleFull = () => {
-    hap();
+    hap(); track('fullscreen', state.open?.id || '');
     if (box.classList.contains('pfs')) return exitPfs();
     if (nativeFs()) return (document.exitFullscreen || document.webkitExitFullscreen).call(document);
     const req = box.requestFullscreen || box.webkitRequestFullscreen;
@@ -543,6 +572,7 @@ function setTab(t) {
   if (state.tab === 'profile' && t !== 'profile') { state.ptab = 'acc'; tabScroll.profile = 0; }   // coming back to Profil always starts on Hisob
   closeSheet(); stopPreview();
   state.tab = t; renderHeader();            // the dock indicator slides right away
+  track('view', placeNow());
   const tok = ++navTok; const main = $('#main');
   main.classList.add('leaving');
   setTimeout(() => {
@@ -563,7 +593,7 @@ function buyBar(p) {
 }
 function openProduct(id) {
   const p = state.products.find((x) => x.id === id); if (!p) return;
-  stopPreview(); state.open = p;
+  stopPreview(); state.open = p; track('product', p.id);
   const rel = state.products.filter((x) => x.id !== p.id && (x.category === p.category || true)).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
   const desc = [p.description, ...(p.features?.length ? ['', ...p.features.map((f) => '✓ ' + f)] : [])].filter((x) => x !== undefined).join('\n');
   const ar = clampAr(p.aspect);
@@ -585,6 +615,7 @@ function openProduct(id) {
   buyBar(p);
   showAnimated($('#sheet')); document.body.classList.add('lock'); $('#sBody').scrollTop = 0;
   const v = $('#vid'); initPlayer($('#pbox'));
+  v.addEventListener('playing', () => track('play', p.id), { once: true });
   // a vertical video stays pinned at the top and shrinks (down to 55%) while the page scrolls, so it never disappears
   const sb = $('#sBody'); const wrap = $('#pwrap');
   if (sb._shrink) sb.removeEventListener('scroll', sb._shrink);
@@ -609,10 +640,12 @@ function closeSheet() {
   const v = $('#vid'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
   if (document.fullscreenElement) document.exitFullscreen?.();
   hideAnimated($('#sheet')); document.body.classList.remove('lock'); state.open = null; closePay(); tg?.BackButton?.hide(); schedAutoplay(600);
+  track('view', placeNow());
 }
 
 // ---------- payment ----------
 function openPay(p) {
+  track('buy', p.id);
   const canBal = state.me.balance >= p.price_uzs;
   const canWal = (state.me.stars || 0) >= p.price_stars;
   $('#payCard').innerHTML = `<h3>${esc(_t('pay_title', p.name))}</h3>
@@ -673,6 +706,7 @@ async function waitOwned(id) {
   return false;
 }
 async function payStars(p, btn) {
+  track('pay_opt', 'stars');
   btn.disabled = true;
   try {
     const { link } = await api('/api/buy/stars', { id: p.id });
@@ -687,17 +721,20 @@ async function payStars(p, btn) {
   } catch (e) { btn.disabled = false; toast(e.message, true); }
 }
 async function payBalance(p, btn) {
+  track('pay_opt', 'balance');
   btn.disabled = true;
   try { await api('/api/buy/balance', { id: p.id }); closePay(); toast(_t('paid_bal')); await waitOwned(p.id); }
   catch (e) { btn.disabled = false; toast(e.message, true); }
 }
 async function payWallet(p, btn) {
+  track('pay_opt', 'wallet');
   btn.disabled = true;
   try { await api('/api/buy/wallet', { id: p.id }); closePay(); toast(_t('paid_wal')); await waitOwned(p.id); }
   catch (e) { btn.disabled = false; toast(e.message, true); }
 }
 // ---- Stars wallet top-up ----
 function openTopup(prefill = 0) {
+  track('topup_open', prefill ? 'short' : 'menu');
   const t = state.topup || { min: 10, max: 25000, presets: [50, 100, 250, 500, 1000] };
   $('#payCard').innerHTML = `<h3>${STAR} ${_t('tp_title')}</h3>
     <div class="tp-bal"><span>${_t('tp_now')}</span><b class="tnum">${STAR} ${fmt(state.me.stars || 0)}</b></div>
@@ -714,6 +751,7 @@ async function payTopup(n, btn) {
   const e0 = $('#tpErr'); if (e0) e0.hidden = true;
   if (!Number.isInteger(n) || n < t.min || n > t.max) return fail(_t('tp_range', t.min, fmt(t.max)));
   if (btn) btn.disabled = true;
+  track('topup_pay', n);
   let link;
   try { ({ link } = await api('/api/topup/stars', { amount: n })); }
   catch (e) { return fail(e.message || _t('tp_fail_inv')); }
@@ -732,6 +770,7 @@ async function payTopup(n, btn) {
   } catch (e) { fail(_t('tp_open_fail', e.message || e, n)); }
 }
 async function payCard(p, btn) {
+  track('pay_opt', 'card');
   btn.disabled = true;
   try {
     const r = await api('/api/buy/card', { id: p.id });
@@ -757,40 +796,44 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-lang]'))) { chooseLang(x.dataset.lang); return; }
   if ((x = t.closest('[data-ptab]'))) {
     if (x.dataset.ptab === state.ptab) return;
-    state.ptab = x.dataset.ptab;
+    state.ptab = x.dataset.ptab; track('view', placeNow());
     render(true); const pb = $('#pbody'); if (pb) restart(pb, 'page-in'); return;
   }
-  if (t.closest('[data-histall]')) { state.histAll = !state.histAll; render(true); return; }
+  if (t.closest('[data-histall]')) { track('hist_all'); state.histAll = !state.histAll; render(true); return; }
   if ((x = t.closest('[data-topup]'))) { openTopup(Number(x.dataset.topup) || 0); return; }
   if ((x = t.closest('[data-tp]'))) { payTopup(Number(x.dataset.tp), x); return; }
   if (t.closest('[data-payclose]') || t.id === 'pay') { closePay(); return; }
   if (t.closest('[data-tobot]')) { tg ? tg.close() : null; return; }
   if ((x = t.closest('[data-buy]'))) { const p = state.products.find((q) => q.id === x.dataset.buy); if (p) openPay(p); return; }
-  if ((x = t.closest('[data-dl]'))) { download(Number(x.dataset.dl)); return; }
+  if ((x = t.closest('[data-dl]'))) { track('dl', state.open?.id || ''); download(Number(x.dataset.dl)); return; }
   if ((x = t.closest('[data-send]'))) {
+    track('send_bot', state.open?.id || '');
     x.disabled = true;
     try { await api('/api/send', { orderId: Number(x.dataset.send) }); toast(_t('sent_chat')); } catch (err) { toast(err.message, true); }
     x.disabled = false; return;
   }
   if ((x = t.closest('[data-pshare]'))) {
+    track('share', `product:${x.dataset.pshare}`);
     const link = state.bot ? `https://t.me/${state.bot}?start=p_${x.dataset.pshare}` : (state.me.referral?.link || '');
     const p = state.products.find((q) => q.id === x.dataset.pshare);
     const u = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(_t('share_plugin', p?.name || _t('plugin_word')))}`;
     if (tg?.openTelegramLink) tg.openTelegramLink(u); else window.open(u, '_blank'); return;
   }
   if ((x = t.closest('[data-dbox]'))) { x.classList.toggle('open'); const m = x.querySelector('.more'); m.textContent = x.classList.contains('open') ? _t('less') : _t('more'); return; }
-  if ((x = t.closest('[data-copyid]'))) { try { await navigator.clipboard.writeText(x.dataset.copyid); toast(_t('id_copied')); } catch { toast(`ID: ${x.dataset.copyid}`); } return; }
+  if ((x = t.closest('[data-copyid]'))) { track('id_copy'); try { await navigator.clipboard.writeText(x.dataset.copyid); toast(_t('id_copied')); } catch { toast(`ID: ${x.dataset.copyid}`); } return; }
   if ((x = t.closest('[data-faq]'))) {
     const it = x.closest('.faq'); const open = !it.classList.contains('open');
+    if (open) track('faq', x.dataset.faq);
     $$('.faq.open').forEach((f) => { f.classList.remove('open'); f.querySelector('.faq-q').setAttribute('aria-expanded', 'false'); });
     if (open) { it.classList.add('open'); x.setAttribute('aria-expanded', 'true'); setTimeout(() => it.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' }), 260); }
     tg?.HapticFeedback?.selectionChanged(); return;
   }
-  if ((x = t.closest('[data-cat]'))) { state.cat = x.dataset.cat; renderList(); return; }
+  if ((x = t.closest('[data-cat]'))) { state.cat = x.dataset.cat; track('filter', state.cat); renderList(); return; }
   if ((x = t.closest('[data-tab]'))) { e.preventDefault(); setTab(x.dataset.tab); return; }
   if (t.closest('#back')) { closeSheet(); return; }
-  if (t.closest('[data-copy]')) { try { await navigator.clipboard.writeText(state.me.referral?.link || ''); toast(_t('ok_copied')); } catch { toast(state.me.referral?.link || ''); } return; }
+  if (t.closest('[data-copy]')) { track('ref_copy'); try { await navigator.clipboard.writeText(state.me.referral?.link || ''); toast(_t('ok_copied')); } catch { toast(state.me.referral?.link || ''); } return; }
   if (t.closest('[data-share]')) {
+    track('share', 'ref');
     const u = `https://t.me/share/url?url=${encodeURIComponent(state.me.referral?.link || '')}&text=${encodeURIComponent(_t('share_text'))}`;
     if (tg?.openTelegramLink) tg.openTelegramLink(u); else window.open(u, '_blank'); return;
   }
@@ -824,6 +867,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
     await refresh();
     startPolling();
     const want = new URLSearchParams(location.search).get('p');
+    track('open', want ? 'link' : 'menu'); track('view', placeNow());
     if (want) openProduct(want);
   } catch (e) {
     $('#main').innerHTML = `<div class="empty glass center-note">${ic('search-off')}<b>${_t('err')}</b><span>${esc(e.message)}</span></div>`;
