@@ -373,7 +373,7 @@ async function analytics(el) {
     const weak = d.products.filter((p) => p.opened >= 5 && pctOf(p.buy, p.opened) < 10).sort((x, y) => y.opened - x.opened)[0];
     if (weak) tips.push(`<b>«${pname(weak.id)}»</b> sahifasiga ${weak.opened} marta kirilgan, lekin faqat ${pf(pctOf(weak.buy, weak.opened))} i sotib olishga o'tgan: narx va tavsifni qayta ko'rib chiqing.`);
   }
-  const range = [[1, '24 soat'], [7, '7 kun'], [30, '30 kun']];
+  const range = [[1, '24 soat'], [7, '7 kun'], [20, '20 kun']];
   const kpi = (label, val, sub) => `<div class="card kpi"><div class="kpi-top"><span>${label}</span></div><b>${val}</b><small>${sub}</small></div>`;
   const conv = pctOf(f.paid_any, S);
   const dmax = Math.max(1, ...d.daily.map((x) => x.sessions));
