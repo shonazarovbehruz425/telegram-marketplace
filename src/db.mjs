@@ -79,10 +79,12 @@ export async function createDb(conn) {
     await query(`CREATE TABLE IF NOT EXISTS events (
       id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ NOT NULL DEFAULT now(), user_id BIGINT, sid TEXT,
       src TEXT NOT NULL DEFAULT 'app', name TEXT NOT NULL, target TEXT NOT NULL DEFAULT '')`);
+    // slim on purpose (Neon's free plan has 0.5 GB): one time index, a tiny index for purchases, nothing else; 45 days are kept
     await query('CREATE INDEX IF NOT EXISTS events_ts_idx ON events (ts)');
-    await query('CREATE INDEX IF NOT EXISTS events_sid_idx ON events (sid, ts)');
-    await query('CREATE INDEX IF NOT EXISTS events_name_idx ON events (name, ts)');
-    await query(`DELETE FROM events WHERE ts < now() - interval '120 days'`);
+    await query(`CREATE INDEX IF NOT EXISTS events_paid_idx ON events (user_id, ts) WHERE name = 'paid'`);
+    await query('DROP INDEX IF EXISTS events_sid_idx');
+    await query('DROP INDEX IF EXISTS events_name_idx');
+    await query(`DELETE FROM events WHERE ts < now() - interval '45 days'`);
 
     // ---- deleted products stay deleted: catalog.json / the schema seed must never bring them back on a restart ----
     await query('CREATE TABLE IF NOT EXISTS deleted_products (id TEXT PRIMARY KEY, deleted_at TIMESTAMPTZ NOT NULL DEFAULT now())');
@@ -574,7 +576,7 @@ export async function createDb(conn) {
     },
     trackBot: (userId, name, target = '') => query(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'bot', $2, $3)`, [userId, name, String(target).slice(0, 64)]),
     async analytics(days = 7) {
-      days = [1, 7, 30, 90].includes(days) ? days : 7;
+      days = [1, 7, 30].includes(days) ? days : 7;
       const since = new Date(Date.now() - days * 86400e3).toISOString();
       const A = `src = 'app' AND sid IS NOT NULL AND ts >= $1`;
       const num = (v) => Number(v) || 0;
@@ -616,6 +618,7 @@ export async function createDb(conn) {
       const n = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' && /^\d+$/.test(v) && !['id', 'target', 'name', 'q', 'loc', 'd'].includes(k) ? Number(v) : v])));
       return {
         days, sessions: num(f.sessions), users: num(f.users), events,
+        storage: await (async () => { const r = (await query(`SELECT pg_total_relation_size('events') AS b, (SELECT count(*) FROM events) AS n`))[0]; return { bytes: num(r.b), rows: num(r.n), keepDays: 45 }; })(),
         funnel: { sessions: num(f.sessions), product: num(f.prod), buy: num(f.buy), payopt: num(f.po), paid: num(f.paid), paid_any: num(f.paid_any) },
         video: { played: num(f.played), played_buy: num(f.played_buy), unplayed: num(f.unplayed), unplayed_buy: num(f.unplayed_buy) },
         screens: n(screens), exits: n(exits), actions: n(actions), searches: n(searches), bot: n(bot), daily: n(daily), entries: n(entries),
@@ -696,5 +699,6 @@ export async function createDb(conn) {
   await migrate();
   await reload();
   setInterval(() => reload().catch((e) => console.error('[db reload]', e.message)), 60000).unref();
+  setInterval(() => query(`DELETE FROM events WHERE ts < now() - interval '45 days'`).catch((e) => console.error('[events purge]', e.message)), 6 * 3600 * 1000).unref();
   return api;
 }

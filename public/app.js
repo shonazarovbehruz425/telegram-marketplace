@@ -49,7 +49,7 @@ async function api(path, body) {
 }
 
 // ---------- usage statistics (screens, taps) - batched; read in the admin panel "Analitika" ----------
-const SID = (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/[^\w-]/g, '').slice(0, 40);
+const SID = (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`).replace(/[^\w]/g, '').slice(0, 16);   // short: it is stored with every event
 const trackQ = []; let trackT = 0;
 function flushTrack() {
   clearTimeout(trackT); trackT = 0;

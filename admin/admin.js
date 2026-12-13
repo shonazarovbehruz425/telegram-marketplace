@@ -373,7 +373,7 @@ async function analytics(el) {
     const weak = d.products.filter((p) => p.opened >= 5 && pctOf(p.buy, p.opened) < 10).sort((x, y) => y.opened - x.opened)[0];
     if (weak) tips.push(`<b>«${pname(weak.id)}»</b> sahifasiga ${weak.opened} marta kirilgan, lekin faqat ${pf(pctOf(weak.buy, weak.opened))} i sotib olishga o'tgan: narx va tavsifni qayta ko'rib chiqing.`);
   }
-  const range = [[1, '24 soat'], [7, '7 kun'], [30, '30 kun'], [90, '90 kun']];
+  const range = [[1, '24 soat'], [7, '7 kun'], [30, '30 kun']];
   const kpi = (label, val, sub) => `<div class="card kpi"><div class="kpi-top"><span>${label}</span></div><b>${val}</b><small>${sub}</small></div>`;
   const conv = pctOf(f.paid_any, S);
   const dmax = Math.max(1, ...d.daily.map((x) => x.sessions));
@@ -403,7 +403,7 @@ async function analytics(el) {
       <div class="card"><div class="card-h"><h3>Qidiruv so'zlari</h3><span class="muted">mijozlar nima qidirdi</span></div>${anBars(d.searches.map((s) => ({ label: esc(s.q), n: s.n, pct: pctOf(s.sessions, S) })), { color: 'var(--acc)', empty: "Hali qidiruv bo'lmagan" })}</div>
       <div class="card"><div class="card-h"><h3>Botdagi tugmalar va buyruqlar</h3><span class="muted">bosilgan soni</span></div>${anBars(d.bot.slice(0, 12).map((b) => ({ label: b.name === 'cmd' ? `/${esc(b.target)}` : (AN_BTN[b.target] || esc(b.target)), n: b.n, pct: pctOf(b.users, Math.max(1, ...d.bot.map((x) => x.users))) })), { color: 'var(--ok)' })}<div class="muted" style="font-size:12px;margin-top:6px">Foiz = eng faol tugma bosgan mijozlarga nisbatan</div></div>
     </div>
-    <div class="card" style="margin-top:16px"><div class="card-h"><h3>Kunlik sessiyalar</h3></div><div class="an-days">${d.daily.map((x) => `<div title="${x.d}: ${x.sessions} sessiya, ${x.users} mijoz"><i style="height:${Math.max(3, (x.sessions / dmax) * 100)}%"></i><span>${x.d.slice(5)}</span></div>`).join('') || '<span class="muted">Ma\'lumot yo\'q</span>'}</div></div>`;
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>Kunlik sessiyalar</h3><span class="muted">bazada ${fmt(d.storage.rows)} yozuv · ${(d.storage.bytes / 1048576).toFixed(1).replace('.', ',')} MB · oxirgi ${d.storage.keepDays} kun saqlanadi</span></div><div class="an-days">${d.daily.map((x) => `<div title="${x.d}: ${x.sessions} sessiya, ${x.users} mijoz"><i style="height:${Math.max(3, (x.sessions / dmax) * 100)}%"></i><span>${x.d.slice(5)}</span></div>`).join('') || '<span class="muted">Ma\'lumot yo\'q</span>'}</div></div>`;
 }
 
 // ---------- payments history ----------
