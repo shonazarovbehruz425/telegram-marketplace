@@ -331,7 +331,7 @@ async function analytics(el) {
   const steps = [
     { k: 'open', label: 'Ilovaga kirdi', n: f.sessions },
     { k: 'product', label: 'Plagin sahifasini ochdi', n: f.product },
-    { k: 'buy', label: '«Sotib olish» ni bosdi', n: f.buy },
+    { k: 'buy', label: 'Sotib olish tugmasini bosdi', n: f.buy },
     { k: 'payopt', label: "To'lov usulini tanladi", n: f.payopt },
     { k: 'paid', label: 'Xarid qildi', n: f.paid },
   ];
@@ -404,7 +404,7 @@ async function analytics(el) {
     <div class="grid cols-2" style="margin-bottom:16px">
       <div class="card"><div class="card-h"><h3>Voronka: mijoz qayerda to'xtaydi</h3><span class="muted">sessiyalar</span></div>
         <div class="an-funnel">${steps.map((s, i) => `<div class="an-step ${worst && worst.i === i ? 'worst' : ''}"><div class="an-sb"><i style="width:${Math.max(3, pctOf(s.n, steps[0].n))}%"></i><span>${s.label}</span></div>
-          <div class="an-sv"><b>${fmt(s.n)}</b><span>${pf(pctOf(s.n, steps[0].n))}</span>${i ? `<em class="${s.drop >= 50 ? 'bad' : ''}">−${pf(s.drop)} ketdi</em>` : ''}</div></div>`).join('')}</div></div>
+          <div class="an-sv"><b>${fmt(s.n)}</b><span>${pf(pctOf(s.n, steps[0].n))}</span>${i ? (s.drop > 0 ? `<em class="${s.drop >= 50 ? 'bad' : ''}">−${pf(s.drop)} ketdi</em>` : '<em>hamma o\'tdi</em>') : ''}</div></div>`).join('')}</div></div>
       <div class="card"><div class="card-h"><h3>Qayerdan chiqib ketishdi</h3><span class="muted">oxirgi ko'rgan joy, % sessiya</span></div>${anBars(exitRows.slice(0, 12))}</div>
     </div>
     <div class="grid cols-2" style="margin-bottom:16px">
