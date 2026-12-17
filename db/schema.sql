@@ -67,6 +67,15 @@ ALTER TABLE products ADD COLUMN IF NOT EXISTS format TEXT;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS custom BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE products ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 
+-- ===== catalog sections (plugin | program | ai) and delivery kinds - see SECTIONS_SPEC.md =====
+ALTER TABLE products ADD COLUMN IF NOT EXISTS section      TEXT NOT NULL DEFAULT 'plugin' CHECK (section IN ('plugin','program','ai'));
+ALTER TABLE products ADD COLUMN IF NOT EXISTS delivery     TEXT NOT NULL DEFAULT 'file'   CHECK (delivery IN ('file','account','link','text'));
+ALTER TABLE products ADD COLUMN IF NOT EXISTS stock_mode   TEXT NOT NULL DEFAULT 'unique' CHECK (stock_mode IN ('unique','shared'));
+ALTER TABLE products ADD COLUMN IF NOT EXISTS shared_data  TEXT;                 -- sealed JSON of item fields (shared mode)
+ALTER TABLE products ADD COLUMN IF NOT EXISTS shared_enc   BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS instructions TEXT;                 -- shown to the buyer together with the delivery (<= 2000)
+ALTER TABLE products ADD COLUMN IF NOT EXISTS duration     TEXT;                 -- free text on the card, e.g. "1 oy" (<= 40)
+
 -- ============ PAYMENT PUBLIC ID (unique per payment, e.g. P-7K3F9Q2M) ============
 CREATE OR REPLACE FUNCTION gen_public_id() RETURNS TEXT LANGUAGE plpgsql AS $$
 DECLARE chars TEXT := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; s TEXT := ''; i INT;
@@ -114,9 +123,36 @@ BEGIN
   END IF;
 END $$;
 
--- a user can own a product only once
-CREATE UNIQUE INDEX IF NOT EXISTS orders_one_paid_per_product ON orders (user_id, product_id) WHERE status = 'paid';
+-- a user can own a product only once - except repeatable (AI subscription) products: every purchase there is its own order
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS repeatable BOOLEAN NOT NULL DEFAULT FALSE;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'orders_one_paid_per_product' AND indexdef NOT LIKE '%repeatable%') THEN
+    DROP INDEX orders_one_paid_per_product;   -- the pre-sections index (no "NOT repeatable"); swapped inside this one transaction
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'orders_one_paid_per_product') THEN
+    CREATE UNIQUE INDEX orders_one_paid_per_product ON orders (user_id, product_id) WHERE status = 'paid' AND NOT repeatable;
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS orders_charge_uidx ON orders (charge_id) WHERE charge_id IS NOT NULL;
+
+-- ============ PRODUCT STOCK (unique items of "account | link | text" products: one row = one sale) ============
+CREATE TABLE IF NOT EXISTS product_stock (
+  id BIGSERIAL PRIMARY KEY,
+  product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  data TEXT NOT NULL,                      -- sealed JSON of item fields (see src/secrets.mjs)
+  enc BOOLEAN NOT NULL DEFAULT FALSE,
+  fp TEXT NOT NULL,                        -- fingerprint of the plain fields (HMAC keyed from STOCK_KEY, 'h1:' prefix; plain sha256 without a key) -> duplicates are skipped
+  kid TEXT NOT NULL DEFAULT '',            -- id of the STOCK_KEY the row was sealed with ('' = plain / unknown): rows of another key are never sold
+  status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available','reserved','sold')),
+  order_id BIGINT REFERENCES orders(id) ON DELETE SET NULL,
+  reserved_until TIMESTAMPTZ,
+  sold_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (product_id, fp)
+);
+ALTER TABLE product_stock ADD COLUMN IF NOT EXISTS kid TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS product_stock_avail_idx ON product_stock (product_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS product_stock_order_uidx ON product_stock (order_id) WHERE order_id IS NOT NULL;
 
 -- ============ DOWNLOAD LINKS ============
 CREATE TABLE IF NOT EXISTS downloads (

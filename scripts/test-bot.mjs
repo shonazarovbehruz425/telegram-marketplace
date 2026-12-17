@@ -13,9 +13,11 @@ const db = await createDb(conn);
 
 const log = [];
 const allHtml = [];
+const allMarkups = [];
 const tg = {
   call: async (method, params = {}, files) => {
     log.push({ method, params, files: !!files });
+    if (params.reply_markup?.inline_keyboard) allMarkups.push(params.reply_markup);
     if (params.parse_mode === 'HTML') allHtml.push(String(params.text ?? params.caption ?? ''));
     if (method === 'getMe') return { username: 'testbot' };
     if (method === 'sendVideo') return { message_id: 1, video: { file_id: 'vid_' + params.chat_id } };
@@ -97,7 +99,7 @@ ok('Xaridlarim edits in place (back -> home / profile)');
   assert.ok(ed, 'edited in place');
   for (const must of [/Plagin nima\?/, /AI agent/, /bitta buyruq/, /INSTALL\.md/, /namuna videosi/, /Xaridlarim/]) assert.match(ed.params.text, must);
   const kb = ed.params.reply_markup.inline_keyboard.flat();
-  assert.ok(kb.some((b) => b.callback_data === 'pg:0:about') && kb.some((b) => b.callback_data === 'home'));
+  assert.ok(kb.some((b) => b.callback_data === 'cs:about') && kb.some((b) => b.callback_data === 'home'));
   clear();
   await msg(alice, '/about');
   assert.ok(sent(1001, /Plagin nima\?/));
@@ -139,24 +141,32 @@ ok('Xaridlarim edits in place (back -> home / profile)');
   clear();
   await cbq(alice, `dm:${mine.id}`, { message_id: 130, chat: { id: 1001 }, text: 'list' });
   const card = log.find((l) => l.method === 'editMessageMedia');
-  const toCat = card.params.reply_markup.inline_keyboard.flat().find((b) => /^pg:0/.test(b.callback_data));
-  assert.equal(toCat.callback_data, `pg:0:dm:${mine.id}`, 'file card links to the catalog with a return address');
+  const toCat = card.params.reply_markup.inline_keyboard.flat().find((b) => /^(cs|pg:0)/.test(b.callback_data));
+  assert.equal(toCat.callback_data, `cs:dm:${mine.id}`, 'the Katalog button of a delivery opens the section chooser, with a return address');
   clear();
   await cbq(alice, toCat.callback_data, { message_id: 130, chat: { id: 1001 }, document: { file_id: 'f' } });
-  const cat2 = log.find((l) => l.method === 'sendMessage' && /katalogi/.test(l.params.text || ''));
+  const chooser = log.find((l) => l.method === 'sendMessage' && /Bo'limni tanlang/.test(l.params.text || ''));
+  assert.ok(chooser, 'chooser (the file card stays, the chooser is a new message)');
+  const chKb = chooser.params.reply_markup.inline_keyboard.flat();
+  assert.ok(chKb.some((b) => b.callback_data === `dm:${mine.id}` && /Orqaga/.test(b.text)), 'chooser back -> the file card');
+  const toPlugins = chKb.find((b) => /^pg:0/.test(b.callback_data));
+  assert.equal(toPlugins.callback_data, `pg:0:cs:dm:${mine.id}`, 'plugin list opened from the chooser remembers the chain');
+  clear();
+  await cbq(alice, toPlugins.callback_data, { message_id: 131, chat: { id: 1001 }, text: 'chooser' });
+  const cat2 = log.find((l) => l.method === 'editMessageText' && /katalogi/.test(l.params.text || ''));
   const kb2 = cat2.params.reply_markup.inline_keyboard.flat();
-  assert.ok(kb2.some((b) => b.callback_data === `dm:${mine.id}` && /Orqaga/.test(b.text)), 'catalog back -> the file card');
+  assert.ok(kb2.some((b) => b.callback_data === `cs:dm:${mine.id}` && /Orqaga/.test(b.text)), 'catalog back -> the chooser (which leads back to the file card)');
   assert.ok(!kb2.some((b) => b.callback_data === 'home'), 'not the main menu');
-  assert.ok(kb2.filter((b) => /^p:/.test(b.callback_data)).every((b) => b.callback_data.endsWith(`:dm:${mine.id}`)), 'product buttons keep the return address');
+  assert.ok(kb2.filter((b) => /^p:/.test(b.callback_data)).every((b) => b.callback_data.endsWith(`:cs:dm:${mine.id}`)), 'product buttons keep the return address');
   // product card inside that catalog: its back goes to the catalog page, which still remembers the origin
   clear();
   await cbq(alice, kb2.find((b) => /^p:/.test(b.callback_data)).callback_data, { message_id: 131, chat: { id: 1001 }, text: 'cat' });
   const prod = log.find((l) => l.method === 'sendVideo');
-  assert.ok(prod.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === `pg:0:dm:${mine.id}`), 'product back keeps the chain');
+  assert.ok(prod.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === `pg:0:cs:dm:${mine.id}`), 'product back keeps the chain');
   // pagination keeps it too; forged return addresses are ignored
   const nextBtn = kb2.find((b) => /^pg:1/.test(b.callback_data));
   assert.equal(nextBtn.style, 'danger', 'page arrows are red');
-  assert.equal(nextBtn.callback_data, `pg:1:dm:${mine.id}`);
+  assert.equal(nextBtn.callback_data, `pg:1:cs:dm:${mine.id}`);
   clear();
   await cbq(alice, 'pg:0:evil:payload', { message_id: 132, chat: { id: 1001 }, text: 'cat' });
   assert.ok(log.find((l) => l.method === 'editMessageText').params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'home'), 'unknown return address -> main menu');
@@ -174,13 +184,23 @@ assert.equal((await db.getUser(2002)).referred_by, 1001);
 assert.ok(sent(1001, /Yangi do'st qo'shildi/));
 ok('/start ref_CODE attaches inviter and notifies');
 
-// 5. catalog + product card (video) + back buttons
+// 5. catalog: section chooser first, then the plugin list; product card (video) + back buttons
 clear();
 await msg(bob, '/catalog');
-const cat = log.find((l) => l.method === 'sendMessage' && /katalogi/.test(l.params.text));
-assert.ok(cat);
+{
+  const ch = log.find((l) => l.method === 'sendMessage' && /Bo'limni tanlang/.test(l.params.text));
+  assert.ok(ch, '/catalog opens the section chooser');
+  const cb = ch.params.reply_markup.inline_keyboard.flat();
+  assert.ok(cb.some((b) => b.callback_data === 'pg:0:cs' && /^🧩 Plaginlar \(\d+\)$/.test(b.text)), 'chooser offers the plugin list with a count');
+  assert.ok(cb.some((b) => b.callback_data === 'sl:program:0:cs') && cb.some((b) => b.callback_data === 'sl:ai:0:cs'), 'chooser offers programs and AI subscriptions');
+  assert.ok(cb.some((b) => b.callback_data === 'home'), 'chooser back -> home');
+}
+clear();
+await cbq(bob, 'pg:0:cs', { message_id: 5, chat: { id: 2002 }, text: 'chooser' });
+const cat = log.find((l) => l.method === 'editMessageText' && /katalogi/.test(l.params.text));
+assert.ok(cat, 'plugin list opened from the chooser');
 const flat = cat.params.reply_markup.inline_keyboard.flat();
-assert.ok(flat.some((b) => b.callback_data === 'home'), 'back from catalog');
+assert.ok(flat.some((b) => b.callback_data === 'cs' && /Orqaga/.test(b.text)) && !flat.some((b) => b.callback_data === 'home'), 'back from the plugin list -> chooser');
 assert.ok(flat.filter((b) => /^p:/.test(b.callback_data)).length === 8, '8 products per page');
 clear();
 await cbq(bob, 'p:stickman-studio');
@@ -462,7 +482,8 @@ ok('blocked user ignored');
   clear(); await msgRaw(lia, '/start');
   assert.ok(sent(7007, /Hi, <b>Lia/) && !log.some((l) => /Tilni tanlang/.test(l.params.text || '')), 'chosen once, never asked again');
   clear(); await msgRaw(lia, '/profile'); assert.ok(sent(7007, /Profile/) && sent(7007, /Stars balance/));
-  clear(); await msgRaw(lia, '/catalog'); assert.ok(sent(7007, /Plugin catalog/));
+  clear(); await msgRaw(lia, '/catalog'); assert.ok(sent(7007, /Choose a section/) && sent(7007, /AI subscriptions/), 'chooser in English');
+  clear(); await cbqRaw(lia, 'pg:0:cs', { message_id: 5, chat: { id: 7007 }, text: 'x' }); assert.ok(log.some((l) => l.method === 'editMessageText' && /Plugin catalog/.test(l.params.text)));
   clear(); await msgRaw(lia, '/promo NOPE1234'); assert.ok(sent(7007, /was not found/));
   clear(); await msgRaw(lia, '/topup 3'); assert.ok(sent(7007, /whole number/));
   clear(); await msgRaw(lia, 'hello'); assert.ok(sent(7007, /Tap \/catalog/));
@@ -473,7 +494,8 @@ ok('blocked user ignored');
   clear(); await cbqRaw(lia, 'ls:ru', { message_id: 9, chat: { id: 7007 }, text: 'x' });
   assert.equal((await db.getUser(7007)).lang, 'ru'); assert.ok(log.some((l) => l.method === 'editMessageText' && /Текущий язык/.test(l.params.text)));
   clear(); await msgRaw(lia, '/profile'); assert.ok(sent(7007, /Профиль/) && sent(7007, /Счёт Stars/));
-  clear(); await msgRaw(lia, '/catalog'); assert.ok(sent(7007, /Каталог плагинов/));
+  clear(); await msgRaw(lia, '/catalog'); assert.ok(sent(7007, /Выберите раздел/) && sent(7007, /ИИ-подписки/), 'chooser in Russian');
+  clear(); await cbqRaw(lia, 'pg:0:cs', { message_id: 5, chat: { id: 7007 }, text: 'x' }); assert.ok(log.some((l) => l.method === 'editMessageText' && /Каталог плагинов/.test(l.params.text)));
   // from the profile / home button the same screen is re-rendered in the new language
   clear(); await cbqRaw(lia, 'lg:pf', { message_id: 9, chat: { id: 7007 }, text: 'x' }); assert.ok(log.some((l) => /Текущий язык/.test(l.params.text || '')));
   clear(); await cbqRaw(lia, 'ls:uz:pf', { message_id: 9, chat: { id: 7007 }, text: 'x' }); assert.ok(log.some((l) => l.method === 'editMessageText' && /Profil/.test(l.params.text) && /Stars hisob/.test(l.params.text)));
@@ -529,6 +551,18 @@ for (const t of allHtml) {
   assert.ok(!/<(?!\/?(?:b|i|u|s|code|pre|a|blockquote)\b)[^>]*>/.test(t.replace(/&lt;|&gt;/g, '')), 'stray < in text');
 }
 ok(`all ${allHtml.length} HTML messages have valid, balanced tags`);
+
+// Telegram rejects callback_data over 64 bytes: check every keyboard the bot produced in this run
+{
+  let buttons = 0;
+  for (const mk of allMarkups) for (const row of mk.inline_keyboard) for (const btn of row) {
+    buttons++;
+    assert.ok(String(btn.text).length > 0, 'button without text');
+    if (btn.callback_data !== undefined) assert.ok(Buffer.byteLength(btn.callback_data) <= 64, `callback_data too long: ${btn.callback_data}`);
+  }
+  assert.ok(buttons > 50, 'keyboards were collected');
+  ok(`all ${buttons} inline buttons have callback_data <= 64 bytes`);
+}
 
 console.log(`\nALL ${n} BOT FLOWS PASSED`);
 await db.close();

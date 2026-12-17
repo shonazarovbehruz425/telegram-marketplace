@@ -27,10 +27,16 @@ const catL = (c) => I18N[LANG]?.cats?.[c] || c;
 
 const initData = tg?.initData || '';
 const devUser = new URLSearchParams(location.search).get('dev');
+// catalog sections: plugins (as ever), programs, AI subscriptions
+const SECS = ['plugin', 'program', 'ai'];
+const SEC_TINT = { plugin: '#92F2FE', program: '#34D399', ai: '#FF9AA2' };   // robot curtain + tab accent
+const SEC_ICON = { plugin: 'puzzle', program: 'code', ai: 'spark' };
+const DL_ICON = { file: 'down', account: 'user', link: 'link', text: 'key' };
 const state = {
   history: [], ptab: 'acc', products: [], payments: { stars: true, card: false, balance: true }, bot: null, loaded: false,
   me: { balance: 0, stars: 0, phone: null, phone_verified: false, referral: {} },
   tab: 'catalog', q: '', cat: 'Hammasi', open: null,
+  sec: (() => { try { const s = localStorage.getItem('sec'); if (SECS.includes(s)) return s; } catch {} return 'plugin'; })(),
 };
 
 if (tg) {
@@ -44,7 +50,7 @@ async function api(path, body) {
   if (body) headers['content-type'] = 'application/json';
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || _t('err'));
+  if (!r.ok) throw Object.assign(new Error(d.error || _t('err')), { code: d.code || '', status: r.status });   // code: 'soldout' | 'unreadable' | ...
   return d;
 }
 
@@ -105,12 +111,25 @@ function aspectText(a) {
   return Math.abs(best[0] - a) / best[0] < 0.06 ? best[1] : a.toFixed(2);
 }
 const kindOf = (p) => (KINDS.includes(p.format) ? p.format : 'adaptive');
-const sections = () => ['Hammasi', ...KINDS.map((k) => 'kind:' + k), ...new Set(state.products.map((p) => p.category))];
+const secOf = (p) => (SECS.includes(p?.section) ? p.section : 'plugin');
+// the server also sends products the customer paid for after the admin hid them (listed:false): they live in "Xaridlarim" and on their own page,
+// but never in the catalog tabs, counts, search, chips or "related" lists
+const isListed = (p) => p.listed !== false;
+const inSec = (s) => state.products.filter((p) => secOf(p) === s && isListed(p));
+const stockBased = (p) => !!p.delivery && p.delivery !== 'file';   // the customer receives an account / link / key, not a file
+const canBuy = (p) => isListed(p) && !p.soldOut && (!p.owned || !!p.repeatable);   // hidden products cannot be bought; a sold-out one neither; owned ones only when repeatable (AI)
+const outOfStock = (p) => isListed(p) && p.soldOut && (!p.owned || !!p.repeatable);   // "Tugagan" only matters where it blocks a purchase (an owned one-off item keeps its details)
+const hiddenNote = (p) => (isListed(p) ? '' : `<p class="xsold hid" role="status">${esc(_t('hidden_note'))}</p>`);
+// chips of a section: plugins keep the Long / Shorts / adaptive chips + categories, the other sections only categories
+const sections = (sec = state.sec) => (sec === 'plugin'
+  ? ['Hammasi', ...KINDS.map((k) => 'kind:' + k), ...new Set(inSec('plugin').map((p) => p.category))]
+  : ['Hammasi', ...new Set(inSec(sec).map((p) => p.category))]);
 const cats = sections;
 const matchSection = (p, c) => c === 'Hammasi' || (c.startsWith('kind:') ? kindOf(p) === c.slice(5) : p.category === c);
-function filtered() {
-  const q = state.q.trim().toLowerCase();
-  return state.products.filter((p) => matchSection(p, state.cat) && (!q || `${p.name} ${p.tagline} ${p.category} ${_t('kind_' + kindOf(p))}`.toLowerCase().includes(q)));
+const searchText = (p) => (secOf(p) === 'plugin' ? `${p.name} ${p.tagline} ${p.category} ${_t('kind_' + kindOf(p))}` : `${p.name} ${p.tagline} ${p.category} ${p.duration || ''} ${_t('dl_' + p.delivery)}`).toLowerCase();
+function filtered(sec = state.sec, cat = state.cat, q = state.q) {
+  q = String(q || '').trim().toLowerCase();
+  return inSec(sec).filter((p) => matchSection(p, cat) && (!q || searchText(p).includes(q)));
 }
 // video shape: 9:16 (0.5625) ... 16:9 (1.778) ... 4:3 (1.333); clamped so extreme files still fit the layout
 const clampAr = (a) => Math.min(2.2, Math.max(0.5625, Number(a) || 1.7778));
@@ -131,19 +150,57 @@ function thumb(p, { small = false } = {}) {
   </div>`;
 }
 function shortsCard(p, i = 0) {
-  return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="--i:${Math.min(i, 10)}">
-    <img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async"><span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
+  const nopic = !p.poster;
+  return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="--i:${Math.min(i, 10)}${nopic ? `;${xGrad(p)};background:linear-gradient(135deg,hsl(var(--h1) 82% 70%),hsl(var(--h2) 78% 58%))` : ''}">
+    ${nopic ? genCover(p) : `<img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">`}<span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
     <div class="txt"><div class="fm"><i class="k-${kindOf(p)}">${esc(_t('kshort_' + kindOf(p)))}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)}</span></div></article>`;
 }
+// ---- program / AI cards: the cover on top (a generated gradient + icon + initial when there is none), the details below ----
+const DL_KEY = { file: 'dl_file', account: 'dl_account', link: 'dl_link', text: 'dl_text' };
+const initialOf = (s) => (clean(s).match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
+const genCover = (p) => `<span class="xc-gen">${ic(SEC_ICON[secOf(p)], 'xc-gi')}<b>${esc(initialOf(p.name))}</b></span>`;
+const boughtN = (p) => (p.repeatable ? Math.max(p.owned ? 1 : 0, (p.purchases || []).length) : (p.owned ? 1 : 0));
+const boughtTxt = (n) => (n > 1 ? ` ×${n >= 20 ? '20+' : n}` : '');
+const dlChip = (p, cls = '') => `<i class="dl d-${esc(p.delivery)} ${cls}">${ic(DL_ICON[p.delivery] || 'key', 'sm')}${esc(_t(DL_KEY[p.delivery] || 'dl_text'))}</i>`;
+function xcCard(p, i = 0) {
+  const sec = secOf(p);
+  const h1 = hue(p.id + p.name), h2 = (h1 + 52) % 360;
+  const sold = p.soldOut && !p.owned;   // what the customer already bought is theirs: no "Tugagan" ribbon / "Qoldi: N" pill on it
+  const left = !p.owned && typeof p.stock === 'number' && p.stock > 0 && p.stock <= 5 && !p.soldOut ? p.stock : null;
+  const corner = p.owned ? `<span class="pb mint tnum">✓${boughtTxt(boughtN(p))}</span>` : p.soldOut ? '' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`;
+  const meta = sec === 'ai'
+    ? `<div class="xc-chips">${p.duration ? `<i class="dur">${ic('clock', 'sm')}${esc(p.duration)}</i>` : ''}${dlChip(p)}</div>`
+    : `<span class="xc-m">${esc(catL(p.category))}${p.version ? ` · v${esc(p.version)}` : ''}</span>`;
+  return `<article class="xc xc-${sec}${sold ? ' sold' : ''}${p.owned ? ' own' : ''}" data-open="${esc(p.id)}" style="--i:${Math.min(i, 10)}">
+    <div class="xc-cv" style="--h1:${h1};--h2:${h2}"${p.video ? ` data-vid="${esc(p.video)}"` : ''}>
+      ${p.poster ? `<img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">` : genCover(p)}
+      ${p.video ? `<span class="pl">${ic('play')}</span>` : ''}${corner}
+      ${sold ? `<span class="xc-rib">${esc(_t('soldout'))}</span>` : left !== null ? `<span class="xc-left">${esc(_t('stock_left', left))}</span>` : ''}
+    </div>
+    <div class="xc-b"><b>${esc(p.name)}</b>${meta}</div></article>`;
+}
 const emptyBox = (icon, title, text) => `<div class="empty glass">${ic(icon)}<b>${esc(title)}</b><span>${esc(text)}</span></div>`;
-const searchBar = () => `<form class="search glass-pill" role="search" onsubmit="return false"><svg class="ic"><use href="#i-search"/></svg><input id="q" type="search" placeholder="${esc(_t('search_ph'))}" value="${esc(state.q)}" autocomplete="off" aria-label="${esc(_t('search_aria'))}"></form>`;
+const searchBar = (sec = state.sec) => `<form class="search glass-pill" role="search" onsubmit="return false"><svg class="ic"><use href="#i-search"/></svg><input id="q" type="search" placeholder="${esc(_t(sec === 'plugin' ? 'search_ph' : 'search_ph_' + sec))}" value="${esc(state.q)}" autocomplete="off" aria-label="${esc(_t('search_aria'))}"></form>`;
 const chipLabel = (c) => (c === 'Hammasi' ? _t('all') : c.startsWith('kind:') ? _t('kind_' + c.slice(5)) : catL(c));
-const chipsBar = () => `<nav class="chips" id="chips" aria-label="${esc(_t('chips_aria'))}">${sections().map((c) => {
-  const n = state.products.filter((p) => matchSection(p, c)).length;
-  const kind = c.startsWith('kind:');
-  return `<button data-cat="${esc(c)}" class="${c === state.cat ? 'on' : ''}${kind ? ' kind' : ''}">${kind ? `<span class="k-ic k-${c.slice(5)}"></span>` : ''}${esc(chipLabel(c))}${c === 'Hammasi' ? '' : ` <em>${n}</em>`}</button>`;
-}).join('')}</nav>`;
+const chipsBar = (sec = state.sec, cat = state.cat) => {
+  const list = inSec(sec);
+  return `<nav class="chips" id="chips" aria-label="${esc(_t('chips_aria'))}"${list.length ? '' : ' hidden'}>${sections(sec).map((c) => {
+    const n = list.filter((p) => matchSection(p, c)).length;
+    const kind = c.startsWith('kind:');
+    return `<button data-cat="${esc(c)}" class="${c === cat ? 'on' : ''}${kind ? ' kind' : ''}">${kind ? `<span class="k-ic k-${c.slice(5)}"></span>` : ''}${esc(chipLabel(c))}${c === 'Hammasi' ? '' : ` <em>${n}</em>`}</button>`;
+  }).join('')}</nav>`;
+};
 const noResult = () => emptyBox('search-off', _t('no_result'), _t('no_result_t'));
+// an empty section: friendly "coming soon" with the robot (never a blank screen)
+const soonBox = (sec) => `<div class="empty glass soon"><svg class="rb" aria-hidden="true"><use href="#e-robot"/></svg><b>${esc(_t('soon_t'))}</b><span>${esc(_t('soon_' + sec))}</span></div>`;
+// nothing found in this section but the other ones have matches: say so, one tap switches
+function otherHint(sec, q = state.q) {
+  if (!String(q || '').trim()) return '';
+  const hits = SECS.filter((s) => s !== sec).map((s) => [s, filtered(s, 'Hammasi', q).length]).filter(([, n]) => n > 0);
+  if (!hits.length) return '';
+  const total = hits.reduce((a, [, n]) => a + n, 0);
+  return `<div class="oth glass"><b>${esc(_t('other_secs', total))}</b><div class="oth-b">${hits.map(([s, n]) => `<button class="btn-ink btn-sm" data-gosec="${s}">${ic(SEC_ICON[s], 'sm')}${esc(_t('sec_' + s))} <em class="tnum">${n}</em></button>`).join('')}</div></div>`;
+}
 
 // ---------- views ----------
 // Long (landscape 16:9) plugins live in two slowly drifting rows, right -> left, looping for ever; everything else stays in the 2-column grid
@@ -168,8 +225,9 @@ function longRows(items) {
   };
   return `${head}<div class="mq">${rows.filter((r) => r.length).map((r, n) => track(r, n)).join('')}</div>`;
 }
-function listHtml(items) {
-  if (!items.length) return noResult();
+function listHtml(items, sec = state.sec) {
+  if (!items.length) return inSec(sec).length ? noResult() + otherHint(sec) : soonBox(sec);
+  if (sec !== 'plugin') return `<div class="shorts xg">${items.map(xcCard).join('')}</div>`;
   const longs = items.filter((p) => kindOf(p) === 'long');
   const rest = items.filter((p) => kindOf(p) !== 'long');
   return `${longs.length ? longRows(longs) : ''}${rest.length ? `${longs.length ? `<div class="mq-h"><b>${_t('shorts_head')}</b></div>` : ''}<div class="shorts">${rest.map(shortsCard).join('')}</div>` : ''}`;
@@ -223,11 +281,20 @@ function mqTick(t) {
 }
 
 window.__mq = { rows: mqRows, tick: (t) => mqTick(t) };   // handle for automated checks (drives the drift with fake frame times)
-const viewCatalog = () => `<section class="sec"><div class="sec-h"><h2>${_t('catalog')}</h2><span class="tnum" id="cnt">${_t('plugins_n', filtered().length)}</span></div></section>${searchBar()}${chipsBar()}<div id="plist">${listHtml(filtered())}</div>`;
+const secCount = (sec, n) => _t(sec === 'plugin' ? 'plugins_n' : sec === 'program' ? 'programs_n' : 'ai_n', n);
+// everything under the search field that belongs to ONE section (chips + cards); built detached for the robot transition
+const secBodyHtml = (sec, cat = state.cat) => `${chipsBar(sec, cat)}<div id="plist">${listHtml(filtered(sec, cat), sec)}</div>`;
+// the heading + the section tabs live outside <main> (see renderSecTabs)
+const viewCatalog = () => `${searchBar()}<div class="secbody" id="secbody">${secBodyHtml(state.sec, state.cat)}</div>`;
 function viewMine() {
   const items = owned();
+  const groups = SECS.map((s) => [s, items.filter((p) => secOf(p) === s)]).filter(([, l]) => l.length);
+  const plain = groups.length === 1 && groups[0][0] === 'plugin';   // only plugins: exactly the old screen
+  const body = plain ? `<div class="shorts">${items.map(shortsCard).join('')}</div><p class="note" style="text-align:center">${_t('mine_hint')}</p>`
+    : `${groups.map(([s, l]) => `<section class="mine-g"><div class="mine-gh"><span class="mine-gi s-${s}">${ic(SEC_ICON[s], 'sm')}</span><b>${esc(_t('sec_' + s))}</b><em class="tnum">${l.length}</em></div>
+        <div class="shorts${s === 'plugin' ? '' : ' xg'}">${l.map((p, i) => (s === 'plugin' ? shortsCard(p, i) : xcCard(p, i))).join('')}</div></section>`).join('')}<p class="note" style="text-align:center">${_t('mine_hint_x')}</p>`;
   return `<section class="sec"><div class="sec-h"><h2>${_t('mine')}</h2><span class="tnum">${_t('mine_n', items.length)}</span></div></section>
-    ${items.length ? `<div class="shorts">${items.map(shortsCard).join('')}</div><p class="note" style="text-align:center">${_t('mine_hint')}</p>` : `${emptyBox('bag', _t('mine_empty'), _t('mine_empty_t'))}<button class="btn-ink btn-block" data-tab="catalog">${_t('goto_catalog')}</button>`}`;
+    ${items.length ? body : `${emptyBox('bag', _t('mine_empty'), _t('mine_empty_t'))}<button class="btn-ink btn-block" data-tab="catalog">${_t('goto_catalog')}</button>`}`;
 }
 function viewProfile() {
   const m = state.me; const r = m.referral || {};
@@ -360,6 +427,25 @@ function renderHeader() {
   const n = owned().length; const c = $('#hCount'); c.hidden = !n; c.textContent = n;
   $$('.dock button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.tab));
   $('.dock').style.setProperty('--i', Math.max(0, ['catalog', 'mine', 'profile'].indexOf(state.tab)));
+  renderSecTabs();
+}
+// ---------- catalog heading + section tabs (outside <main>: they stay above the robot curtain, so a second tap can queue) ----------
+const tabsHtml = () => `<div class="sectabs" role="tablist" aria-label="${esc(_t('sec_aria'))}"><i class="st-ind"></i>${SECS.map((s) => `<button role="tab" data-sec="${s}" class="st-${s}" aria-selected="false"><span class="st-i">${ic(SEC_ICON[s])}</span><span class="st-l">${esc(_t('sect_' + s))}</span><em class="st-n tnum">0</em></button>`).join('')}</div>`;
+function renderSecTabs() {
+  const host = $('#secHost'), head = $('#catHead'); if (!host || !head) return;
+  const on = state.tab === 'catalog' && state.loaded;
+  host.hidden = !on; head.hidden = !on;
+  if (!on) return;
+  if (host.dataset.lang !== LANG || !host.firstElementChild) { host.innerHTML = tabsHtml(); host.dataset.lang = LANG; }
+  const tabs = host.firstElementChild;
+  tabs.style.setProperty('--i', SECS.indexOf(state.sec)); tabs.style.setProperty('--acc', SEC_TINT[state.sec]);
+  for (const b of tabs.querySelectorAll('[data-sec]')) {
+    const s = b.dataset.sec, sel = s === state.sec;
+    b.classList.toggle('on', sel); b.setAttribute('aria-selected', sel ? 'true' : 'false');
+    const n = String(inSec(s).length), em = b.querySelector('.st-n'); if (em.textContent !== n) em.textContent = n;
+  }
+  const hdr = $('.hdr'); if (hdr) document.documentElement.style.setProperty('--hdr-h', hdr.offsetHeight + 'px');
+  const cnt = $('#cnt'); if (cnt) cnt.textContent = secCount(state.sec, filtered().length);
 }
 const settleImages = () => $$('img.ph').forEach((i) => { if (i.complete) i.classList.add('ld'); });
 function render(quiet = false) {
@@ -384,7 +470,7 @@ function renderList(quiet = false) {
   const lh = listHtml(items); const pl = $('#plist');
   if (!(quiet && pl.dataset.h === lh)) { pl.innerHTML = lh; pl.dataset.h = lh; settleImages(); }
   initMarquee();
-  const cnt = $('#cnt'); if (cnt) cnt.textContent = _t('plugins_n', items.length);
+  const cnt = $('#cnt'); if (cnt) cnt.textContent = secCount(state.sec, items.length);
   schedAutoplay(500);
   const ch = $('#chips'); if (ch) { const cb = chipsBar(); if (ch.dataset.h !== cb) { const x = ch.scrollLeft; ch.outerHTML = cb; $('#chips').scrollLeft = x; $('#chips').dataset.h = cb; } }
 }
@@ -438,7 +524,8 @@ function startPreview(card) {
   pvIO = new IntersectionObserver(([e]) => { if (!e.isIntersecting || e.intersectionRatio < 0.2) stopPreview(); }, { threshold: [0, 0.2] });
   pvIO.observe(card);
 }
-document.addEventListener('pointerdown', (e) => { const c = e.target.closest('.sh[data-vid]'); if (c) startPreview(c); }, { passive: true });
+const PV = '.sh[data-vid],.xc-cv[data-vid]';   // cards that have a preview video (plugins always, programs / AI only when the admin uploaded one)
+document.addEventListener('pointerdown', (e) => { const c = e.target.closest(PV); if (c) startPreview(c); }, { passive: true });
 
 // YouTube-style autoplay: the card nearest the middle of the visible area plays (muted), the rest stay still
 let apTimer = 0; let lastScroll = 0;
@@ -446,7 +533,7 @@ function pickAutoplay() {
   if (state.tab !== 'catalog' || state.open || document.hidden || !$('#pay')?.hidden || !$('#plist')) return stopPreview();
   const top = 64, bottom = innerHeight - 96, mid = (top + bottom) / 2;   // the sticky header and the floating dock hide the edges
   let best = null, bd = 1e9;
-  for (const c of document.querySelectorAll('#plist .sh[data-vid]')) {
+  for (const c of document.querySelectorAll('#plist .sh[data-vid],#plist .xc-cv[data-vid]')) {
     const r = c.getBoundingClientRect();
     const vis = Math.min(r.bottom, bottom) - Math.max(r.top, top);
     if (vis < Math.min(r.height * 0.7, (bottom - top) * 0.6)) continue;
@@ -467,7 +554,7 @@ setInterval(() => { if (!document.hidden && Date.now() - lastScroll > 400) pickA
 const gesturePick = () => { if (apInfo.state !== 'playing') pickAutoplay(); };
 for (const ev of ['touchstart', 'pointerdown', 'click']) document.addEventListener(ev, gesturePick, { passive: true, capture: true });
 document.addEventListener('visibilitychange', () => (document.hidden ? stopPreview() : schedAutoplay(400)));
-document.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse') { const c = e.target.closest('.sh[data-vid]'); if (c) startPreview(c); } }, { passive: true });
+document.addEventListener('pointerover', (e) => { if (e.pointerType === 'mouse') { const c = e.target.closest(PV); if (c) startPreview(c); } }, { passive: true });
 
 // ---------- custom video player for the Mini App ----------
 const playerHtml = (p) => `
@@ -565,6 +652,59 @@ function initPlayer(box) {
   if (started?.catch) started.catch(() => { v.muted = true; v.play().catch(() => {}); });
 }
 
+// ---------- section tabs: switching plays the robot transition (window.BotFX); the target section is built + its covers preloaded meanwhile ----------
+let secRun = 0;   // transitions in flight (taps queue inside BotFX: only the latest survives)
+const coverUrls = (sec, limit = 14) => filtered(sec, 'Hammasi').map((p) => p.poster).filter(Boolean).slice(0, limit);
+function buildSec(sec) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = secBodyHtml(sec, 'Hammasi');   // inert: nothing is fetched until it is in the page
+  const imgs = tpl.content.querySelectorAll('img.ph');
+  for (let i = 0; i < imgs.length && i < 12; i++) imgs[i].loading = 'eager';   // these were just preloaded: show them at once
+  return { sec, sig: state.sig, frag: tpl.content };
+}
+function applySec(b) {
+  const body = $('#secbody'); if (!body) return;
+  stopPreview();
+  body.replaceChildren(b.frag);
+  const q = $('#q'); if (q) q.placeholder = _t(b.sec === 'plugin' ? 'search_ph' : 'search_ph_' + b.sec);
+  initMarquee(); settleImages(); renderSecTabs();
+  window.scrollTo(0, 0); schedAutoplay(700);
+}
+function prefetchOthers() {
+  if (!window.BotFX?.prefetch) return;
+  BotFX.prefetch(SECS.filter((s) => s !== state.sec).flatMap((s) => coverUrls(s, 80)));
+}
+async function switchSection(to) {
+  if (!SECS.includes(to) || to === state.sec) return;
+  const from = state.sec;
+  state.sec = to; state.cat = 'Hammasi';
+  try { localStorage.setItem('sec', to); } catch {}
+  track('section', to); tg?.HapticFeedback?.selectionChanged();
+  stopPreview();
+  renderSecTabs();   // the tab indicator slides right away
+  if (state.tab !== 'catalog' || !$('#secbody')) return;
+  let buf = null;
+  const swapIn = () => { if (!buf || buf.sec !== to || buf.sig !== state.sig) buf = buildSec(to); applySec(buf); };   // data changed meanwhile: rebuild (covers are cached)
+  secRun++;
+  try {
+    if (window.BotFX?.run) {
+      await BotFX.run({
+        dir: SECS.indexOf(to) > SECS.indexOf(from) ? 1 : -1, toLabel: _t('sec_' + to), color: SEC_TINT[to],
+        texts: { loading: _t('sec_loading', _t('sec_' + to)), done: _t('sec_ready') },
+        load: async (progress) => {
+          buf = buildSec(to);
+          const urls = coverUrls(to);
+          progress(1, 1 + urls.length);
+          if (urls.length) await BotFX.preload(urls, (d, t) => progress(1 + d, 1 + t), 3500);
+        },
+        swap: swapIn,
+      });
+    } else swapIn();
+  } catch (e) { console.error('[section]', e); swapIn(); }
+  finally { secRun--; }
+  if (!secRun) { prefetchOthers(); if (state.dirty && !pv && !state.open && state.tab === 'catalog') { state.dirty = false; renderList(true); } }
+}
+
 const tabScroll = {}; let navTok = 0;
 function setTab(t) {
   if (t === state.tab && $('#sheet').hidden) { window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' }); return; }
@@ -585,20 +725,172 @@ function setTab(t) {
 // ---------- watch page (product sheet) ----------
 function buyBar(p) {
   const bar = $('#buybar');
+  if (secOf(p) !== 'plugin') { bar.innerHTML = buyBarX(p); return; }
   if (p.owned) {
     bar.innerHTML = `<button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}${_t('send_bot')}</button><button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button>`;
   } else {
     bar.innerHTML = `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">${_t('buy')}<small>${STAR} ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} ${_t('uzs')}</small></span></button>`;
   }
 }
+// ---------- program / AI product page ----------
+const xGrad = (p) => { const h1 = hue(p.id + p.name); return `--h1:${h1};--h2:${(h1 + 52) % 360}`; };
+function xChips(p) {
+  const low = typeof p.stock === 'number' && p.stock > 0 && p.stock <= 5;
+  return [p.duration ? `<i class="x-dur">${ic('clock', 'sm')}${esc(p.duration)}</i>` : '', dlChip(p),
+    outOfStock(p) ? `<i class="x-out">${esc(_t('soldout'))}</i>` : low && !p.owned ?  `<i class="x-low">${esc(_t('stock_left', p.stock))}</i>` : '',
+    p.stockMode === 'shared' && stockBased(p) ? `<i class="x-sh">${esc(_t('shared_b'))}</i>` : ''].join('');
+}
+function xActs(p) {
+  const share = `<button class="btn-glass" data-pshare="${esc(p.id)}">${ic('share', 'sm')}${_t('share')}</button>`;
+  const send = p.owned ? `<button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}${_t('send_bot')}</button>` : '';
+  if (p.owned && !stockBased(p)) return `<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button>${send}${share}`;
+  const buy = !isListed(p) || (p.owned && !p.repeatable) ? '' : p.soldOut ? `<button class="btn-ink" disabled>${_t('soldout_btn')}</button>`
+    : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">${_t(p.owned ? 'buy_again' : 'buy')} · ${STAR} ${fmt(p.price_stars)}</button>`;
+  return `${buy}${send}${share}`;
+}
+function buyBarX(p) {
+  const send = p.owned ? `<button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}${_t('send_bot')}</button>` : '';
+  if (p.owned && !stockBased(p)) return `${send}<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button>`;
+  if ((p.owned && !p.repeatable) || !isListed(p)) return send;
+  const buy = p.soldOut ? `<button class="btn-ink" disabled><span class="col">${_t('soldout_btn')}<small>${_t('soldout_s')}</small></span></button>`
+    : `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">${_t(p.owned ? 'buy_again' : 'buy')}<small>${STAR} ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} ${_t('uzs')}</small></span></button>`;
+  return `${send}${buy}`;
+}
+const xDyn = (p) => `<div class="acts" id="xacts">${xActs(p)}</div>${outOfStock(p) ? `<p class="xsold" role="status">${esc(_t('soldout_page'))}</p>` : hiddenNote(p)}`;
+function pageHtmlX(p) {
+  const sec = secOf(p);
+  const ar = clampAr(p.aspect);
+  const hero = p.video
+    ? `<div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player vp" id="pbox" style="--ar:${ar}">${playerHtml(p)}</div></div>`
+    : `<div class="xhero" style="${xGrad(p)}">${p.poster ? `<img src="${esc(p.poster)}" alt="" decoding="async">` : genCover(p)}${outOfStock(p) ? `<span class="xc-rib">${esc(_t('soldout'))}</span>` : ''}</div>`;
+  const desc = [p.description, ...(p.features?.length ? ['', ...p.features.map((f) => '✓ ' + f)] : [])].filter((x) => x !== undefined).join('\n').trim();
+  const rel = inSec(sec).filter((x) => x.id !== p.id).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
+  const meta = [esc(catL(p.category)), p.version && sec !== 'ai' ? `v${esc(p.version)}` : '', !stockBased(p) && p.size ? mb(p.size) : '', p.owned ? `<b>${_t('yours_b')}</b>` : ''].filter(Boolean).join(' · ');
+  return `<div class="watch xpage">
+    ${hero}
+    <div class="pad">
+      <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${meta}</p><div class="fm lg" id="xchips">${xChips(p)}</div>
+        ${p.tagline ? `<p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p>` : ''}</div>
+      <div id="xdyn">${xDyn(p)}</div>
+      <div id="itemsHost">${itemsHtml(p)}</div>
+      <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${esc(_t('sec_in', inSec(sec).length, _t('sec_' + sec)))}</span></div></div>
+      ${desc ? `<div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">${_t('more')}</div></div>` : ''}
+      ${rel.length ? `<div class="rel"><h4>${esc(_t('next_' + sec))}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}"><div class="rel-cv" style="${xGrad(r)}">${r.poster ? `<img src="${esc(r.poster)}" alt="" loading="lazy" decoding="async">` : genCover(r)}${r.soldOut && !r.owned ? `<span class="xc-rib sm">${esc(_t('soldout'))}</span>` : ''}</div><div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(r.duration || catL(r.category))}</p><p class="pr tnum">${r.owned ? _t('owned_check') : r.soldOut ? esc(_t('soldout')) : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>` : ''}
+    </div></div>`;
+}
+
+// ---- purchased accounts / links / keys: shown only on demand, never preloaded, hidden again after a minute ----
+const purchasesOf = (p) => (!stockBased(p) ? [] : p.repeatable ? (p.purchases || []) : p.owned && p.orderId ? [{ orderId: p.orderId, ts: 0 }] : []);
+function itemsHtml(p) {
+  const list = purchasesOf(p); if (!list.length) return '';
+  return `<section class="items" id="items" aria-label="${esc(_t('my_items'))}"><div class="items-h"><span class="items-i">${ic('key', 'sm')}</span><h4>${esc(_t('my_items'))}</h4><span class="tag tnum">${list.length}</span></div>
+    ${list.map((o) => `<article class="card glass it" data-it="${o.orderId}"><div class="it-top"><span class="it-ic">${ic(DL_ICON[p.delivery] || 'key')}</span>
+      <div class="it-t"><b>${esc(_t('purchase_n', o.orderId))}</b><small>${o.ts ? esc(histDate(o.ts)) : esc(_t(DL_KEY[p.delivery] || 'dl_text'))}</small></div>
+      <button class="it-send" data-send="${o.orderId}" aria-label="${esc(_t('send_bot'))}" title="${esc(_t('send_bot'))}">${ic('send', 'sm')}</button>
+      <button class="btn-ink btn-sm it-show" data-reveal="${o.orderId}">${ic('eye', 'sm')}<span>${esc(_t('show_item'))}</span></button></div>
+      <div class="it-body" hidden></div></article>`).join('')}</section>`;
+}
+const reveals = new Map();   // orderId -> { d: the /api/item answer, until, tick }; the only place the secrets live (never in an attribute or the state)
+const REVEAL_MS = 60000, MASK = '•'.repeat(10);
+const FIELD_ORDER = { account: ['login', 'password', 'note'], link: ['link', 'note'], text: ['text', 'note'] };
+const itemCardEl = (orderId) => document.querySelector(`.it[data-it="${orderId}"]`);
+function hideItem(orderId) {
+  const r = reveals.get(orderId); if (r) { clearInterval(r.tick); reveals.delete(orderId); }
+  const card = itemCardEl(orderId); if (!card) return;
+  const body = card.querySelector('.it-body'); body.textContent = ''; body.hidden = true;   // wipe the values from the DOM
+  card.classList.remove('open');
+  const b = card.querySelector('.it-show'); if (b) b.innerHTML = `${ic('eye', 'sm')}<span>${esc(_t('show_item'))}</span>`;
+}
+function hideAllReveals() { for (const id of [...reveals.keys()]) hideItem(id); }
+function fieldRow(orderId, k, v) {
+  const val = k === 'password' ? `<code class="pw" data-pwv>${MASK}</code>` : `<code class="${k === 'text' || k === 'note' ? 'blk' : ''}">${esc(v)}</code>`;
+  const extra = k === 'password' ? `<button class="it-b" data-pwt="${orderId}" aria-label="${esc(_t('show_pw'))}">${ic('eye', 'sm')}</button>`
+    : k === 'link' && /^https?:\/\//i.test(v) ? `<button class="it-b" data-olink="${orderId}" aria-label="${esc(_t('open_link'))}">${ic('open', 'sm')}</button>` : '';
+  return `<div class="it-f"><span class="it-l">${esc(_t('f_' + k))}</span><div class="it-v">${val}${extra}<button class="it-b" data-copyf="${orderId}:${k}" aria-label="${esc(_t('copy'))}">${ic('copy', 'sm')}</button></div></div>`;
+}
+function showItem(orderId, d) {
+  const card = itemCardEl(orderId); if (!card) return;
+  const f = d.fields || {};
+  const rows = (FIELD_ORDER[d.kind] || ['text', 'note']).filter((k) => f[k]).map((k) => fieldRow(orderId, k, f[k])).join('');
+  const body = card.querySelector('.it-body');
+  body.innerHTML = `${rows}${d.instructions ? `<div class="it-f"><span class="it-l">${esc(_t('item_instr'))}</span><blockquote class="it-ins">${esc(d.instructions)}</blockquote></div>` : ''}
+    <div class="it-foot"><span class="it-timer tnum" data-timer></span><button class="btn-glass btn-sm" data-unreveal="${orderId}">${ic('eye-off', 'sm')}${esc(_t('hide_item'))}</button></div>
+    <p class="it-warn">${esc(_t('item_warn'))}</p>`;
+  body.hidden = false; card.classList.add('open');
+  const b = card.querySelector('.it-show'); if (b) b.innerHTML = `${ic('eye-off', 'sm')}<span>${esc(_t('hide_item'))}</span>`;
+  const r = { d: { kind: d.kind, fields: f }, until: Date.now() + REVEAL_MS, tick: 0 };
+  reveals.set(orderId, r);
+  const paint = () => {
+    const left = Math.max(0, Math.ceil((r.until - Date.now()) / 1000));
+    const t = card.querySelector('[data-timer]'); if (t) t.textContent = _t('item_hide_in', left);
+    if (left <= 0) { hideItem(orderId); toast(_t('item_hidden')); }
+  };
+  r.tick = setInterval(paint, 1000); paint();
+}
+async function toggleItem(orderId, btn) {
+  if (reveals.has(orderId)) return hideItem(orderId);
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const card = itemCardEl(orderId);
+  try {
+    const d = await api('/api/item', { orderId });
+    if (!card?.isConnected) return;
+    track('item_view', state.open?.id || '');
+    showItem(orderId, d);
+  } catch (e) {
+    if (!card?.isConnected) return;
+    if (e.code === 'unreadable') {
+      const body = card.querySelector('.it-body');
+      body.innerHTML = `<p class="it-err" role="alert">${ic('lock', 'sm')}<span>${esc(_t('item_unreadable'))}</span></p>`; body.hidden = false; card.classList.add('open');
+    } else toast(e.message, true);
+  } finally { btn.disabled = false; }
+}
+// copy that also works in WebViews without the async clipboard API
+async function copyText(v) {
+  try { await navigator.clipboard.writeText(v); return true; } catch { /* fall back */ }
+  try {
+    const ta = document.createElement('textarea'); ta.value = v; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, v.length);
+    const ok = document.execCommand('copy'); ta.remove(); return ok;
+  } catch { return false; }
+}
+async function copyField(orderId, k, btn) {
+  const v = reveals.get(orderId)?.d.fields?.[k]; if (!v) return;
+  const ok = await copyText(v);
+  track('item_copy', `${k}:${state.open?.id || ''}`);
+  if (ok) { toast(_t('ok_copied')); if (btn) { const keep = btn.innerHTML; btn.innerHTML = ic('check', 'sm'); btn.classList.add('done'); setTimeout(() => { if (btn.isConnected) { btn.innerHTML = keep; btn.classList.remove('done'); } }, 1200); } }
+  else toast(_t('copy_fail'), true);
+  tg?.HapticFeedback?.notificationOccurred(ok ? 'success' : 'error');
+}
+function togglePw(orderId, btn) {
+  const code = btn.closest('.it-f')?.querySelector('[data-pwv]'); const pw = reveals.get(orderId)?.d.fields?.password;
+  if (!code || !pw) return;
+  const shown = code.dataset.shown === '1';
+  code.textContent = shown ? MASK : pw; code.dataset.shown = shown ? '' : '1';
+  btn.innerHTML = ic(shown ? 'eye' : 'eye-off', 'sm'); btn.setAttribute('aria-label', _t(shown ? 'show_pw' : 'hide_pw'));
+}
+// after a purchase: bring the customer to the new details (never auto-revealed)
+function refreshOpenX(was, p) {
+  if (secOf(p) === 'plugin') return;
+  const chips = $('#xchips'), dyn = $('#xdyn');
+  if (chips) chips.innerHTML = xChips(p);
+  if (dyn) dyn.innerHTML = xDyn(p);
+  if (was.orderId !== p.orderId || (was.purchases || []).length !== (p.purchases || []).length) { hideAllReveals(); const h = $('#itemsHost'); if (h) h.innerHTML = itemsHtml(p); }
+}
+function wireItems(p) {
+  if (state.focusItems !== p.id) return;
+  state.focusItems = null;
+  const el = $('#items'); if (!el) return;
+  setTimeout(() => { const sb = $('#sBody'); if (sb && el.isConnected) sb.scrollTo({ top: Math.max(0, sb.scrollTop + el.getBoundingClientRect().top - sb.getBoundingClientRect().top - 90), behavior: reduceMotion ? 'auto' : 'smooth' }); }, 350);
+}
 function openProduct(id) {
   const p = state.products.find((x) => x.id === id); if (!p) return;
-  stopPreview(); state.open = p; track('product', p.id);
-  const rel = state.products.filter((x) => x.id !== p.id && (x.category === p.category || true)).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
+  stopPreview(); hideAllReveals(); state.open = p; track('product', p.id);
+  const rel = inSec('plugin').filter((x) => x.id !== p.id && (x.category === p.category || true)).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
   const desc = [p.description, ...(p.features?.length ? ['', ...p.features.map((f) => '✓ ' + f)] : [])].filter((x) => x !== undefined).join('\n');
   const ar = clampAr(p.aspect);
-  $('#sBody').innerHTML = `<div class="watch">
-    <div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player vp" id="pbox" style="--ar:${ar}">${playerHtml(p)}</div></div>
+  $('#sBody').innerHTML = secOf(p) !== 'plugin' ? pageHtmlX(p) : `<div class="watch">
+    ${p.video ? `<div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player vp" id="pbox" style="--ar:${ar}">${playerHtml(p)}</div></div>` : `<div class="xhero" style="${xGrad(p)}">${genCover(p)}</div>`}
     <div class="pad">
       <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${esc(catL(p.category))} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ` · <b>${_t('yours_b')}</b>` : ''}</p>
         <div class="fm lg"><i class="k-${kindOf(p)}">${esc(_t('kind_' + kindOf(p)))}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div>
@@ -607,14 +899,24 @@ function openProduct(id) {
         ${p.owned ? `<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button><button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}${_t('send_bot')}</button>`
           : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">${_t('buy')} · ${STAR} ${fmt(p.price_stars)}</button>`}
         <button class="btn-glass" data-pshare="${esc(p.id)}">${ic('share', 'sm')}${_t('share')}</button>
-      </div>
-      <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${_t('plugins_in', state.products.length, esc(catL(p.category)))}</span></div></div>
+      </div>${hiddenNote(p)}
+      <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${_t('plugins_in', inSec('plugin').length, esc(catL(p.category)))}</span></div></div>
       <div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">${_t('more')}</div></div>
       <div class="rel"><h4>${_t('next_plugins')}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(catL(r.category))}</p><p class="pr tnum">${r.owned ? _t('owned_check') : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
     </div></div>`;
   buyBar(p);
   showAnimated($('#sheet')); document.body.classList.add('lock'); $('#sBody').scrollTop = 0;
-  const v = $('#vid'); initPlayer($('#pbox'));
+  const v = $('#vid');
+  if (v) wirePlayer(p, v);
+  else { const sb = $('#sBody'); if (sb._shrink) { sb.removeEventListener('scroll', sb._shrink); sb._shrink = null; } }
+  wireItems(p);
+  // pages without a pinned player: the round back button steps aside while the page is scrolled down (it would cover the content)
+  { const sbx = $('#sBody'), sh = $('#sheet'); if (sbx._xs) { sbx.removeEventListener('scroll', sbx._xs); sbx._xs = null; } sh.classList.remove('fab-hide');
+    if (!v) { let last = 0; sbx._xs = () => { const y = sbx.scrollTop; sh.classList.toggle('fab-hide', y > 120 && y > last); last = y; }; sbx.addEventListener('scroll', sbx._xs, { passive: true }); } }
+  tg?.BackButton?.show(); tg?.HapticFeedback?.impactOccurred('light');
+}
+function wirePlayer(p, v) {
+  initPlayer($('#pbox'));
   v.addEventListener('playing', () => track('play', p.id), { once: true });
   // a vertical video stays pinned at the top and shrinks (down to 55%) while the page scrolls, so it never disappears
   const sb = $('#sBody'); const wrap = $('#pwrap');
@@ -631,25 +933,28 @@ function openProduct(id) {
   sb.addEventListener('scroll', sb._shrink, { passive: true });
   // the file itself is the source of truth for its shape: correct the layout once its size is known
   v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) { const a = clampAr(v.videoWidth / v.videoHeight); $('#pbox').style.setProperty('--ar', a); $('#pwrap').classList.toggle('vert', a < 1); } });
-  tg?.BackButton?.show(); tg?.HapticFeedback?.impactOccurred('light');
 }
-function closeSheetQuick() { document.body.classList.remove('pfs'); const s = $('#sheet'); s.hidden = true; s.classList.remove('closing'); state.open = null; document.body.classList.remove('lock'); }
+function closeSheetQuick() { hideAllReveals(); document.body.classList.remove('pfs'); const s = $('#sheet'); s.hidden = true; s.classList.remove('closing'); state.open = null; document.body.classList.remove('lock'); }
 function closeSheet() {
   if (document.body.classList.contains('pfs') && state.exitPfs) { state.exitPfs(); return; }   // first back = leave full screen
   if ($('#sheet').hidden || $('#sheet').classList.contains('closing')) return;
+  hideAllReveals();
   const v = $('#vid'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
   if (document.fullscreenElement) document.exitFullscreen?.();
   hideAnimated($('#sheet')); document.body.classList.remove('lock'); state.open = null; closePay(); tg?.BackButton?.hide(); schedAutoplay(600);
   track('view', placeNow());
+  if (state.stale && state.loaded && !secRun) { state.stale = false; render(true); }   // the data changed while the page was open (a purchase, new stock): the list behind it catches up
 }
 
 // ---------- payment ----------
 function openPay(p) {
+  if (!isListed(p)) return;
+  if (p.soldOut) { toast(_t('soldout_msg'), true); return; }
   track('buy', p.id);
   const canBal = state.me.balance >= p.price_uzs;
   const canWal = (state.me.stars || 0) >= p.price_stars;
   $('#payCard').innerHTML = `<h3>${esc(_t('pay_title', p.name))}</h3>
-    <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_stars')}</b><small>${_t('pay_stars_s')}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>
+    <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_stars')}</b><small>${paidMsg(p, 'pay_stars_s')}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>
     ${canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_s', fmt(state.me.stars))}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : `<button class="pay-opt wal off" data-topup="${p.price_stars - (state.me.stars || 0)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_off', fmt(p.price_stars), fmt(state.me.stars || 0), fmt(p.price_stars - (state.me.stars || 0)))}</small></div><span class="amt tnum">+</span></button>`}
     ${canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} ${_t('pay_bal')}</b><small>${_t('pay_bal_s', fmt(state.me.balance))}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     ${state.payments.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} ${_t('pay_card')}</b><small>${_t('pay_card_s')}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
@@ -659,16 +964,21 @@ function openPay(p) {
 async function refresh({ quiet = false } = {}) {
   const d = await api('/api/state' + (state.sig ? `?sig=${encodeURIComponent(state.sig)}` : ''));
   if (d.unchanged) return false;
-  const prev = { loaded: state.loaded, balance: state.me.balance, stars: state.me.stars || 0, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)) };
+  const prev = { loaded: state.loaded, balance: state.me.balance, stars: state.me.stars || 0, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)), orders: new Map(state.products.map((p) => [p.id, p.orderId])) };
   if (d.me?.lang && !state.langBusy && d.me.lang !== LANG && LANGS.includes(d.me.lang)) applyLang(d.me.lang);   // changed in the bot chat
   Object.assign(state, { history: d.history || [], topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true, sig: d.sig });
   if (state.cat !== 'Hammasi' && !cats().includes(state.cat)) state.cat = 'Hammasi';
   if (quiet && prev.loaded) notifyChanges(prev);
-  if (state.open) { renderHeader(); state.open = state.products.find((x) => x.id === state.open.id) || null; if (state.open) buyBar(state.open); return true; }
+  if (state.open) {
+    renderHeader(); state.stale = true; const was = state.open; state.open = state.products.find((x) => x.id === state.open.id) || null;
+    if (state.open) { buyBar(state.open); refreshOpenX(was, state.open); }
+    return true;
+  }
   if (d.me && d.me.lang_chosen === false) showLangGate();
   if (!state.rendered) { render(); return true; }
   renderHeader();
-  if (state.tab === 'catalog') { if (pv) state.dirty = true; else renderList(true); } else render(quiet);
+  if (state.tab === 'catalog') { if (pv || secRun) state.dirty = true; else renderList(true); } else render(quiet);
+  prefetchOthers();
   return true;
 }
 // things that changed while the customer was looking at the app: tell them
@@ -678,10 +988,10 @@ function notifyChanges(prev) {
   if (sd > 0) toast(_t('n_stars', fmt(sd)));
   else if (diff > 0) toast(_t('n_bal', fmt(diff)));
   else {
-    const added = state.products.filter((p) => !prev.ids.has(p.id));
-    const got = state.products.filter((p) => p.owned && !prev.owned.has(p.id));
+    const added = state.products.filter((p) => !prev.ids.has(p.id) && isListed(p));
+    const got = state.products.filter((p) => p.owned && (!prev.owned.has(p.id) || (p.repeatable && prev.orders.get(p.id) !== p.orderId)));
     if (got.length) toast(_t('n_got', got[0].name));
-    else if (added.length) toast(_t('n_new', added.map((p) => p.name).slice(0, 2).join(', '), added.length > 2));
+    else if (added.length) toast(_t(added.every((p) => secOf(p) === 'plugin') ? 'n_new' : 'n_new_item', added.map((p) => p.name).slice(0, 2).join(', '), added.length > 2));
   }
 }
 // background refresh every 5 s while the app is visible (a tiny "unchanged" answer when nothing happened)
@@ -692,45 +1002,56 @@ function startPolling() {
     pollBusy = true;
     try {
       await refresh({ quiet: true });
-      if (state.dirty && !pv && !state.open && state.tab === 'catalog') { state.dirty = false; renderList(true); }
+      if (state.dirty && !pv && !secRun && !state.open && state.tab === 'catalog') { state.dirty = false; renderList(true); }
     } catch { /* offline: try again on the next tick */ }
     pollBusy = false;
   }, 5000);
 }
-async function waitOwned(id) {
+async function waitOwned(id, prevOrder = null) {
   for (let i = 0; i < 25; i++) {
     await refresh().catch(() => {});
-    if (state.products.find((p) => p.id === id)?.owned) { if (state.open) openProduct(id); return true; }
+    const q = state.products.find((p) => p.id === id);
+    if (q?.owned && q.orderId !== prevOrder) { if (stockBased(q)) state.focusItems = id; if (state.open) openProduct(id); return true; }
     await new Promise((r) => setTimeout(r, 1200));
   }
   return false;
 }
+// the product ran out between opening the sheet and paying: say so, refresh the page (the buy button turns into "Tugagan")
+function payFail(e, btn) {
+  btn.disabled = false;
+  if (e.code === 'soldout') { closePay(); toast(e.message || _t('soldout_msg'), true); tg?.HapticFeedback?.notificationOccurred('error'); refresh().catch(() => {}); return; }
+  toast(e.message, true);
+}
+const paidMsg = (p, k) => _t(stockBased(p) ? k + '_i' : k);
 async function payStars(p, btn) {
   track('pay_opt', 'stars');
   btn.disabled = true;
+  const prevOrder = p.orderId;
   try {
     const { link } = await api('/api/buy/stars', { id: p.id });
     if (!tg?.openInvoice) { window.open(link, '_blank'); btn.disabled = false; return; }
     tg.openInvoice(link, async (status) => {
       btn.disabled = false;
       if (status === 'paid') {
-        closePay(); toast(_t('paid_wait'));
-        if (!(await waitOwned(p.id))) toast(_t('paid_late'));
+        closePay(); toast(paidMsg(p, 'paid_wait'));
+        if (!(await waitOwned(p.id, prevOrder))) toast(paidMsg(p, 'paid_late'));
       } else if (status === 'failed') toast(_t('pay_failed'), true);
     });
-  } catch (e) { btn.disabled = false; toast(e.message, true); }
+  } catch (e) { payFail(e, btn); }
 }
 async function payBalance(p, btn) {
   track('pay_opt', 'balance');
   btn.disabled = true;
-  try { await api('/api/buy/balance', { id: p.id }); closePay(); toast(_t('paid_bal')); await waitOwned(p.id); }
-  catch (e) { btn.disabled = false; toast(e.message, true); }
+  const prevOrder = p.orderId;
+  try { await api('/api/buy/balance', { id: p.id }); closePay(); toast(paidMsg(p, 'paid_bal')); await waitOwned(p.id, prevOrder); }
+  catch (e) { payFail(e, btn); }
 }
 async function payWallet(p, btn) {
   track('pay_opt', 'wallet');
   btn.disabled = true;
-  try { await api('/api/buy/wallet', { id: p.id }); closePay(); toast(_t('paid_wal')); await waitOwned(p.id); }
-  catch (e) { btn.disabled = false; toast(e.message, true); }
+  const prevOrder = p.orderId;
+  try { await api('/api/buy/wallet', { id: p.id }); closePay(); toast(paidMsg(p, 'paid_wal')); await waitOwned(p.id, prevOrder); }
+  catch (e) { payFail(e, btn); }
 }
 // ---- Stars wallet top-up ----
 function openTopup(prefill = 0) {
@@ -778,7 +1099,7 @@ async function payCard(p, btn) {
       <div class="panel glass"><p>${_t('card_info', fmt(r.amount))}</p></div>
       <p class="note">${_t('card_ttl')}</p>
       <button class="btn-ink btn-block" data-tobot>${_t('to_bot')}</button>`;
-  } catch (e) { btn.disabled = false; toast(e.message, true); }
+  } catch (e) { payFail(e, btn); }
 }
 async function download(orderId) {
   try { const { url } = await api('/api/download', { orderId }); if (tg?.openLink) tg.openLink(url); else window.open(url, '_blank'); }
@@ -793,6 +1114,13 @@ document.addEventListener('click', async (e) => {
     const p = state.products.find((q) => q.id === x.dataset.id); if (!p) return;
     return ({ stars: payStars, wallet: payWallet, balance: payBalance, card: payCard }[x.dataset.pay])(p, x);
   }
+  if ((x = t.closest('[data-sec]'))) { if (x.dataset.sec === state.sec) window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' }); else switchSection(x.dataset.sec); return; }
+  if ((x = t.closest('[data-gosec]'))) { switchSection(x.dataset.gosec); return; }
+  if ((x = t.closest('[data-reveal]'))) { toggleItem(Number(x.dataset.reveal), x); return; }
+  if ((x = t.closest('[data-unreveal]'))) { hideItem(Number(x.dataset.unreveal)); return; }
+  if ((x = t.closest('[data-copyf]'))) { const [o, k] = x.dataset.copyf.split(':'); copyField(Number(o), k, x); return; }
+  if ((x = t.closest('[data-pwt]'))) { togglePw(Number(x.dataset.pwt), x); return; }
+  if ((x = t.closest('[data-olink]'))) { const u = reveals.get(Number(x.dataset.olink))?.d.fields?.link; if (u && /^https?:\/\//i.test(u)) { if (tg?.openLink) tg.openLink(u); else window.open(u, '_blank', 'noopener'); } return; }
   if ((x = t.closest('[data-lang]'))) { chooseLang(x.dataset.lang); return; }
   if ((x = t.closest('[data-ptab]'))) {
     if (x.dataset.ptab === state.ptab) return;
@@ -809,7 +1137,7 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-send]'))) {
     track('send_bot', state.open?.id || '');
     x.disabled = true;
-    try { await api('/api/send', { orderId: Number(x.dataset.send) }); toast(_t('sent_chat')); } catch (err) { toast(err.message, true); }
+    try { await api('/api/send', { orderId: Number(x.dataset.send) }); toast(_t(state.open && stockBased(state.open) ? 'sent_chat_i' : 'sent_chat')); } catch (err) { toast(err.message, true); }
     x.disabled = false; return;
   }
   if ((x = t.closest('[data-pshare]'))) {
@@ -840,7 +1168,17 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-open]'))) { openProduct(x.dataset.open); }
 });
 document.addEventListener('load', (e) => { if (e.target.classList?.contains('ph')) e.target.classList.add('ld'); }, true);
+// program / AI covers: a failed image (503, expired object, offline) is replaced by the generated gradient + icon + initial instead of a broken-image glyph
+function coverFallback(img) {
+  const host = img.closest('.xc-cv,.xhero,.rel-cv'); if (!host) return false;
+  const id = img.closest('[data-open]')?.dataset.open || state.open?.id;
+  const p = state.products.find((x) => x.id === id);
+  if (!p || secOf(p) === 'plugin') return false;
+  img.insertAdjacentHTML('afterend', genCover(p)); img.remove();
+  return true;
+}
 document.addEventListener('error', (e) => {
+  if (e.target.tagName === 'IMG' && coverFallback(e.target)) return;
   if (e.target.classList?.contains('ph')) e.target.classList.add('ld');
   if (e.target.closest?.('.me-av')) e.target.remove();   // profile photo failed to load -> the initial letter stays
 }, true);
@@ -853,11 +1191,13 @@ document.addEventListener('load', (e) => {
 }, true);
 tg?.BackButton?.onClick(closeSheet);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('pfs')) state.exitPfs?.(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && state.loaded) refresh({ quiet: true }).catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) hideAllReveals(); else if (state.loaded) refresh({ quiet: true }).catch(() => {}); });   // secrets are wiped as soon as the app goes to the background
+addEventListener('pagehide', hideAllReveals);
 
 // ---------- boot ----------
 (async () => {
   applyStatic();
+  window.BotFX?.config?.({ header: '#secHost' });   // the robot curtain starts below the section tabs (they stay on top of it)
   render();
   if (!initData && !devUser) {
     $('#main').innerHTML = `<div class="empty glass center-note">${ic('bolt')}<b>${_t('open_in_tg')}</b><span>${_t('open_in_tg_t')}</span></div>`;
@@ -868,7 +1208,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
     startPolling();
     const want = new URLSearchParams(location.search).get('p');
     track('open', want ? 'link' : 'menu'); track('view', placeNow());
+    const wp = want && state.products.find((p) => p.id === want);
+    if (wp && secOf(wp) !== state.sec) { state.sec = secOf(wp); state.cat = 'Hammasi'; render(); }   // a deep link opens normally; the catalog behind it shows the product's own section (the saved choice is kept)
+    track('section', state.sec);
     if (want) openProduct(want);
+    prefetchOthers();
   } catch (e) {
     $('#main').innerHTML = `<div class="empty glass center-note">${ic('search-off')}<b>${_t('err')}</b><span>${esc(e.message)}</span></div>`;
   }

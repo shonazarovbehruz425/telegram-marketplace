@@ -12,27 +12,30 @@ import { createHttp } from '../src/http.mjs';
 import { createAdmin } from '../src/admin.mjs';
 import { createStorage } from '../src/storage.mjs';
 import { imageSize, aspectOf } from '../src/imgsize.mjs';
+import { createSealer } from '../src/secrets.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
-const db = await createDb(conn);
+const db = await createDb(conn, { stockKey: 'admin-test-stock-key-0123456789' });
 const calls = [];
+let refundOk = true;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mkt-test-'));
 const storage = createStorage({ r2: null, dataDir: tmp });
 const tg = { token: '1:test', call: async (method, params = {}, files) => {
   calls.push({ method, params, files });
   if (method === 'getMe') return { username: 'testbot' };
+  if (method === 'refundStarPayment' && !refundOk) throw new Error('refund denied');
   if (method === 'sendDocument') return { document: { file_id: 'd' } };
   if (method === 'sendPhoto') return { photo: [{ file_id: 'small' }, { file_id: 'big' }] };
   if (method === 'getFile') return { file_path: 'photos/x.jpg' };
   return { message_id: 1 };
 } };
 
-async function boot(env) {
-  const core = createCore({ db, tg, env, root, storage }); await core.init();
-  const bot = createBot({ db, tg, core, env }); await bot.init();
-  const admin = createAdmin({ db, core, tg, env, root });
-  const server = createHttp({ db, core, bot, env, root, admin });
+async function boot(env, useDb = db) {
+  const core = createCore({ db: useDb, tg, env, root, storage }); await core.init();
+  const bot = createBot({ db: useDb, tg, core, env }); await bot.init();
+  const admin = createAdmin({ db: useDb, core, tg, env, root });
+  const server = createHttp({ db: useDb, core, bot, env, root, admin });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return { server, url: `http://127.0.0.1:${server.address().port}`, core };
 }
@@ -50,7 +53,7 @@ assert.equal((await fetch(weak.url + '/telegram-plugin')).status, 404);
 weak.server.close();
 ok('weak password (<10) keeps panel disabled');
 
-const { server, url, core } = await boot({ BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1' });
+const { server, url, core } = await boot({ BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', PUBLIC_URL: 'https://shop.example.test' });
 let cookie = '';
 const call = async (p, body, hdr = {}) => {
   const r = await fetch(url + '/telegram-plugin/api' + p, {
@@ -157,6 +160,13 @@ ok('stars refund');
   assert.equal((await call('/orders?status=cancelled')).body.total, 1);
   assert.equal((await call('/orders?q=' + encodeURIComponent("' OR 1=1 --"))).body.total, 0);
   ok('orders: search by payment ID, cancelled filter, injection-safe');
+  // paid-but-undelivered orders: the list exposes `delivered`, `?undelivered=1` filters them (the admin "Yuborilmadi" chip)
+  const paidRows = (await call('/orders?status=paid')).body.rows;
+  assert.ok(paidRows.length && paidRows.every((r) => typeof r.delivered === 'boolean'));
+  const und = (await call('/orders?undelivered=1')).body;
+  assert.ok(und.rows.every((r) => r.status === 'paid' && r.delivered === false) && und.total === paidRows.filter((r) => !r.delivered).length, 'undelivered filter');
+  assert.equal((await call('/orders?undelivered=0&status=paid')).body.total, paidRows.length, 'only undelivered=1 filters');
+  ok('orders: ?undelivered=1 lists only paid orders that were never delivered');
 }
 
 // products + settings
@@ -647,6 +657,471 @@ ok('broadcast attachments (validation, caption, file_id reuse, long text split)'
     assert.equal(Number((await conn.query(`SELECT count(*) AS c FROM orders WHERE product_id = 'temp-three'`))[0].c), 0, 'their dead orders are gone');
   }
   ok('archive, delete (blocked when sold, files cleaned otherwise)');
+}
+
+// =====================================================================================================================
+// Catalog sections ("Dasturlar", "AI obunalari"): admin API, stock manager, Mini App API, payments, delivery, NO_STOCK.
+// =====================================================================================================================
+{
+  const ADM = 9001;                                    // an admin chat: receives the stock / sale alerts
+  await db.touchUser({ id: ADM, first_name: 'Admin' }); await db.setAdmin(ADM, true);
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  const A = call;
+  let r;
+  const U = async (uid, p, body) => {
+    const r = await fetch(url + p, { method: body === undefined ? 'GET' : 'POST', headers: { 'x-dev-user': String(uid), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: r.status, body: await r.json().catch(() => null), headers: r.headers };
+  };
+  const msgs = (chat) => calls.filter((c) => (c.method === 'sendMessage' || c.method === 'editMessageText') && c.params.chat_id === chat).map((c) => c.params);
+  const count = async (sql, ...p) => Number((await conn.query(sql, p))[0].c);
+  const sales = (id) => core.product(id).stock.sold;
+  const ai = (id, o = {}) => ({ id, name: id, section: 'ai', delivery: 'text', price_stars: 100, price_uzs: 20000, ...o });
+  const mkUser = async (id, uzs = 1_000_000, stars = 5000) => { await db.touchUser({ id, first_name: 'User' + id, language_code: 'uz' }); if (uzs) await db.creditBalance(id, uzs, 'admin', 't'); if (stars) await db.creditStars(id, stars, 'admin', 't'); return id; };
+  const secretWords = ['Pa:ss word1', 'pw2', 'pw3', 'x.test/join', 'ONLY-KEY', 'KEY-A', 'KEY-B'];
+
+  // ===== /me + the key-less server =====
+  assert.equal((await A('/me')).body.stockKey.configured, true);
+  {
+    const plainDb = await createDb(conn);   // no STOCK_KEY
+    const nk = await boot({ BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery' }, plainDb);
+    const lr2 = await fetch(nk.url + '/telegram-plugin/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: 'boss', password: 'correct-horse-battery' }) });
+    const ck = lr2.headers.get('set-cookie').split(';')[0];
+    const nkCall = async (p, body) => { const r = await fetch(nk.url + '/telegram-plugin/api' + p, { method: body === undefined ? 'GET' : 'POST', headers: { cookie: ck, ...(body === undefined ? {} : { 'content-type': 'application/json', 'x-admin': '1' }) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+    const nkKey = (await nkCall('/me')).body.stockKey;
+    assert.equal(nkKey.configured, false, 'the panel is told to warn: items are stored in plain text'); assert.equal(nkKey.weak, false);
+    assert.equal((await nkCall('/stock/seal', {})).status, 409, 'nothing to seal with without a key');
+    assert.equal((await nkCall('/products', ai('nokey-ai', { delivery: 'link' }))).status, 200);
+    assert.equal((await nkCall('/products/nokey-ai/stock', { text: 'https://plain.example/one' })).body.added, 1);
+    const raw = (await conn.query(`SELECT data, enc FROM product_stock WHERE product_id = 'nokey-ai'`))[0];
+    assert.equal(raw.enc, false); assert.ok(raw.data.includes('plain.example'), 'without STOCK_KEY the item is stored as plain JSON');
+    const rv = await nkCall(`/products/nokey-ai/stock/${(await nkCall('/products/nokey-ai/stock')).body.items[0].id}/reveal`, {}); assert.equal(rv.body.fields.link, 'https://plain.example/one');
+    // the keyed server (key configured LATER) still reads that plain row
+    await db.reload();
+    const stId = (await A('/products/nokey-ai/stock')).body.items[0];
+    assert.equal(stId.unreadable, false); assert.equal((await A(`/products/nokey-ai/stock/${stId.id}/reveal`, {})).body.fields.link, 'https://plain.example/one');
+    // and a sealed item is NOT readable by the key-less server
+    await A('/products/nokey-ai/stock', { text: 'https://sealed.example/two' }); await plainDb.reload();
+    const items = (await nkCall('/products/nokey-ai/stock')).body.items;
+    assert.equal(items.filter((i) => i.unreadable).length, 1, 'the sealed row cannot be opened without the key'); assert.equal((await nkCall(`/products/nokey-ai/stock/${items.find((i) => i.unreadable).id}/reveal`, {})).status, 409);
+    assert.equal((await nkCall('/products')).body.find((p) => p.id === 'nokey-ai').shared_state, 'none');
+    // SEC-3: the keyed panel sees the plain row, one click seals it (and only counts are reported / logged)
+    const meK = (await A('/me')).body.stockKey; assert.equal(meK.configured, true); assert.equal(meK.plainRows, 1, 'one row was stored before the key existed'); assert.equal(meK.weak, false);
+    const sealed1 = await A('/stock/seal', {}); assert.equal(sealed1.status, 200); assert.equal(sealed1.body.sealed, 1); assert.equal(sealed1.body.plainRows, 0);
+    const rawAfter = (await conn.query(`SELECT data, enc, kid, fp FROM product_stock WHERE product_id = 'nokey-ai' ORDER BY id`))[0];
+    assert.equal(rawAfter.enc, true); assert.ok(!rawAfter.data.includes('plain.example'), 'sealed now'); assert.ok(rawAfter.fp.startsWith('h1:') && rawAfter.kid === db.sealer.kid);
+    assert.equal((await A(`/products/nokey-ai/stock/${stId.id}/reveal`, {})).body.fields.link, 'https://plain.example/one', 'still readable after sealing');
+    assert.equal((await A('/stock/seal', {})).body.sealed, 0, 'repeating does nothing');
+    assert.equal((await A('/stock/seal')).status, 404, 'POST only (GET is not a route)');
+    nk.server.close();
+    await A('/products/nokey-ai/delete', {});
+    ok('/me stockKey: configured / not configured; no key -> plain rows (readable once a key is added later), sealed rows unreadable without the key');
+  }
+
+  // ===== product creation + validation per section =====
+  const bad = async (body, field, re) => {
+    const r = await A('/products', body);
+    assert.equal(r.status, 400, `${JSON.stringify(body).slice(0, 90)} -> ${r.status} ${JSON.stringify(r.body)}`);
+    if (field !== undefined) assert.equal(r.body.field, field, `field of ${r.body.error}`);
+    if (re) assert.match(r.body.error, re);
+    assert.equal(core.product(body.id), null, 'a rejected create leaves nothing behind');
+    return r.body;
+  };
+  await bad(ai('v-1', { delivery: undefined }), 'delivery');
+  await bad(ai('v-2', { delivery: 'file' }), 'delivery');
+  await bad(ai('v-3', { section: 'program', delivery: 'account', tagline: 't' }), 'delivery');
+  await bad({ id: 'v-4', name: 'Plugin x', section: 'plugin', delivery: 'link', price_stars: 50, price_uzs: 10000, tagline: 't' }, 'delivery');
+  await bad(ai('v-5', { section: 'bogus' }), 'section');
+  await bad(ai('v-6', { stock_mode: 'bogus' }), 'stock_mode');
+  await bad(ai('v-7', { duration: 'x'.repeat(41) }), 'duration');
+  await bad(ai('v-8', { instructions: 'x'.repeat(2001) }), 'instructions');
+  await bad(ai('v-9', { price_stars: 0 }));
+  await bad(ai('v-10', { price_uzs: 999 }));
+  await bad(ai('v-11', { name: 'x' }));
+  await bad(ai('v-12', { version: 'has space' }));
+  await bad(ai('Bad ID!'));
+  await bad(ai('v-14', { stock_mode: 'shared' }), 'shared');
+  await bad(ai('v-15', { delivery: 'link', stock_mode: 'shared', shared: { link: 'nope' } }), 'shared.link');
+  await bad(ai('v-16', { delivery: 'account', stock_mode: 'shared', shared: { login: 'a' } }), 'shared.password');
+  await bad(ai('v-17', { delivery: 'text', stock_mode: 'shared', shared: { text: 'x'.repeat(2001) } }), 'shared.text');
+  await bad(ai('v-18', { delivery: 'text', stock_mode: 'shared', shared: { text: '   ' } }), 'shared.text');
+  await bad({ id: 'v-19', name: 'Prog', section: 'program', delivery: 'file', price_stars: 50, price_uzs: 10000, tagline: 'tl' }, undefined, /ZIP/);
+  await bad({ id: 'v-20', name: 'Prog', section: 'program', delivery: 'link', price_stars: 50, price_uzs: 10000 }, undefined, /shior/);
+  await bad({ id: 'v-21', name: 'Prog', section: 'program', delivery: 'link', price_stars: 50, price_uzs: 10000, tagline: 'tl', package_key: 'up/package/' + 'a'.repeat(32) + '/x.zip' }, 'package_key');
+  assert.equal((await A('/products', ai('stickman-studio'))).status, 409, 'duplicate id');
+  // good ones
+  r = await A('/products', ai('chatgpt-plus', { name: 'ChatGPT <Plus>', delivery: 'account', duration: '1 oy', instructions: 'Kiring & <b>foydalaning</b>', category: 'Chat', format: 'weird', version: '' }));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(core.product('chatgpt-plus').format, 'adaptive', 'format is a plugin-only notion: ignored here'); assert.equal(core.product('chatgpt-plus').version, '1.0.0', 'empty version -> default');
+  assert.equal(core.product('chatgpt-plus').tagline, '', 'AI products need no tagline');
+  assert.equal((await A('/products', ai('shared-link', { delivery: 'link', stock_mode: 'shared', shared: { link: 'https://x.test/join?t=1', note: 'hi' } }))).status, 200);
+  assert.equal((await A('/products', { id: 'prog-text', name: 'Prog key', section: 'program', delivery: 'text', stock_mode: 'unique', tagline: 'tl', price_stars: 50, price_uzs: 10000 })).status, 200);
+  assert.equal((await A('/products', { id: 'prog-shared', name: 'Prog shared', section: 'program', delivery: 'link', stock_mode: 'shared', shared: { link: 'https://dl.test/prog' }, tagline: 'tl', price_stars: 50, price_uzs: 10000 })).status, 200);
+  assert.equal((await A('/products', ai('ins-ok', { instructions: 'x'.repeat(2000), duration: 'x'.repeat(40) }))).status, 200, 'exactly the caps is fine'); await A('/products/ins-ok/delete', {});
+  const list = (await A('/products')).body;
+  const gpt = list.find((p) => p.id === 'chatgpt-plus');
+  assert.equal(gpt.section, 'ai'); assert.equal(gpt.delivery, 'account'); assert.equal(gpt.stock_mode, 'unique'); assert.deepEqual(gpt.stock, { available: 0, reserved: 0, sold: 0 });
+  assert.equal(gpt.listed, false, 'no stock was ever uploaded: not shown to customers'); assert.equal(gpt.available, false); assert.equal(gpt.has_shared, false); assert.equal(gpt.soldOut, false);
+  assert.equal(gpt.duration, '1 oy'); assert.equal(gpt.hasCover, false); assert.equal(gpt.shared_state, 'none'); assert.equal(gpt.instructions, 'Kiring & <b>foydalaning</b>');
+  const sl = list.find((p) => p.id === 'shared-link'); assert.equal(sl.has_shared, true); assert.equal(sl.shared_state, 'ok'); assert.equal(sl.listed, true); assert.equal(sl.available, true);
+  assert.equal(list.find((p) => p.id === 'prog-text').section, 'program');
+  assert.equal(list.find((p) => p.id === 'stickman-studio').section, 'plugin'); assert.equal(list.find((p) => p.id === 'stickman-studio').stock, null, 'file products carry no stock');
+  assert.ok(!JSON.stringify(list).includes('x.test/join') && !JSON.stringify(list).includes('dl.test/prog'), 'the shared payload is never listed');
+  assert.equal((await fetch(`${url}/telegram-plugin/api/products`)).status, 401);
+  ok('create / validate per section (delivery, mode, caps, shared payload fields, ZIP rules, plugin untouched) + list shape without secrets');
+
+  // ===== stock manager API =====
+  r = await A('/products/chatgpt-plus/stock', { text: '' }); assert.equal(r.status, 400); assert.equal(r.body.field, 'text');
+  r = await A('/products/chatgpt-plus/stock', { text: '  \n\r\n  ' }); assert.equal(r.status, 400);
+  const lines = ['a1@mail.com:Pa:ss word1', 'a2@mail.com|pw2|bulk note', 'a1@mail.com:Pa:ss word1', 'broken line', 'a3@mail.com\tpw3'].join('\r\n');
+  r = await A('/products/chatgpt-plus/stock', { text: lines });
+  assert.equal(r.status, 200); assert.equal(r.body.added, 3); assert.equal(r.body.duplicates, 1); assert.deepEqual(r.body.invalid.map((x) => x.line), [4]); assert.ok(r.body.invalid[0].reason.length);
+  r = await A('/products/chatgpt-plus/stock', { text: lines }); assert.deepEqual([r.body.added, r.body.duplicates], [0, 4], 'pasting the same text again adds nothing (4 valid lines, all known)');
+  assert.equal((await A('/products/shared-link/stock', { text: 'https://a.b' })).status, 409, 'shared products take no items');
+  assert.equal((await A('/products/stickman-studio/stock', { text: 'x' })).status, 409, 'file products take no items');
+  assert.equal((await A('/products/nope-nope/stock', { text: 'x' })).status, 404);
+  // the 500-entry cap and pagination (own product)
+  assert.equal((await A('/products', ai('bulk-ai'))).status, 200);
+  r = await A('/products/bulk-ai/stock', { text: Array.from({ length: 501 }, (_, i) => `u${i}:p${i}`).join('\n') });
+  assert.equal(r.status, 400, 'more than 500 entries are refused'); assert.equal((await A('/products/bulk-ai/stock')).body.counts.total, 0, 'and nothing was added');
+  r = await A('/products/bulk-ai/stock', { text: Array.from({ length: 500 }, (_, i) => `n${i}`).join('\n') }); assert.equal(r.body.added, 500, 'exactly 500 pass');
+  { const all = []; for (let pg = 1; pg <= 30; pg++) { const x = (await A(`/products/bulk-ai/stock?status=available&page=${pg}`)).body; assert.equal(x.total, 500); assert.equal(x.per, 25); all.push(...x.items); if (!x.items.length) break; }
+    assert.equal(all.length, 500, 'pagination walks every item exactly once'); assert.equal(new Set(all.map((i) => i.id)).size, 500); assert.ok(all.every((i, k, a2) => k === 0 || a2[k - 1].id > i.id), 'newest first across pages'); }
+  assert.equal((await A('/products/bulk-ai/delete', {})).status, 200); assert.equal(await count("SELECT count(*) AS c FROM product_stock WHERE product_id = 'bulk-ai'"), 0);
+  const left = (await A('/products/chatgpt-plus/stock?status=all')).body;
+  assert.equal(left.counts.available, 3, 'only the 3 real accounts remain'); assert.equal(left.items.length, 3); assert.equal(left.per, 25);
+  assert.ok(left.items.every((i) => i.preview && !i.preview.includes('Pa:ss') && !i.preview.includes('pw') && i.unreadable === false && i.status === 'available' && i.order === null && i.buyer === null));
+  assert.ok(!JSON.stringify(left).includes('Pa:ss word1') && !JSON.stringify(left).includes('pw2'), 'the list never contains passwords');
+  assert.equal((await A('/products/chatgpt-plus/stock?status=bogus')).body.items.length, 3, 'unknown status = all'); assert.equal((await A('/products/chatgpt-plus/stock?page=9')).body.items.length, 0);
+  assert.equal((await A('/products/stickman-studio/stock')).status, 400, 'file products have no stock list'); assert.equal((await A('/products/nope-nope/stock')).status, 404);
+  assert.equal((await fetch(`${url}/telegram-plugin/api/products/chatgpt-plus/stock`)).status, 401, 'stock list needs a session');
+  assert.equal((await fetch(`${url}/telegram-plugin/api/products/chatgpt-plus/stock`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{"text":"a:b"}' })).status, 403, 'adding stock needs the CSRF header');
+  assert.equal((await fetch(`${url}/telegram-plugin/api/products/chatgpt-plus/stock`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin': '1' }, body: '{"text":"a:b"}' })).status, 401);
+  // reveal: audited without values, sealed at rest
+  const first = left.items.at(-1);
+  const logged = []; const origLog = console.log; console.log = (...a) => { logged.push(a.join(' ')); };
+  const rv = await A(`/products/chatgpt-plus/stock/${first.id}/reveal`, {}); console.log = origLog;
+  assert.equal(rv.status, 200); assert.equal(rv.body.fields.password, 'Pa:ss word1'); assert.equal(rv.body.fields.login, 'a1@mail.com');
+  assert.ok(logged.some((l) => l.includes('[stock] reveal chatgpt-plus ' + first.id)), 'reveal is audited'); assert.ok(!logged.some((l) => /Pa:ss|a1@mail/.test(l)), 'the audit line carries no values');
+  assert.equal((await A(`/products/chatgpt-plus/stock/99999999/reveal`, {})).status, 404); assert.equal((await A(`/products/stickman-studio/stock/${first.id}/reveal`, {})).status, 404, 'an item id of another product');
+  const raw = (await conn.query('SELECT data, enc FROM product_stock WHERE id = $1', [first.id]))[0]; assert.equal(raw.enc, true); assert.ok(!raw.data.includes('mail.com'));
+  assert.equal(core.product('chatgpt-plus').listed, true); assert.equal(core.product('chatgpt-plus').stock.available, 3);
+  const delId = left.items[0].id;
+  assert.equal((await A(`/products/chatgpt-plus/stock/${delId}/delete`, {})).status, 200); assert.equal((await A(`/products/chatgpt-plus/stock/${delId}/delete`, {})).status, 409, 'twice');
+  assert.equal((await A('/products/nope-nope/stock/1/delete', {})).status, 404);
+  await A('/products/chatgpt-plus/stock', { text: 'a3@mail.com:pw3' }); assert.equal((await A('/products/chatgpt-plus/stock')).body.counts.available, 3);
+  ok('stock manager: bulk add (dupes, invalid lines, 500 cap), list masked + paged + filtered, reveal audited, delete, auth + CSRF, sealed at rest');
+
+  // ===== Mini App state, purchase, delivery, /api/item =====
+  const U1 = 6101, U2 = 6102, U3 = 6103;
+  for (const u of [U1, U2, U3]) await mkUser(u);
+  let s = (await U(U1, '/api/state')).body;
+  const gv = s.products.find((p) => p.id === 'chatgpt-plus');
+  assert.equal(gv.section, 'ai'); assert.equal(gv.delivery, 'account'); assert.equal(gv.stockMode, 'unique'); assert.equal(gv.stock, 3); assert.equal(gv.soldOut, false); assert.equal(gv.repeatable, true);
+  assert.equal(gv.video, ''); assert.equal(gv.poster, ''); assert.deepEqual(gv.purchases, []); assert.equal(gv.duration, '1 oy'); assert.equal(gv.owned, false); assert.equal(gv.orderId, null);
+  assert.ok(!('instructions' in gv) && !('shared' in gv), 'the state view has no instructions / shared fields');
+  assert.ok(!JSON.stringify(s).includes('foydalaning') && !JSON.stringify(s).includes('x.test/join') && !JSON.stringify(s).includes('mail.com'), 'no secrets in the state');
+  const stk = s.products.find((p) => p.id === 'stickman-studio'); assert.ok(stk.video.startsWith('/media/stickman-studio.mp4') && stk.poster.startsWith('/media/stickman-studio.jpg') && stk.section === 'plugin' && stk.stock === null && stk.delivery === 'file' && stk.repeatable === false && stk.soldOut === false);
+  assert.deepEqual(s.products.map((p) => p.section).filter((x, i, a) => a.indexOf(x) === i).sort(), ['ai', 'plugin', 'program']);
+  const shv = s.products.find((p) => p.id === 'shared-link'); assert.equal(shv.stock, null, 'shared mode shows no count'); assert.equal(shv.stockMode, 'shared'); assert.equal(shv.soldOut, false);
+  assert.equal(s.products.find((p) => p.id === 'prog-text'), undefined, 'a product with no stock uploaded yet is not listed'); assert.equal(s.products.find((p) => p.id === 'prog-shared').section, 'program');
+  const sig1 = s.sig;
+  calls.length = 0;
+  let b = await U(U1, '/api/buy/balance', { id: 'chatgpt-plus' }); assert.equal(b.status, 200, JSON.stringify(b.body));
+  await sleep(300);
+  const oid1 = b.body.orderId;
+  const msg = msgs(U1).find((m) => /Parol/.test(m.text || ''));
+  assert.ok(msg, 'delivery message sent'); assert.equal(msg.protect_content, true, 'credentials are not forwardable'); assert.match(msg.text, /<code>a[123]@mail\.com<\/code>/);
+  assert.match(msg.text, /&lt;b&gt;foydalaning&lt;\/b&gt;/, 'instructions are HTML-escaped'); assert.match(msg.text, /ChatGPT &lt;Plus&gt;/); assert.ok(msg.text.length < 4000);
+  for (const m of msgs(ADM)) assert.ok(!/pw[123]|Pa:ss|mail\.com/.test(m.text), 'no credentials in admin messages');
+  assert.ok(msgs(ADM).some((m) => /Yangi sotuv/.test(m.text)) && msgs(ADM).every((m) => !/<b>foydalaning/.test(m.text)));
+  s = (await U(U1, '/api/state')).body; assert.notEqual(s.sig, sig1, 'the poll signature changes with stock');
+  const gv2 = s.products.find((p) => p.id === 'chatgpt-plus'); assert.equal(gv2.stock, 2); assert.equal(gv2.purchases.length, 1); assert.equal(gv2.owned, true); assert.equal(gv2.orderId, oid1); assert.ok(gv2.purchases[0].ts > 1.7e9);
+  b = await U(U1, '/api/buy/wallet', { id: 'chatgpt-plus' }); assert.equal(b.status, 200, JSON.stringify(b.body)); const oid2 = b.body.orderId;
+  await sleep(200);
+  const i1 = await U(U1, '/api/item', { orderId: oid1 }), i2 = await U(U1, '/api/item', { orderId: oid2 });
+  assert.equal(i1.status, 200); assert.equal(i1.body.ok, true); assert.equal(i1.body.kind, 'account'); assert.notEqual(i1.body.fields.login, i2.body.fields.login, 'every purchase got its own account'); assert.equal(i1.body.product.id, 'chatgpt-plus');
+  assert.deepEqual(Object.keys(i1.body.fields).sort(), ['link', 'login', 'note', 'password', 'text']); assert.equal(i1.body.fields.link, ''); assert.ok(i1.body.ts > 1.7e9); assert.equal(i1.body.duration, '1 oy');
+  assert.equal(i1.body.instructions, 'Kiring & <b>foydalaning</b>'); assert.equal(i1.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await U(U1, '/api/item', { orderId: oid1 })).body.fields, i1.body.fields, 'asking again returns the SAME item');
+  assert.equal((await U(U2, '/api/item', { orderId: oid1 })).status, 404, "somebody else's order"); assert.equal((await U(U1, '/api/item', { orderId: 99999999 })).status, 404);
+  for (const bogus of [undefined, null, 'abc', -1, 0, 1.5, '1e3', {}, [], NaN]) assert.equal((await U(U1, '/api/item', { orderId: bogus })).status, 404, `orderId ${JSON.stringify(bogus)}`);
+  assert.equal((await U(U1, '/api/item', {})).status, 404); assert.equal((await U(U1, '/api/item')).status, 404, 'GET is not an API route');
+  assert.equal((await fetch(`${url}/api/item`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"orderId":1}' })).status, 401, 'no session -> 401');
+  assert.equal((await U(U1, '/api/download', { orderId: oid1 })).status, 400, 'nothing to download for an account');
+  calls.length = 0; assert.equal((await U(U1, '/api/send', { orderId: oid1 })).status, 200);
+  const resent = msgs(U1).find((m) => /Parol/.test(m.text)); assert.ok(resent.text.includes(i1.body.fields.login) && resent.protect_content === true, '/api/send re-delivers the same item, protected');
+  assert.equal((await U(U2, '/api/send', { orderId: oid1 })).status, 404); assert.equal((await U(U1, '/api/send', { orderId: 'x' })).status, 404, 'non-numeric orderId is a 404, not a 500');
+  s = (await U(U1, '/api/state')).body; const pc = s.products.find((p) => p.id === 'chatgpt-plus').purchases; assert.equal(pc.length, 2); assert.equal(pc[0].orderId, oid2, 'newest first');
+  // an unpaid / foreign / plugin order never yields an item
+  const unpaid = await db.createOrder(U1, 'chatgpt-plus', 'stars', 100, 'XTR', 'pending');
+  assert.equal((await U(U1, '/api/item', { orderId: unpaid })).status, 404, 'unpaid'); await db.setStatus(unpaid, 'cancelled');
+  const plugOrder = await db.createOrder(U1, 'geoglobe', 'grant', 0, 'XTR', 'pending'); await core.completeOrder(plugOrder, null);
+  assert.equal((await U(U1, '/api/item', { orderId: plugOrder })).status, 404, 'a plugin order has no item');
+  // the last item: alerts, sold-out state
+  calls.length = 0;
+  b = await U(U2, '/api/buy/balance', { id: 'chatgpt-plus' }); assert.equal(b.status, 200); await sleep(300);
+  const alerts = msgs(ADM).filter((m) => /Zaxira/.test(m.text)); assert.ok(alerts.length >= 1, 'low-stock / sold-out alert'); assert.match(alerts.at(-1).text, /tugadi/); assert.ok(!/pw3|mail\.com/.test(alerts.at(-1).text));
+  s = (await U(U3, '/api/state')).body; const so = s.products.find((p) => p.id === 'chatgpt-plus'); assert.equal(so.soldOut, true, 'a sold-out subscription stays listed'); assert.equal(so.stock, 0);
+  await db.setSetting('card_text', 'Karta');
+  const ordersBefore = await count('SELECT count(*) AS c FROM orders WHERE user_id = $1', U3);
+  for (const ep of ['balance', 'wallet', 'stars', 'card']) { const x = await U(U3, '/api/buy/' + ep, { id: 'chatgpt-plus' }); assert.equal(x.status, 409, ep); assert.equal(x.body.code, 'soldout', ep); assert.match(x.body.error, /\S/); }
+  assert.equal(await count('SELECT count(*) AS c FROM orders WHERE user_id = $1', U3), ordersBefore, 'sold-out attempts leave no orders');
+  assert.equal(Number((await db.getUser(U3)).balance_uzs), 1_000_000); assert.equal(await db.starsBalance(U3), 5000);
+  assert.equal((await U(U3, '/api/buy/balance', { id: 'nope-nope' })).status, 404); assert.equal((await U(U3, '/api/buy/stars', { id: 'prog-text' })).status, 404, 'a product without stock is not purchasable at all');
+  assert.equal((await U(U3, '/media/chatgpt-plus.jpg')).status, 404); assert.equal((await U(U3, '/media/chatgpt-plus.mp4')).status, 404, 'no cover / preview uploaded -> 404');
+  assert.equal(sales('chatgpt-plus'), 3);
+  ok('Mini App: state per section without secrets, balance + wallet purchase, protected delivery, /api/item (owner, paid, no-store, 404 for the rest), send / download rules, alerts, sold-out 409 on every buy route');
+
+  // ===== a product the customer paid for stays reachable after the admin hides it (MA-1) =====
+  s = (await U(U1, '/api/state')).body;
+  assert.ok(s.products.every((p) => p.listed === true), 'every product of a normal state is listed');
+  assert.equal((await A('/products/chatgpt-plus', { active: false })).status, 200); assert.equal((await A('/products/geoglobe', { active: false })).status, 200);
+  s = (await U(U1, '/api/state')).body;
+  const hid = s.products.find((p) => p.id === 'chatgpt-plus');
+  assert.ok(hid, 'the hidden AI product is still in the buyer state'); assert.equal(hid.listed, false); assert.equal(hid.owned, true); assert.equal(hid.purchases.length, 2); assert.equal(hid.orderId, oid2);
+  assert.equal(hid.video, ''); assert.equal(hid.poster, '', 'a hidden product advertises no media (/media serves listed products only)'); assert.equal(hid.soldOut, false);
+  const hidPlug = s.products.find((p) => p.id === 'geoglobe'); assert.ok(hidPlug && hidPlug.listed === false && hidPlug.owned === true && hidPlug.poster === '' && hidPlug.video === '', 'a hidden plugin the customer bought stays too');
+  assert.ok(s.products.filter((p) => p.listed !== false).every((p) => p.id !== 'chatgpt-plus' && p.id !== 'geoglobe'), 'hidden ones are flagged, never listed');
+  assert.equal((await U(U3, '/api/state')).body.products.find((p) => p.id === 'chatgpt-plus'), undefined, 'a customer who did not buy it sees nothing');
+  assert.equal((await U(U1, '/api/item', { orderId: oid1 })).status, 200, 'the credentials stay readable');
+  assert.equal((await U(U1, '/api/buy/balance', { id: 'chatgpt-plus' })).status, 404, 'but a hidden product cannot be bought');
+  assert.equal((await U(U1, '/api/state?sig=' + encodeURIComponent(s.sig))).body.unchanged, true, 'unchanged polls keep working');
+  assert.equal((await A('/products/chatgpt-plus', { active: true })).status, 200); assert.equal((await A('/products/geoglobe', { active: true })).status, 200);
+  s = (await U(U1, '/api/state')).body; assert.equal(s.products.find((p) => p.id === 'chatgpt-plus').listed, true); assert.equal(s.products.find((p) => p.id === 'chatgpt-plus').purchases.length, 2);
+  ok('Mini App state keeps purchased products reachable (listed:false) after the admin hides them: no media, no buying, /api/item still works, strangers see nothing');
+
+  // ===== shared mode =====
+  calls.length = 0;
+  b = await U(U1, '/api/buy/balance', { id: 'shared-link' }); assert.equal(b.status, 200); await sleep(200);
+  b = await U(U2, '/api/buy/balance', { id: 'shared-link' }); assert.equal(b.status, 200); await sleep(200);
+  const shared = msgs(U1).concat(msgs(U2)).filter((m) => /x\.test\/join/.test(m.text || '')); assert.equal(shared.length, 2); assert.ok(shared.every((m) => m.protect_content));
+  assert.equal((await U(U2, '/api/item', { orderId: b.body.orderId })).body.fields.link, 'https://x.test/join?t=1'); assert.equal((await U(U2, '/api/item', { orderId: b.body.orderId })).body.fields.note, 'hi');
+  assert.equal((await U(U3, '/api/state')).body.products.find((p) => p.id === 'shared-link').soldOut, false, 'shared products never sell out');
+  assert.equal((await U(U1, '/api/buy/balance', { id: 'shared-link' })).status, 200, 'repeatable (AI): the same customer may buy again');
+  b = await U(U1, '/api/buy/balance', { id: 'prog-shared' }); assert.equal(b.status, 200); assert.equal((await U(U1, '/api/buy/balance', { id: 'prog-shared' })).status, 409, 'programs: one per customer'); assert.equal((await U(U1, '/api/buy/wallet', { id: 'prog-shared' })).status, 409);
+  assert.equal((await U(U1, '/api/buy/stars', { id: 'prog-shared' })).status, 409); assert.equal((await U(U1, '/api/buy/card', { id: 'prog-shared' })).status, 409);
+  assert.equal((await U(U1, '/api/state')).body.products.find((p) => p.id === 'prog-shared').purchases.length, 0, 'purchases[] is for repeatable products only'); assert.equal((await U(U1, '/api/state')).body.products.find((p) => p.id === 'prog-shared').owned, true);
+  // changing the shared payload in the admin reaches re-deliveries
+  assert.equal((await A('/products/shared-link', { shared: { link: 'https://x.test/join?t=2' } })).status, 200);
+  assert.equal((await U(U2, '/api/item', { orderId: b.body.orderId })).status, 404, 'orderId of another product is not mixed up');
+  ok('shared mode: unlimited, same payload for everybody, repeatable for AI, one-per-customer for programs, admin edit applies');
+
+  // ===== concurrency through HTTP: nobody gets the same account =====
+  assert.equal((await A('/products', ai('race-ai'))).status, 200); await A('/products/race-ai/stock', { text: 'KEY-A\nKEY-B' });
+  const buyers = Array.from({ length: 12 }, (_, i) => 6200 + i);
+  for (const u of buyers) await mkUser(u, 100000, 100);
+  const results = await Promise.all(buyers.map(async (u, i) => (i % 4 === 0 ? (await U(u, '/api/buy/balance', { id: 'race-ai' })).body
+    : i % 4 === 1 ? (await U(u, '/api/buy/wallet', { id: 'race-ai' })).body
+      : i % 4 === 2 ? (await U(u, '/api/buy/stars', { id: 'race-ai' })).body
+        : (await U(u, '/api/buy/card', { id: 'race-ai' })).body)));
+  const won = results.filter((x) => x.ok || x.link || x.orderId); const lost = results.filter((x) => x.code === 'soldout');
+  assert.equal(won.length + lost.length, 12, JSON.stringify(results));
+  const rows = await conn.query("SELECT status, order_id FROM product_stock WHERE product_id = 'race-ai'");
+  assert.equal(rows.length, 2); assert.ok(rows.every((x) => x.status !== 'available')); assert.equal(new Set(rows.map((x) => x.order_id)).size, 2, 'two items, two different orders');
+  assert.equal(won.length, 2, 'both items found a buyer (instant purchases + reservations)'); assert.equal(lost.length, 10);
+  await sleep(300); const items = [];
+  for (const [i, u] of buyers.entries()) if ([0, 1].includes(i % 4) && results[i].ok) items.push((await U(u, '/api/item', { orderId: results[i].orderId })).body.fields.text);
+  assert.equal(new Set(items).size, items.length, 'no two buyers received the same key');
+  for (const [i, u] of buyers.entries()) if ([0, 1].includes(i % 4)) { const bal = await db.getUser(u); const spent = (100000 - Number(bal.balance_uzs)) + (100 - Number(bal.balance_stars)); assert.equal(spent > 0, !!results[i].ok, `buyer ${i} charged iff served`); }
+  ok('concurrency over HTTP: 12 buyers (balance / wallet / Stars / card) race for 2 keys -> nobody is served twice, losers get soldout and are not charged');
+
+  // ===== NO_STOCK: late Stars payment is refunded, parked when the refund fails, grants, card approval =====
+  assert.equal((await A('/products', ai('one-ai'))).status, 200); await A('/products/one-ai/stock', { text: 'ONLY-KEY' });
+  const early = await core.starsOrderFor(7001, 'one-ai');
+  await assert.rejects(() => core.starsOrderFor(7002, 'one-ai'), (e) => e.code === 'SOLD_OUT');
+  assert.equal(core.product('one-ai').stock.reserved, 1); assert.equal(core.product('one-ai').available, false); assert.equal(core.product('one-ai').purchasable, true, 'sold out but still orderable until the reservation decides');
+  assert.equal(await core.canPay(await db.getOrder(early.id)), true, 'the holder of the last item passes the pre-checkout');
+  await conn.query("UPDATE product_stock SET reserved_until = now() - interval '1 minute' WHERE product_id = 'one-ai'"); await db.refreshStock();
+  assert.equal(core.product('one-ai').stock.available, 1, 'a lapsed hold is for sale again');
+  const late = await core.starsOrderFor(7002, 'one-ai');
+  assert.equal((await conn.query("SELECT order_id FROM product_stock WHERE product_id = 'one-ai'"))[0].order_id, late.id);
+  assert.equal(await core.canPay(await db.getOrder(early.id)), false, 'the first buyer lost the item: the pre-checkout refuses');
+  calls.length = 0;
+  await assert.rejects(() => core.completeOrder(early.id, 'CHARGE-LATE'), (e) => e.code === 'NO_STOCK');
+  assert.equal((await db.getOrder(early.id)).status, 'refunded');
+  const rfc = calls.filter((c) => c.method === 'refundStarPayment'); assert.equal(rfc.length, 1); assert.equal(rfc[0].params.telegram_payment_charge_id, 'CHARGE-LATE'); assert.equal(rfc[0].params.user_id, 7001);
+  assert.ok(msgs(7001).some((m) => /Stars/.test(m.text)), 'the buyer is told'); assert.ok(msgs(ADM).some((m) => /Zaxira/.test(m.text)), 'the admins are told'); assert.ok(msgs(ADM).every((m) => !/ONLY-KEY/.test(m.text)));
+  assert.equal(await count(`SELECT count(*) AS c FROM product_stock WHERE product_id = 'one-ai' AND status = 'sold'`), 0, 'nothing was sold');
+  assert.equal((await core.completeOrder(late.id, 'CHARGE-OK')).status, 'paid'); assert.equal((await U(7002, '/api/item', { orderId: late.id })).body.fields.text, 'ONLY-KEY');
+  // the refund itself fails -> the order is parked for the admin with its charge id
+  await A('/products/one-ai/stock', { text: 'SECOND' });
+  const x1 = await core.starsOrderFor(7003, 'one-ai'); await conn.query('UPDATE product_stock SET reserved_until = now() - interval \'1 minute\' WHERE order_id = $1', [x1.id]); await core.starsOrderFor(7004, 'one-ai');
+  refundOk = false; calls.length = 0;
+  await assert.rejects(() => core.completeOrder(x1.id, 'CH-X'), (e) => e.code === 'NO_STOCK');
+  assert.equal((await db.getOrder(x1.id)).status, 'review'); assert.equal((await db.getOrder(x1.id)).charge_id, 'CH-X', 'the charge id is kept for a manual refund'); refundOk = true;
+  assert.ok(msgs(ADM).some((m) => /qaytarilmadi/.test(m.text) && /CH-X/.test(m.text)), 'admins get the charge id to refund by hand');
+  // grants
+  assert.equal((await A('/users/7005/grant', { product: 'one-ai' })).status, 404, 'unknown user'); await db.touchUser({ id: 7005, first_name: 'G' });
+  const g2 = await A('/users/7005/grant', { product: 'one-ai' }); assert.equal(g2.status, 409); assert.equal(g2.body.error, 'Zaxira tugagan');
+  assert.equal((await conn.query('SELECT status FROM orders WHERE user_id = 7005'))[0].status, 'cancelled', 'the failed grant leaves a cancelled order, not a ghost sale');
+  // admin approves the parked order after restocking
+  await A('/products/one-ai/stock', { text: 'THIRD' });
+  const ap0 = await A(`/orders/${x1.id}/approve`, {}); assert.equal(ap0.status, 200); assert.equal((await db.getOrder(x1.id)).status, 'paid');
+  assert.equal((await A(`/orders/${x1.id}/approve`, {})).status, 409, 'once');
+  // card order: approval without stock -> 409 and the order stays in review; after restocking it works
+  await A('/products/one-ai/stock', { text: 'CARD-1' });
+  const c1 = await core.cardOrderFor(7010, 'one-ai'); await db.setReceipt(c1.id, 'rf1', 'photo');
+  assert.equal(await count(`SELECT count(*) AS c FROM product_stock WHERE order_id = $1 AND status = 'reserved'`, c1.id), 1);
+  await conn.query(`UPDATE product_stock SET reserved_until = now() - interval '1 minute' WHERE order_id = $1`, [c1.id]);   // the 24 h hold lapsed
+  const thief = await mkUser(7011); const tb = await db.payWithBalance(thief, 'one-ai', 20000); assert.ok(!tb.error, 'somebody else took the item');
+  const ap1 = await A(`/orders/${c1.id}/approve`, {}); assert.equal(ap1.status, 409); assert.equal(ap1.body.error, 'Zaxira tugagan'); assert.equal((await db.getOrder(c1.id)).status, 'review');
+  await A('/products/one-ai/stock', { text: 'FOURTH' }); assert.equal((await A(`/orders/${c1.id}/approve`, {})).status, 200); assert.equal((await db.getOrder(c1.id)).status, 'paid');
+  // reject frees the item
+  await A('/products/one-ai/stock', { text: 'FIFTH' });
+  const c2 = await core.cardOrderFor(7012, 'one-ai'); await db.setReceipt(c2.id, 'rf2', 'photo'); assert.equal(core.product('one-ai').stock.available, 0);
+  assert.equal((await A(`/orders/${c2.id}/reject`, {})).status, 200); assert.equal(core.product('one-ai').stock.available, 1, 'a rejected receipt returns its item');
+  // grants of repeatable products, plugin-style one-per-customer for programs
+  await A('/products/one-ai/stock', { text: 'SIXTH' });
+  await db.touchUser({ id: 7006, first_name: 'Gr' });
+  assert.equal((await A('/users/7006/grant', { product: 'one-ai' })).status, 200); assert.equal((await A('/users/7006/grant', { product: 'one-ai' })).status, 200, 'AI grants are repeatable');
+  assert.equal((await A('/users/7006/grant', { product: 'prog-shared' })).status, 200); assert.equal((await A('/users/7006/grant', { product: 'prog-shared' })).status, 409, 'programs: once');
+  assert.equal((await A('/users/7006/grant', { product: 'shared-link' })).status, 200);
+  // a Stars refund of a paid stock order keeps the item sold
+  const sOrder = await core.starsOrderFor(7020, 'prog-shared'); await core.completeOrder(sOrder.id, 'CH-REF');
+  assert.equal((await A(`/orders/${sOrder.id}/refund`, {})).status, 200); assert.equal((await db.getOrder(sOrder.id)).status, 'refunded');
+  // redeliver through the admin
+  const paidOne = (await db.userPaid(7002))[0]; calls.length = 0; assert.equal((await A(`/orders/${paidOne.id}/redeliver`, {})).body.ok, true); assert.ok(msgs(7002).some((m) => /ONLY-KEY/.test(m.text) && m.protect_content), 'redelivery = the same key, protected');
+  ok('NO_STOCK: late Stars payment refunded + buyer / admins told, refund failure parks the order, grant 409 + cancelled, card approve 409 then OK after restock, reject frees the item, repeatable grants, refunds keep items sold');
+
+  // ===== expiry through the core sweeper =====
+  await A('/products/one-ai/stock', { text: 'K4\nK5\nK6' }); await db.refreshStock();
+  const base0 = db.stockCounts('one-ai').reserved;
+  const o1 = await core.cardOrderFor(7030, 'one-ai'); assert.equal(db.stockCounts('one-ai').reserved, base0 + 1);
+  await db.setStatus(o1.id, 'cancelled'); assert.equal(db.stockCounts('one-ai').reserved, base0);
+  const o2 = await core.cardOrderFor(7031, 'one-ai'); await db.setReceipt(o2.id, 'f', 'photo'); assert.equal(db.stockCounts('one-ai').reserved, base0 + 1);
+  await db.setStatus(o2.id, 'awaiting_receipt'); assert.equal(db.stockCounts('one-ai').reserved, base0);
+  const o3 = await core.starsOrderFor(7032, 'one-ai'); await conn.query("UPDATE orders SET created_at = now() - interval '3 hours' WHERE id = $1", [o3.id]);
+  calls.length = 0; const exp = await core.sweepExpired(); assert.ok(exp.some((e) => e.id === o3.id)); assert.equal(db.stockCounts('one-ai').reserved, base0, 'expiry frees the item');
+  assert.ok(msgs(7032).some((m) => /P-/.test(m.text)), 'the customer is told the order expired');
+  await A('/products/prog-text/stock', { text: 'P1\nP2' });
+  const c3 = await core.cardOrderFor(7040, 'one-ai'); await core.cardOrderFor(7040, 'prog-text'); const c4 = await core.cardOrderFor(7040, 'one-ai');
+  assert.equal((await db.getOrder(c3.id)).status, 'cancelled', 'alternating between products does not pile up held items'); assert.equal(await core.canPay(await db.getOrder(c4.id)), true);
+  assert.equal(c4.id, (await core.cardOrderFor(7040, 'one-ai')).id, 'the same card order is reused (and its hold renewed)');
+  // plugins keep the one-purchase rule, nobody "owns" an AI product
+  const pl = await db.createOrder(7050, 'stickman-studio', 'stars', 500, 'XTR', 'pending'); await db.markPaid(pl, 'c1');
+  assert.equal(await core.owns(7050, 'stickman-studio'), true); assert.equal(await core.owns(U1, 'chatgpt-plus'), false); assert.equal(await core.owns(U1, 'prog-shared'), true);
+  ok('expiry: sweeper frees held items, alternating card orders do not hoard, plugins / programs one-per-customer, AI never "owned"');
+
+  // ===== kind-change conflicts, mode switches, clear media =====
+  r = await A('/products/chatgpt-plus', { delivery: 'link' }); assert.equal(r.status, 409); assert.match(r.body.error, /to'langan buyurtma/);
+  r = await A('/products/chatgpt-plus', { section: 'program' }); assert.equal(r.status, 400, 'account is not allowed in programs');
+  r = await A('/products/chatgpt-plus', { section: 'program', delivery: 'text' }); assert.equal(r.status, 409);
+  r = await A('/products/shared-link', { stock_mode: 'unique' }); assert.equal(r.status, 409, 'paid shared product: customers must keep getting their payload');
+  r = await A('/products/chatgpt-plus', { price_stars: 111, stock_mode: 'shared', shared: { login: 'a', password: 'b' } }); assert.equal(r.status, 409, 'sold items: no mode switch'); assert.notEqual(core.product('chatgpt-plus').price_stars, 111, 'a refused edit changes nothing');
+  r = await A('/products/chatgpt-plus', { price_stars: 111, instructions: 'new', duration: '3 oy' }); assert.equal(r.status, 200); assert.equal(core.product('chatgpt-plus').price_stars, 111);
+  assert.equal(core.product('chatgpt-plus').duration, '3 oy'); assert.equal((await A('/products/chatgpt-plus', { duration: '' })).status, 200); assert.equal(core.product('chatgpt-plus').duration, '');
+  await A('/products', ai('tmp-ai'));
+  r = await A('/products/tmp-ai', { stock_mode: 'shared' }); assert.equal(r.status, 400); assert.equal(r.body.field, 'shared');
+  r = await A('/products/tmp-ai', { stock_mode: 'shared', shared: { text: 'CODE-1' } }); assert.equal(r.status, 200); assert.equal(core.product('tmp-ai').listed, true);
+  r = await A('/products/tmp-ai', { stock_mode: 'unique' }); assert.equal(r.status, 200); assert.equal(core.product('tmp-ai').hasShared, false, 'switching to unique clears the shared payload');
+  await A('/products/tmp-ai/stock', { text: 'T1' });
+  r = await A('/products/tmp-ai', { delivery: 'link' }); assert.equal(r.status, 409); assert.match(r.body.error, /Zaxirada/);
+  const tmpRow = (await A('/products/tmp-ai/stock')).body.items[0]; await A(`/products/tmp-ai/stock/${tmpRow.id}/delete`, {});
+  r = await A('/products/tmp-ai', { delivery: 'link' }); assert.equal(r.status, 200, 'no rows left: the kind may change');
+  const resv = await core.starsOrderFor(7060, 'tmp-ai').catch((e) => e.code); assert.equal(resv, 'SOLD_OUT');
+  r = await A('/products/stickman-studio', { tagline: 'edited tagline' }); assert.equal(r.status, 200); assert.equal(core.product('stickman-studio').section, 'plugin'); assert.equal(core.product('stickman-studio').delivery, 'file');
+  r = await A('/products/stickman-studio', { section: 'ai', delivery: 'text' }); assert.equal(r.status, 409, 'a sold plugin cannot become something else');
+  r = await A('/products/tmp-ai/delete', {}); assert.equal(r.status, 200);
+  r = await A('/products/one-ai/delete', {}); assert.equal(r.status, 409, 'products with paid orders cannot be deleted');
+  // delete a product whose unsold stock is still there
+  await A('/products', ai('gone-ai')); await A('/products/gone-ai/stock', { text: 'G1\nG2' });
+  assert.equal((await A('/products/gone-ai/delete', {})).status, 200); assert.equal(await count(`SELECT count(*) AS c FROM product_stock WHERE product_id = 'gone-ai'`), 0); assert.equal(core.product('gone-ai'), null);
+  ok('conflicts: sold products keep section / delivery / mode, rejected edits change nothing, mode switches, delete cascades unsold stock');
+
+  // ===== dashboard / analytics =====
+  const dash = (await A('/dashboard')).body.stats;
+  assert.ok(dash.lowStock.some((x) => x.id === 'chatgpt-plus' && x.available === 0), 'sold-out subscription is in the alert list'); assert.ok(dash.lowStock.every((x) => typeof x.name === 'string' && typeof x.available === 'number' && x.available <= 2));
+  assert.ok(!dash.lowStock.some((x) => x.id === 'shared-link'), 'shared products have no stock to run low'); assert.ok(!dash.lowStock.some((x) => x.id === 'stickman-studio'));
+  assert.deepEqual(Object.keys(dash.sections).sort(), ['ai', 'plugin', 'program']); assert.equal(dash.sections.plugin, core.listedProducts('plugin').length); assert.equal(dash.sections.ai, core.listedProducts('ai').length); assert.equal(dash.sections.program, core.listedProducts('program').length);
+  await A('/products/chatgpt-plus', { active: false }); assert.ok(!(await A('/dashboard')).body.stats.lowStock.some((x) => x.id === 'chatgpt-plus'), 'inactive products are not alerted'); assert.equal((await A('/dashboard')).body.stats.sections.ai, core.listedProducts('ai').length);
+  await A('/products/chatgpt-plus', { active: true });
+  assert.ok(core.stockSummary().some((x) => x.id === 'one-ai' && typeof x.available === 'number' && x.section === 'ai') && !core.stockSummary().some((x) => x.id === 'shared-link'));
+  const t = await U(U1, '/api/track', { sid: 's-sec-1', events: [{ n: 'section', t: 'ai', ago: 0 }, { n: 'section', t: 'program', ago: 0 }, { n: 'item_view', t: 'x', ago: 0 }, { n: 'item_copy', t: 'x', ago: 0 }, { n: 'nope', t: '', ago: 0 }] });
+  assert.equal(t.body.n, 4, 'section / item_view / item_copy are allowed, unknown names dropped');
+  await U(U2, '/api/track', { sid: 's-sec-2', events: [{ n: 'section', t: 'ai', ago: 0 }] });
+  const an = (await A('/analytics?days=7')).body;
+  assert.deepEqual(an.sections.map((x) => x.id), ['plugin', 'program', 'ai']); assert.equal(an.sections[2].sessions, 2); assert.equal(an.sections[1].sessions, 1); assert.equal(an.sections[0].sessions, 0);
+  assert.ok(an.actions.some((a) => a.name === 'item_view') && an.actions.some((a) => a.name === 'item_copy')); assert.ok(an.products.every((p) => ['plugin', 'program', 'ai'].includes(p.section)));
+  ok('dashboard lowStock + section counts (inactive / shared excluded), analytics sections + allow-list');
+
+  // ===== unreadable items (wrong / lost STOCK_KEY) =====
+  const other = createSealer('another-key-1234567890');
+  await A('/products/one-ai/stock', { text: 'RAW-1\nRAW-2' });
+  const lst0 = (await A('/products/one-ai/stock?status=available')).body.items; const badRow = lst0[0];
+  await conn.query('UPDATE product_stock SET data = $1, enc = true WHERE id = $2', [other.seal({ text: 'ZZZ' }).data, badRow.id]);
+  const lst = (await A('/products/one-ai/stock?status=available')).body; assert.ok(lst.items.find((i) => i.id === badRow.id).unreadable); assert.equal(lst.items.find((i) => i.id === badRow.id).preview, '');
+  assert.equal((await A(`/products/one-ai/stock/${badRow.id}/reveal`, {})).status, 409); assert.equal((await A(`/products/one-ai/stock/${badRow.id}/reveal`, {})).body.code, 'unreadable');
+  await conn.query("UPDATE product_stock SET status = 'sold', sold_at = now() WHERE product_id = 'one-ai' AND id <> $1 AND status = 'available'", [badRow.id]); await db.refreshStock();   // make the bad one the only free item
+  await mkUser(7070, 100000, 0); calls.length = 0;
+  const ub = await db.payWithBalance(7070, 'one-ai', 20000); assert.ok(!ub.error, JSON.stringify(ub));
+  await core.finishBalancePurchase(ub);
+  assert.ok(msgs(7070).some((m) => /Admin/i.test(m.text) && !/ZZZ/.test(m.text)), 'the buyer is told the admin will send it - no garbage');
+  assert.ok(msgs(ADM).some((m) => /kalit mos kelmadi/.test(m.text) && !/ZZZ/.test(m.text)), 'admins are told why');
+  assert.equal((await db.getOrder(ub.order.id)).delivered, false); assert.equal((await U(7070, '/api/item', { orderId: ub.order.id })).status, 409); assert.equal((await U(7070, '/api/item', { orderId: ub.order.id })).body.code, 'unreadable');
+  assert.equal((await U(7070, '/api/send', { orderId: ub.order.id })).status, 502, 'send reports the failure');
+  // a shared payload sealed with another key
+  await conn.query('UPDATE products SET shared_data = $1, shared_enc = true WHERE id = $2', [other.seal({ link: 'https://zzz.example' }).data, 'shared-link']); await db.reload();
+  assert.equal((await A('/products')).body.find((p) => p.id === 'shared-link').shared_state, 'unreadable', 'the editor shows the "key does not match" state');
+  const sharedOrder = (await db.userPaid(U1)).find((o) => o.product_id === 'shared-link'); assert.equal((await U(U1, '/api/item', { orderId: sharedOrder.id })).status, 409);
+  assert.equal((await A('/products/shared-link', { price_stars: 55 })).status, 200, 'other fields stay editable; the payload is kept when omitted'); assert.equal((await A('/products')).body.find((p) => p.id === 'shared-link').shared_state, 'unreadable');
+  assert.equal((await A('/products/shared-link', { shared: { link: 'https://x.test/join?t=3' } })).status, 200); assert.equal((await A('/products')).body.find((p) => p.id === 'shared-link').shared_state, 'ok', 're-entering the payload repairs it');
+  ok('unreadable items / payload: flagged in the list, reveal 409, buyer told to wait, admins told, nothing garbled is ever sent, repairable');
+
+  // ===== program with a file + covers + /media rules =====
+  const zip = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(100, 7)]);
+  const upKey = async (kind, filename, bytes) => {
+    const sg = await A('/uploads/sign', { kind, filename, size: bytes.length }); assert.equal(sg.status, 200, JSON.stringify(sg.body));
+    const pr = await fetch(`${url}/telegram-plugin/api/uploads/proxy?key=${encodeURIComponent(sg.body.key)}`, { method: 'PUT', headers: { cookie, 'x-admin': '1', 'content-type': 'application/octet-stream' }, body: bytes }); assert.equal(pr.status, 200); return sg.body.key;
+  };
+  const kPkg = await upKey('package', 'prog.zip', zip);
+  r = await A('/products', { id: 'my-prog', name: 'My Prog', section: 'program', delivery: 'file', tagline: 'tl', package_key: kPkg, price_stars: 40, price_uzs: 9000, instructions: 'Run setup.exe' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const mp = core.product('my-prog'); assert.equal(mp.available, true); assert.equal(mp.listed, true); assert.equal(mp.hasPreview, false); assert.equal(mp.hasCover, false); assert.equal(mp.stock, null); assert.equal(mp.size, zip.length);
+  s = (await U(U1, '/api/state')).body; const pv = s.products.find((p) => p.id === 'my-prog'); assert.equal(pv.video, ''); assert.equal(pv.poster, ''); assert.equal(pv.delivery, 'file'); assert.equal(pv.stock, null); assert.equal(pv.repeatable, false); assert.equal(pv.section, 'program');
+  calls.length = 0;
+  b = await U(U1, '/api/buy/balance', { id: 'my-prog' }); assert.equal(b.status, 200); await sleep(300);
+  const doc = calls.find((c) => c.method === 'sendDocument' && c.params.chat_id === U1); assert.ok(doc && Buffer.compare(doc.files.document.buffer, zip) === 0, 'the buyer receives the ZIP');
+  assert.ok(!/INSTALL/.test(doc.params.caption || '') && /SHA-256/.test(doc.params.caption || ''), 'programs do not get the plugin install steps, but the checksum');
+  assert.ok(msgs(U1).some((m) => /Run setup\.exe/.test(m.text)), 'the instructions follow the file');
+  assert.equal((await U(U1, '/api/buy/balance', { id: 'my-prog' })).status, 409);
+  const dl = await U(U1, '/api/download', { orderId: b.body.orderId }); assert.equal(dl.status, 200, JSON.stringify(dl.body)); assert.match(dl.body.url, /\/dl\/[\w-]{20,}$/);
+  const dlGet = await fetch(url + new URL(dl.body.url).pathname); assert.equal(dlGet.status, 200); assert.equal(Buffer.compare(Buffer.from(await dlGet.arrayBuffer()), zip), 0, 'the signed link serves the program ZIP');
+  assert.equal((await U(U1, '/api/item', { orderId: b.body.orderId })).status, 404, 'a file program has no item'); assert.equal((await U(U2, '/api/download', { orderId: b.body.orderId })).status, 404);
+  // media rules: 404 when that very asset does not exist; served for LISTED products (also sold-out); never for hidden ones
+  assert.equal((await fetch(`${url}/media/my-prog.mp4`)).status, 404); assert.equal((await fetch(`${url}/media/my-prog.jpg`)).status, 404);
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0]), Buffer.alloc(40)]);
+  const kCover = await upKey('poster', 'c.png', png);
+  r = await A('/products/my-prog', { poster_key: kCover }); assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(core.product('my-prog').hasCover, true); assert.equal((await fetch(`${url}/media/my-prog.jpg`)).status, 200); assert.equal((await fetch(`${url}/media/my-prog.mp4`)).status, 404);
+  assert.match((await U(U1, '/api/state')).body.products.find((p) => p.id === 'my-prog').poster, /^\/media\/my-prog\.jpg\?v=\d+$/);
+  const cu = await core.coverUpload(core.product('my-prog')); assert.ok(cu.photo.path || cu.photo.buffer); assert.match(cu.photo.filename, /c\.png/);
+  await A('/products/my-prog', { active: false }); assert.equal((await fetch(`${url}/media/my-prog.jpg`)).status, 404, 'hidden products serve no media'); await A('/products/my-prog', { active: true });
+  r = await A('/products/my-prog', { clear_poster: true }); assert.equal(r.status, 200); assert.equal(core.product('my-prog').hasCover, false); assert.equal(await core.coverUpload(core.product('my-prog')), null); assert.equal((await fetch(`${url}/media/my-prog.jpg`)).status, 404);
+  // a SOLD-OUT subscription with a cover is still shown (and its cover served)
+  const kCover2 = await upKey('poster', 'ai.png', png);
+  assert.equal((await A('/products/chatgpt-plus', { poster_key: kCover2 })).status, 200); assert.equal(core.product('chatgpt-plus').soldOut, true);
+  assert.equal((await fetch(`${url}/media/chatgpt-plus.jpg`)).status, 200, 'listed but sold out: the cover is served'); assert.equal((await fetch(`${url}/media/chatgpt-plus.mp4`)).status, 404);
+  assert.equal((await fetch(`${url}/media/does-not-exist.jpg`)).status, 404); assert.equal((await fetch(`${url}/media/Chatgpt_Plus.jpg`)).status, 404); assert.equal((await fetch(`${url}/media/chatgpt-plus.png`)).status, 404);
+  assert.equal((await fetch(`${url}/media/stickman-studio.mp4`)).status, 200, 'plugin media unchanged');
+  // program preview video (optional) + removing it again
+  const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42'), Buffer.alloc(2000, 5)]); const kVid = await upKey('preview', 'p.mp4', mp4);
+  assert.equal((await A('/products/my-prog', { preview_key: kVid })).status, 200); assert.equal(core.product('my-prog').hasPreview, true); assert.equal((await fetch(`${url}/media/my-prog.mp4`)).status, 200);
+  assert.equal((await A('/products/my-prog', { clear_preview: true })).status, 200); assert.equal(core.product('my-prog').hasPreview, false); assert.equal((await fetch(`${url}/media/my-prog.mp4`)).status, 404);
+  // the package of a program can be replaced; a delivery change of the sold program is refused
+  assert.equal((await A('/products/my-prog', { delivery: 'link', stock_mode: 'shared', shared: { link: 'https://a.b' } })).status, 409);
+  ok('program/file: optional media, ZIP delivery without plugin steps + instructions + checksum, signed download, media rules (listed incl. sold-out, 404 when missing, hidden = 404)');
+
+  // ===== rate limits =====
+  const rl = 6300; await mkUser(rl, 100000, 0);
+  const rb = await U(rl, '/api/buy/balance', { id: 'shared-link' }); assert.equal(rb.status, 200); await sleep(150);
+  let st429 = 0; for (let i = 0; i < 40; i++) { const x = await U(rl, '/api/item', { orderId: rb.body.orderId }); if (x.status === 429) st429++; else assert.equal(x.status, 200); }
+  assert.ok(st429 >= 10, `/api/item is limited to ~30 per minute per customer (429 x${st429})`); assert.equal((await U(U3, '/api/item', { orderId: 1 })).status, 404, 'the limit is per customer');
+  let s429 = 0; for (let i = 0; i < 16; i++) { const x = await U(rl, '/api/send', { orderId: rb.body.orderId }); if (x.status === 429) s429++; }
+  assert.ok(s429 >= 3, `/api/send is limited (429 x${s429})`);
+  ok('rate limits: /api/item ~30/min, /api/send 12/min, per customer');
+
+  // no credential ever reached an admin chat or the logs of this block
+  for (const m of msgs(ADM)) for (const w of secretWords) assert.ok(!m.text.includes(w), `admin message leaks "${w}"`);
 }
 
 // logout

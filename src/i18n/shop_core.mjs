@@ -1,0 +1,88 @@
+// Texts used by the server side of the Programs / AI-subscription sections (delivery messages, API errors).
+// Owned by the "backend" work-stream. Same shape as uz.mjs / en.mjs / ru.mjs; keys here win over the base tables.
+// Functions take RAW values and escape them here. Credentials are only ever rendered by deliver_item* (never logged).
+import { esc } from '../util.mjs';
+
+// Fit user text (admin instructions) into what is left of a Telegram message: cut the RAW text until its escaped form fits.
+function fit(raw, budget) {
+  const s = String(raw ?? '').trim();
+  if (budget < 8) return '';
+  if (esc(s).length <= budget) return esc(s);
+  let lo = 0; let hi = s.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (esc(s.slice(0, mid)).length <= budget - 1) lo = mid; else hi = mid - 1; }
+  let cut = s.slice(0, lo);
+  if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);   // never split an emoji in half
+  return `${esc(cut.trimEnd())}…`;
+}
+const MSG_BUDGET = 3900;   // stay well under Telegram's 4096
+
+// One builder for all languages: L = labels of that language.
+function itemMessage(L, name, duration, id, kind, fields, instructions) {
+  const f = fields || {};
+  const lines = [];
+  if (kind === 'account') {
+    lines.push(`👤 ${L.login}: <code>${esc(f.login)}</code>`, `🔑 ${L.password}: <code>${esc(f.password)}</code>`);
+  } else if (kind === 'link') lines.push(`🔗 ${L.link}: <code>${esc(f.link)}</code>`);
+  else lines.push(`🔐 ${L.text}:\n<code>${esc(f.text)}</code>`);
+  if (f.note) lines.push(`📝 ${L.note}: ${esc(f.note)}`);
+  const head = `✅ <b>${L.paid}</b>\n\n📦 <b>${esc(name)}</b>${duration ? ` · ⏳ ${esc(duration)}` : ''}\n🆔 ${L.pay_id}: <code>${esc(id)}</code>\n\n`;
+  const core = head + lines.join('\n');
+  const tail = `\n\n⚠️ <i>${L.warn}</i>`;
+  const budget = MSG_BUDGET - core.length - tail.length - 40;
+  const ins = instructions && budget > 40 ? fit(instructions, budget) : '';
+  return core + (ins ? `\n\n<b>${L.instructions}:</b>\n<blockquote>${ins}</blockquote>` : '') + tail;
+}
+
+const labels = {
+  uz: { paid: "To'lov qabul qilindi - rahmat!", pay_id: "To'lov ID", login: 'Login', password: 'Parol', link: 'Havola', text: 'Kalit / matn', note: 'Izoh', instructions: "Ko'rsatma", warn: "Bu ma'lumotlarni hech kimga bermang va ulashmang." },
+  en: { paid: 'Payment received - thank you!', pay_id: 'Payment ID', login: 'Login', password: 'Password', link: 'Link', text: 'Key / text', note: 'Note', instructions: 'Instructions', warn: 'Do not share these details with anyone.' },
+  ru: { paid: 'Оплата получена - спасибо!', pay_id: 'ID платежа', login: 'Логин', password: 'Пароль', link: 'Ссылка', text: 'Ключ / текст', note: 'Заметка', instructions: 'Инструкция', warn: 'Никому не передавайте эти данные.' },
+};
+
+export default {
+  uz: {
+    e_soldout: "Hozircha tugagan - zaxirada qolmadi",
+    e_unreadable: "Ma'lumotni ochib bo'lmadi. Admin bilan bog'laning.",
+    e_item_unknown: 'Topilmadi',
+    item_labels: labels.uz,
+    nostock_refund: (name, id, stars) => `😔 <b>Afsuski, "${esc(name)}" hozirgina tugab qoldi.</b>\n\n🆔 To'lov ID: <code>${esc(id)}</code>\n<blockquote>To'lagan <b>${stars} ⭐</b> Stars Telegram orqali avtomatik qaytarildi.</blockquote>\n<i>Zaxira yangilanganda yana urinib ko'ring.</i>`,
+    owned_dup: (name, id) => `⚠️ <b>"${esc(name)}" sizda allaqachon bor.</b>\n\n🆔 To'lov ID: <code>${esc(id)}</code>\n<blockquote>Bu buyurtmani yakunlab bo'lmadi. To'lagan summangiz qo'lda qaytariladi - admin siz bilan bog'lanadi.</blockquote>`,
+    nostock_wait: (name, id) => `😔 <b>Afsuski, "${esc(name)}" hozirgina tugab qoldi.</b>\n\n🆔 To'lov ID: <code>${esc(id)}</code>\n<blockquote>To'lovingiz qabul qilindi, ammo mahsulot tugagan. Admin siz bilan bog'lanadi yoki pulni qaytaradi.</blockquote>`,
+    deliver_program: (name, version, mb, id, sha) => `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n💻 <b>${esc(name)}</b>${version ? ` · <i>v${esc(version)}</i>` : ''} · ${mb} MB\n🆔 To'lov ID: <code>${esc(id)}</code>\n🔐 SHA-256: <code>${esc(sha)}…</code>\n\n<i>Faylni yuklab oling va ishga tushiring.</i>`,
+    deliver_instructions: (text) => `<b>${labels.uz.instructions}:</b>\n<blockquote>${fit(text, 3800)}</blockquote>`,
+    deliver_item: (name, duration, id, kind, fields, instructions) => itemMessage(labels.uz, name, duration, id, kind, fields, instructions),
+    deliver_item_part: (label, value, last) => `<b>${esc(label)}:</b>\n<code>${esc(value)}</code>${last ? `\n\n⚠️ <i>${labels.uz.warn}</i>` : ''}`,
+    deliver_item_head: (name, duration, id) => `✅ <b>${labels.uz.paid}</b>\n\n📦 <b>${esc(name)}</b>${duration ? ` · ⏳ ${esc(duration)}` : ''}\n🆔 ${labels.uz.pay_id}: <code>${esc(id)}</code>`,
+    deliver_unreadable: (name, id) => `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(name)}</b>\n🆔 To'lov ID: <code>${esc(id)}</code>\n<blockquote>Ma'lumotni hozir yuborib bo'lmadi. Admin uni tez orada o'zi yuboradi - xavotir olmang, to'lovingiz saqlangan.</blockquote>`,
+  },
+  en: {
+    e_soldout: 'Sold out - nothing left in stock right now',
+    e_unreadable: 'The details could not be opened. Please contact the admin.',
+    e_item_unknown: 'Not found',
+    item_labels: labels.en,
+    nostock_refund: (name, id, stars) => `😔 <b>Sorry, "${esc(name)}" has just sold out.</b>\n\n🆔 Payment ID: <code>${esc(id)}</code>\n<blockquote>The <b>${stars} ⭐</b> Stars you paid were refunded automatically through Telegram.</blockquote>\n<i>Please try again when it is back in stock.</i>`,
+    owned_dup: (name, id) => `⚠️ <b>You already own "${esc(name)}".</b>\n\n🆔 Payment ID: <code>${esc(id)}</code>\n<blockquote>This order could not be completed. The money you paid will be returned manually - the admin will contact you.</blockquote>`,
+    nostock_wait: (name, id) => `😔 <b>Sorry, "${esc(name)}" has just sold out.</b>\n\n🆔 Payment ID: <code>${esc(id)}</code>\n<blockquote>Your payment was received but the item is gone. The admin will contact you or refund the money.</blockquote>`,
+    deliver_program: (name, version, mb, id, sha) => `✅ <b>Payment received - thank you!</b>\n\n💻 <b>${esc(name)}</b>${version ? ` · <i>v${esc(version)}</i>` : ''} · ${mb} MB\n🆔 Payment ID: <code>${esc(id)}</code>\n🔐 SHA-256: <code>${esc(sha)}…</code>\n\n<i>Download the file and run it.</i>`,
+    deliver_instructions: (text) => `<b>${labels.en.instructions}:</b>\n<blockquote>${fit(text, 3800)}</blockquote>`,
+    deliver_item: (name, duration, id, kind, fields, instructions) => itemMessage(labels.en, name, duration, id, kind, fields, instructions),
+    deliver_item_part: (label, value, last) => `<b>${esc(label)}:</b>\n<code>${esc(value)}</code>${last ? `\n\n⚠️ <i>${labels.en.warn}</i>` : ''}`,
+    deliver_item_head: (name, duration, id) => `✅ <b>${labels.en.paid}</b>\n\n📦 <b>${esc(name)}</b>${duration ? ` · ⏳ ${esc(duration)}` : ''}\n🆔 ${labels.en.pay_id}: <code>${esc(id)}</code>`,
+    deliver_unreadable: (name, id) => `✅ <b>Payment received - thank you!</b>\n\n📦 <b>${esc(name)}</b>\n🆔 Payment ID: <code>${esc(id)}</code>\n<blockquote>The details cannot be sent right now. The admin will send them shortly - do not worry, your payment is saved.</blockquote>`,
+  },
+  ru: {
+    e_soldout: 'Закончилось - сейчас нет в наличии',
+    e_unreadable: 'Не удалось открыть данные. Свяжитесь с админом.',
+    e_item_unknown: 'Не найдено',
+    item_labels: labels.ru,
+    nostock_refund: (name, id, stars) => `😔 <b>К сожалению, «${esc(name)}» только что закончился.</b>\n\n🆔 ID платежа: <code>${esc(id)}</code>\n<blockquote>Оплаченные <b>${stars} ⭐</b> Stars автоматически возвращены через Telegram.</blockquote>\n<i>Попробуйте снова, когда товар появится.</i>`,
+    owned_dup: (name, id) => `⚠️ <b>«${esc(name)}» у вас уже есть.</b>\n\n🆔 ID платежа: <code>${esc(id)}</code>\n<blockquote>Этот заказ нельзя завершить. Оплаченная сумма будет возвращена вручную - админ свяжется с вами.</blockquote>`,
+    nostock_wait: (name, id) => `😔 <b>К сожалению, «${esc(name)}» только что закончился.</b>\n\n🆔 ID платежа: <code>${esc(id)}</code>\n<blockquote>Оплата получена, но товара уже нет. Админ свяжется с вами или вернёт деньги.</blockquote>`,
+    deliver_program: (name, version, mb, id, sha) => `✅ <b>Оплата получена - спасибо!</b>\n\n💻 <b>${esc(name)}</b>${version ? ` · <i>v${esc(version)}</i>` : ''} · ${mb} МБ\n🆔 ID платежа: <code>${esc(id)}</code>\n🔐 SHA-256: <code>${esc(sha)}…</code>\n\n<i>Скачайте файл и запустите его.</i>`,
+    deliver_instructions: (text) => `<b>${labels.ru.instructions}:</b>\n<blockquote>${fit(text, 3800)}</blockquote>`,
+    deliver_item: (name, duration, id, kind, fields, instructions) => itemMessage(labels.ru, name, duration, id, kind, fields, instructions),
+    deliver_item_part: (label, value, last) => `<b>${esc(label)}:</b>\n<code>${esc(value)}</code>${last ? `\n\n⚠️ <i>${labels.ru.warn}</i>` : ''}`,
+    deliver_item_head: (name, duration, id) => `✅ <b>${labels.ru.paid}</b>\n\n📦 <b>${esc(name)}</b>${duration ? ` · ⏳ ${esc(duration)}` : ''}\n🆔 ${labels.ru.pay_id}: <code>${esc(id)}</code>`,
+    deliver_unreadable: (name, id) => `✅ <b>Оплата получена - спасибо!</b>\n\n📦 <b>${esc(name)}</b>\n🆔 ID платежа: <code>${esc(id)}</code>\n<blockquote>Сейчас данные отправить не удаётся. Админ вышлет их в ближайшее время - не волнуйтесь, ваш платёж сохранён.</blockquote>`,
+  },
+};

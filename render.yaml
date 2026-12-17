@@ -25,5 +25,7 @@ services:
         sync: false
       - key: R2_BUCKET_NAME
         sync: false
+      - key: STOCK_KEY
+        sync: false          # secret that encrypts account / link / key stock in the database (AES-256-GCM). 32+ random chars. NEVER change or lose it: sealed items become unreadable
       - key: NODE_VERSION
         value: "24"

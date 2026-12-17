@@ -2,11 +2,36 @@ import crypto from 'node:crypto';
 import { esc, fmt } from './util.mjs';
 import { aspectLabel } from './format.mjs';
 import { tr, LANGS, TABLES, isLang } from './i18n.mjs';
+import { SECTIONS, isSection } from './sections.mjs';
 
 const PAGE = 8;
+const BUY_PAGE = 20;   // purchases per page of "Xaridlarim"
+const PROFILE_ITEMS = 15;   // distinct products listed in the profile (the rest: "... and K more")
+const ITEM_EMOJI = { plugin: '🎬', program: '💻', ai: '🤖' };
 // "where did the customer come from": a screen's back button returns there. Only known screens are accepted from callback data.
-const RET_OK = /^(home|my|my:pf|pf|about|dm:\d+)$/;
+// A list opened from the section chooser carries "cs" (or "cs:<where the chooser itself came from>"), so its back button leads to the chooser.
+const RET_BASE = /^(home|my|my:pf|pf|about|dm:\d+)$/;
+const RET_OK = /^(?:home|my|my:pf|pf|about|dm:\d+|cs(?::(?:home|my|my:pf|pf|about|dm:\d+))?)$/;
 const retArg = (s) => (RET_OK.test(s || '') ? s : '');
+const baseArg = (s) => (RET_BASE.test(s || '') ? s : '');
+// "12.05 14:30" in Tashkent time (UTC+5): tells apart several purchases of the same repeatable product
+const shortDate = (ts) => {
+  const d = new Date(new Date(ts).getTime() + 5 * 3600e3);
+  if (Number.isNaN(d.getTime())) return '';
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${p2(d.getUTCDate())}.${p2(d.getUTCMonth() + 1)} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
+};
+// a raw text cut so that its HTML-escaped form fits `budget` characters (an emoji is never split in half)
+function fitEsc(raw, budget) {
+  const s = String(raw ?? '').trim();
+  if (budget < 8) return '';
+  if (esc(s).length <= budget) return esc(s);
+  let lo = 0; let hi = s.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (esc(s.slice(0, mid)).length <= budget - 1) lo = mid; else hi = mid - 1; }
+  let cut = s.slice(0, lo);
+  if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+  return `${esc(cut.trimEnd())}…`;
+}
 const withRet = (base, ret) => (ret ? `${base}:${ret}` : base);
 const enc = encodeURIComponent;
 
@@ -22,6 +47,11 @@ export function createBot({ db, tg, core, env }) {
   const tOf = async (userId) => tr((await db.getUser(userId))?.lang);
 
   // ---------- catalog views ----------
+  // a message that must never be edited or deleted by navigation buttons: it carries credentials (protected content)
+  const keep = (m) => !!m?.has_protected_content;
+  const canEdit = (m) => !!(m?.text && !keep(m));
+
+  // plugin card caption (unchanged since the plugin-only days)
   function caption(p, owned, t) {
     const feats = p.features.map((f) => `✅ ${esc(f)}`).join('\n');
     const tail = owned ? t.owned_tail : t.price_tail(p.price_stars, p.price_uzs);
@@ -31,93 +61,280 @@ export function createBot({ db, tg, core, env }) {
     return c;
   }
 
+  // program / AI product card text. st = { owned, bought }; limit = 1000 for a photo / video caption, ~3900 for a plain message.
+  // The description is the first thing to shrink, then the feature list; name, kind, price and stock state always stay.
+  function itemCaption(p, st, t, limit) {
+    const ver = p.section === 'program' && p.version ? ` · <i>v${esc(p.version)}</i>` : '';
+    const head = `${ITEM_EMOJI[p.section] || '📦'} <b>${esc(p.name)}</b>${ver}${p.tagline ? `\n<i>${esc(p.tagline)}</i>` : ''}\n${t.card_meta(esc(t.dk[p.delivery] || p.delivery), p.duration)}`;
+    const feats = p.features.length ? `<b>${t.whats_inside}</b>\n<blockquote>${p.features.map((f) => `✅ ${esc(f)}`).join('\n')}</blockquote>` : '';
+    const tail = [];
+    if (st.owned) tail.push(t.owned_tail);
+    else {
+      tail.push(t.price_tail(p.price_stars, p.price_uzs));
+      if (st.held) tail.push(t.held_line);
+      else if (p.soldOut) tail.push(t.soldout_line);
+      else if (p.stockBased && p.stockMode === 'unique' && p.stock && p.stock.available <= 5) tail.push(t.stock_left(p.stock.available));
+      if (st.bought > 0) tail.push(t.bought_n(st.bought));
+    }
+    const build = (desc, withFeats) => [head, desc ? `<blockquote>${desc}</blockquote>` : '', withFeats ? feats : '', tail.join('\n')].filter(Boolean).join('\n\n');
+    let c = build(p.description ? esc(p.description) : '', true);
+    if (c.length <= limit) return c;
+    const budget = limit - build('', true).length - 40;
+    if (p.description && budget > 60) {
+      c = build(fitEsc(p.description, budget), true);
+      if (c.length <= limit) return c;
+    }
+    c = build('', true);
+    if (c.length <= limit) return c;
+    return build('', false);
+  }
+
+  // the section's products in the order of its list; plugins keep today's rule (everything is listed, off-sale ones in red)
+  const listOf = (section) => (section === 'plugin' ? core.allProducts().filter((p) => p.section === 'plugin') : core.listedProducts(section));
+  // back button of a product card: the list page that holds the product (carries the chooser address, if any)
+  function listBack(p, ret) {
+    const sec = p.section || 'plugin';
+    const idx = listOf(sec).findIndex((x) => x.id === p.id);
+    const page = idx > 0 ? Math.floor(idx / PAGE) : 0;
+    return withRet(sec === 'plugin' ? `pg:${page}` : `sl:${sec}:${page}`, ret);
+  }
+
+  // the payment buttons of a product (Stars, Stars wallet when it covers the price, balance when it covers the price, card, open the Mini App)
+  async function payRows(p, userId, t) {
+    const rows = [[{ text: t.btn_buy_stars(p.price_stars), callback_data: `bs:${p.id}`, style: 'success' }]];
+    const u = await db.getUser(userId);
+    if (u && u.balance_stars >= p.price_stars) rows.push([{ text: t.btn_buy_wallet(p.price_stars, u.balance_stars), callback_data: `bw:${p.id}`, style: 'success' }]);
+    if (u && u.balance_uzs >= p.price_uzs) rows.push([{ text: t.btn_buy_balance(p.price_uzs), callback_data: `bb:${p.id}`, style: 'success' }]);
+    if (core.cardText()) rows.push([{ text: t.btn_buy_card(p.price_uzs), callback_data: `bc:${p.id}`, style: 'success' }]);
+    return rows;
+  }
+  const appRow = (p, t) => {
+    const base = core.httpsUrl();
+    return base ? [[{ text: t.btn_open_app, web_app: { url: `${base}/?p=${encodeURIComponent(p.id)}` } }]] : [];
+  };
+
+  // The customer's own unpaid orders of this unique-stock product that hold an item right now (a Stars invoice or card instructions
+  // they already received). They are why the product can look "sold out" to them while the item is in fact reserved for them.
+  async function heldOrders(userId, p) {
+    if (!p.stockBased || p.stockMode !== 'unique') return [];
+    const open = [];
+    const stars = await db.openStarsOrder(userId, p.id);
+    if (stars) open.push(stars);
+    const card = await db.latestAwaiting(userId);
+    if (card && card.product_id === p.id) open.push(card);
+    const held = [];
+    for (const o of open) if (await db.holdsStock(o.id)) held.push(o);
+    return held;
+  }
+
+  // One purchase action at a time per customer and product: a double tap (two callbacks handled at once) must not create two orders
+  // that each hold an item, or pay twice for a single press.
+  const queues = new Map();
+  function serial(key, fn) {
+    const run = (queues.get(key) || Promise.resolve()).then(fn, fn);
+    const tail = run.catch(() => {});
+    queues.set(key, tail);
+    tail.then(() => { if (queues.get(key) === tail) queues.delete(key); });
+    return run;
+  }
+
+  // Creating a Stars / card order when the last item is held by this customer's own OTHER unpaid order of the product (e.g. a Stars invoice,
+  // and now they choose card): that order is cancelled - freeing the item - and the creation is retried once.
+  async function orderFreeingOwnHold(userId, p, make) {
+    try { return await make(); }
+    catch (e) {
+      if (e?.code !== 'SOLD_OUT') throw e;
+      const held = await heldOrders(userId, p);
+      if (!held.length) throw e;
+      for (const o of held) await db.setStatus(o.id, 'cancelled');
+      return make();
+    }
+  }
+
+  // Wallet / balance payment. A buyer who holds the last item through their own unpaid order is told "sold out" by the payment itself
+  // (the item is reserved, so nothing is free): their own open orders for this product are cancelled - that frees the item - and the payment
+  // is retried once. Only done when they can afford it, so a failed attempt never costs them their hold for nothing.
+  async function payFreeingOwnHold(userId, p, affordable, attempt) {
+    const r = await attempt();
+    if (r.error !== 'soldout' || !(await affordable())) return r;
+    const held = await heldOrders(userId, p);
+    if (!held.length) return r;
+    for (const o of held) await db.setStatus(o.id, 'cancelled');
+    return attempt();
+  }
+
   async function productKeyboard(p, userId, ret = '', t = tr('uz')) {
     const rows = [];
     const paid = await db.paidOrderFor(userId, p.id);
     if (paid) rows.push([{ text: t.btn_dl_again, callback_data: `dl:${paid.id}` }]);
-    else {
-      rows.push([{ text: t.btn_buy_stars(p.price_stars), callback_data: `bs:${p.id}`, style: 'success' }]);
-      const u = await db.getUser(userId);
-      if (u && u.balance_stars >= p.price_stars) rows.push([{ text: t.btn_buy_wallet(p.price_stars, u.balance_stars), callback_data: `bw:${p.id}`, style: 'success' }]);
-      if (u && u.balance_uzs >= p.price_uzs) rows.push([{ text: t.btn_buy_balance(p.price_uzs), callback_data: `bb:${p.id}`, style: 'success' }]);
-      if (core.cardText()) rows.push([{ text: t.btn_buy_card(p.price_uzs), callback_data: `bc:${p.id}`, style: 'success' }]);
-    }
-    const base = core.httpsUrl();
-    if (base) rows.push([{ text: t.btn_open_app, web_app: { url: `${base}/?p=${encodeURIComponent(p.id)}` } }]);
-    rows.push(backRow(withRet('pg:0', ret), t));
+    else rows.push(...await payRows(p, userId, t));
+    rows.push(...appRow(p, t));
+    rows.push(backRow(listBack(p, ret), t));
     return { inline_keyboard: rows };
+  }
+
+  // program / AI card buttons. `last` = the customer's latest paid order of this product (or null).
+  // Repeatable (AI) products keep their pay buttons after a purchase; one-time products swap them for "send again".
+  // A sold-out card keeps its pay buttons for the customer who holds the last item (`held`): it is theirs to pay for.
+  async function itemKeyboard(p, userId, ret, t, last, held = false) {
+    const rows = [];
+    const canPay = !p.soldOut || held;
+    if (p.repeatable) {
+      if (canPay) rows.push(...await payRows(p, userId, t));
+      if (last) rows.push([{ text: t.btn_my_data, callback_data: `dl:${last.id}` }]);
+    } else if (last) rows.push([{ text: p.delivery === 'file' ? t.btn_dl_again : t.btn_my_data, callback_data: `dl:${last.id}` }]);
+    else if (canPay) rows.push(...await payRows(p, userId, t));
+    rows.push(...appRow(p, t));
+    rows.push(backRow(listBack(p, ret), t));
+    return { inline_keyboard: rows };
+  }
+
+  // the upload argument of sendVideo for a preview video, or null
+  async function previewFiles(p) {
+    if (p.previewFile) return { video: { path: p.previewFile, filename: `${p.id}.mp4` } };
+    if (p.previewKey && core.storage) {
+      const buf = await core.storage.getBuffer(p.previewKey).catch((e) => { console.error('[preview]', e.message); return null; });
+      if (buf) return { video: { buffer: buf, filename: `${p.id}.mp4` } };
+    }
+    return null;
   }
 
   async function showProduct(chatId, userId, id, ret = '') {
     const t = await tOf(userId);
     const p = core.product(id);
-    if (!p?.available) return send(chatId, t.product_gone);
+    if (!p?.listed) return send(chatId, t.product_gone);
+    if (p.section !== 'plugin') return showItemCard(chatId, userId, p, ret, t);
     const owned = await core.owns(userId, id);
     // cache key changes whenever the preview video is replaced (new storage key / file)
     const key = `vid:${p.id}:${p.previewKey || p.previewSize || p.size}:${p.mediaVer}`;
     const cached = db.getCache(key);
     const markup = await productKeyboard(p, userId, ret, t);
-    let files = null;
-    if (!cached) {
-      if (p.previewFile) files = { video: { path: p.previewFile, filename: `${p.id}.mp4` } };
-      else if (p.previewKey) {
-        const buf = await core.storage.getBuffer(p.previewKey).catch((e) => { console.error('[preview]', e.message); return null; });
-        if (buf) files = { video: { buffer: buf, filename: `${p.id}.mp4` } };
-      }
-    }
+    const files = cached ? null : await previewFiles(p);
     const r = (cached || files) ? await tgSafe('sendVideo', { chat_id: chatId, video: cached || undefined, caption: caption(p, owned, t), parse_mode: 'HTML', supports_streaming: true, reply_markup: markup }, files) : null;
     if (r?.video?.file_id) await db.putCache(key, r.video.file_id);
     else if (!r) await send(chatId, caption(p, owned, t), { reply_markup: markup });
   }
 
-  async function catalogPage(page, userId, ret = '') {
+  // program / AI card: preview video if there is one, else the cover photo, else plain text (each step is also the fallback of the one before)
+  async function showItemCard(chatId, userId, p, ret, t) {
+    const mine = (await db.userPaid(userId)).filter((o) => o.product_id === p.id);
+    const held = p.soldOut && (!mine.length || p.repeatable) && (await heldOrders(userId, p)).length > 0;
+    const st = { owned: !p.repeatable && mine.length > 0, bought: p.repeatable ? mine.length : 0, held };
+    const markup = await itemKeyboard(p, userId, ret, t, mine[0] || null, held);
+    const cap = itemCaption(p, st, t, 1000);
+    const sendMedia = async (method, field, key, getFiles, pick, extra = {}) => {
+      const base = { chat_id: chatId, caption: cap, parse_mode: 'HTML', reply_markup: markup, ...extra };
+      const cached = db.getCache(key);
+      let res = cached ? await tgSafe(method, { ...base, [field]: cached }) : null;
+      if (!res) {   // no cached file_id, or Telegram no longer accepts it: upload the file itself
+        const files = await getFiles();
+        if (files) res = await tgSafe(method, base, files);
+      }
+      const fid = res && pick(res);
+      if (fid && fid !== cached) await db.putCache(key, fid);
+      return res;
+    };
+    let r = null;
+    if (p.hasPreview) r = await sendMedia('sendVideo', 'video', `vid:${p.id}:${p.previewKey || p.previewSize || p.size}:${p.mediaVer}`, () => previewFiles(p), (x) => x.video?.file_id, { supports_streaming: true });
+    if (!r && p.hasCover) r = await sendMedia('sendPhoto', 'photo', `img:${p.id}:${p.posterKey || p.posterFile || 'cover'}:${p.mediaVer}`, () => core.coverUpload(p), (x) => (Array.isArray(x.photo) ? x.photo.at(-1)?.file_id : null));
+    if (!r) await send(chatId, itemCaption(p, st, t, 3900), { reply_markup: markup });
+  }
+
+  // ----- section chooser + section lists -----
+  async function chooserView(userId, origin = '') {
     const t = await tOf(userId);
     const all = core.allProducts();
-    if (!all.length) return { text: t.catalog_empty, markup: { inline_keyboard: [backRow('home', t)] } };
+    const ret = origin && origin !== 'home' ? `cs:${origin}` : 'cs';   // every list opened from here returns to this chooser
+    const rows = SECTIONS.map((s) => [{
+      text: t.btn_sec(s, all.filter((p) => p.section === s && p.listed).length),
+      callback_data: s === 'plugin' ? `pg:0:${ret}` : `sl:${s}:0:${ret}`,
+    }]);
+    const base = core.httpsUrl();
+    if (base) rows.push([{ text: t.btn_open_app, web_app: { url: base } }]);
+    rows.push(backRow(origin || 'home', t));
+    return { text: t.choose_head, markup: { inline_keyboard: rows } };
+  }
+
+  async function listView(section, page, userId, ret = '') {
+    const t = await tOf(userId);
+    const all = listOf(section);
+    const backTo = ret || (section === 'plugin' ? 'home' : 'cs');
+    if (!all.length) return { text: section === 'plugin' ? t.catalog_empty : t.sec_empty(section), markup: { inline_keyboard: [backRow(backTo, t)] } };
     const owned = new Set((await db.userPaid(userId)).map((o) => o.product_id));
     const pages = Math.max(1, Math.ceil(all.length / PAGE));
-    page = Math.min(Math.max(0, page), pages - 1);
+    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
     const slice = all.slice(page * PAGE, page * PAGE + PAGE);
-    const rows = slice.map((p) => (p.available
-      ? [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: withRet(`p:${p.id}`, ret), style: 'success' }]
-      : [{ text: t.cat_unavail(p.name), callback_data: `na:${p.id}`, style: 'danger' }]));
+    const to = (n) => withRet(section === 'plugin' ? `pg:${n}` : `sl:${section}:${n}`, ret);
+    const rows = slice.map((p) => {
+      if (section === 'plugin') {
+        return p.available
+          ? [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: withRet(`p:${p.id}`, ret), style: 'success' }]
+          : [{ text: t.cat_unavail(p.name), callback_data: `na:${p.id}`, style: 'danger' }];
+      }
+      // programs / AI products: a sold-out card still opens (it says "Tugagan" and offers no pay buttons)
+      if (p.soldOut) return [{ text: t.btn_soldout(p.name), callback_data: withRet(`p:${p.id}`, ret), style: 'danger' }];
+      const mark = owned.has(p.id) && !p.repeatable ? '✔️' : ITEM_EMOJI[p.section];
+      return [{ text: `${mark} ${p.name}${p.duration ? ` · ${p.duration}` : ''} - ⭐${fmt(p.price_stars)}`, callback_data: withRet(`p:${p.id}`, ret), style: 'success' }];
+    });
     const nav = [];
-    if (page > 0) nav.push({ text: '⬅️', callback_data: withRet(`pg:${page - 1}`, ret), style: 'danger' });
+    if (page > 0) nav.push({ text: '⬅️', callback_data: to(page - 1), style: 'danger' });
     nav.push({ text: `${page + 1}/${pages}`, callback_data: 'noop' });
-    if (page < pages - 1) nav.push({ text: '➡️', callback_data: withRet(`pg:${page + 1}`, ret), style: 'danger' });
+    if (page < pages - 1) nav.push({ text: '➡️', callback_data: to(page + 1), style: 'danger' });
     rows.push(nav);
     const base = core.httpsUrl();
     if (base) rows.push([{ text: t.btn_open_app, web_app: { url: base } }]);
-    rows.push(backRow(ret || 'home', t));
+    rows.push(backRow(backTo, t));
     const live = all.filter((p) => p.available).length;
-    return { text: t.cat_head(all.length, live), markup: { inline_keyboard: rows } };
+    return { text: section === 'plugin' ? t.cat_head(all.length, live) : t.sec_head(section, all.length, live), markup: { inline_keyboard: rows } };
   }
 
-  async function sendCatalog(chatId, userId, page = 0, editMsg = null, ret = '') {
-    const v = await catalogPage(page, userId, ret);
-    if (editMsg) return tgSafe('editMessageText', { chat_id: chatId, message_id: editMsg, text: v.text, parse_mode: 'HTML', reply_markup: v.markup });
-    return send(chatId, v.text, { reply_markup: v.markup });
+  // shows a screen in place of the pressed message: text messages are edited, media cards (video / photo / invoice) are replaced,
+  // everything else (a delivered file, a message with credentials) stays and the screen arrives as a new message
+  async function screen(cb, v) {
+    const m = cb.message;
+    const chat = m?.chat?.id ?? cb.from.id;
+    if (canEdit(m)) return tgSafe('editMessageText', { chat_id: chat, message_id: m.message_id, text: v.text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: v.markup });
+    if (m && !keep(m) && (m.video || m.photo || m.invoice)) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
+    return send(chat, v.text, { reply_markup: v.markup });
   }
+  const sendChooser = async (chatId, userId) => { const v = await chooserView(userId); return send(chatId, v.text, { reply_markup: v.markup }); };
 
-  async function purchasesView(userId, back = 'home') {
+  // ----- purchases ("Xaridlarim"): every paid order, newest first; repeatable products once per order with the date -----
+  async function purchasesView(userId, back = 'home', page = 0) {
     const t = await tOf(userId);
     const paid = await db.userPaid(userId);
-    if (!paid.length) return { text: t.purchases_none, markup: { inline_keyboard: [[{ text: t.btn_catalog, callback_data: withRet('pg:0', back === 'pf' ? 'my:pf' : 'my') }], backRow(back, t)] } };
-    const rows = paid.map((o) => [{ text: `⬇️ ${core.product(o.product_id)?.name || o.product_id}`, callback_data: `dm:${o.id}` }]);
+    if (!paid.length) return { text: t.purchases_none, markup: { inline_keyboard: [[{ text: t.btn_catalog, callback_data: withRet('cs', back === 'pf' ? 'my:pf' : 'my') }], backRow(back, t)] } };
+    const pages = Math.max(1, Math.ceil(paid.length / BUY_PAGE));
+    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    const rows = paid.slice(page * BUY_PAGE, (page + 1) * BUY_PAGE).map((o) => {
+      const p = core.product(o.product_id);
+      const name = p?.name || o.product_id;
+      const label = !p || p.section === 'plugin' ? `⬇️ ${name}` : `${ITEM_EMOJI[p.section] || '📦'} ${name}${p.repeatable ? ` · ${shortDate(o.paid_at)}` : ''}`;
+      return [{ text: label, callback_data: `dm:${o.id}` }];
+    });
+    if (pages > 1) {
+      const sfx = back === 'pf' ? ':pf' : '';
+      const nav = [];
+      if (page > 0) nav.push({ text: '⬅️', callback_data: page - 1 === 0 ? (back === 'pf' ? 'my:pf' : 'my') : `mp:${page - 1}${sfx}`, style: 'danger' });
+      nav.push({ text: `${page + 1}/${pages}`, callback_data: 'noop' });
+      if (page < pages - 1) nav.push({ text: '➡️', callback_data: `mp:${page + 1}${sfx}`, style: 'danger' });
+      rows.push(nav);
+    }
     rows.push(backRow(back, t));
-    return { text: t.purchases_head(paid.length), markup: { inline_keyboard: rows } };
+    return { text: t.purchases_head(paid.length, page, pages), markup: { inline_keyboard: rows } };
   }
   async function sendPurchases(chatId, userId) {
     const v = await purchasesView(userId);
     return send(chatId, v.text, { reply_markup: v.markup });
   }
 
+
   // ---------- home / profile / referral ----------
   function homeView(firstName, t) {
     const base = core.httpsUrl();
     const rows = [];
     if (base) rows.push([{ text: t.btn_shop, web_app: { url: base } }]);
-    rows.push([{ text: t.btn_catalog, callback_data: 'pg:0' }, { text: t.btn_profile, callback_data: 'pf' }]);
+    rows.push([{ text: t.btn_catalog, callback_data: 'cs' }, { text: t.btn_profile, callback_data: 'pf' }]);
     rows.push([{ text: t.btn_my, callback_data: 'my' }, { text: t.btn_about, callback_data: 'about' }]);
     rows.push([{ text: t.btn_lang, callback_data: 'lg:home' }]);
     return { text: t.home(firstName, core.refPercent()), markup: { inline_keyboard: rows } };
@@ -125,7 +342,7 @@ export function createBot({ db, tg, core, env }) {
 
   // "What is a plugin?" - plain-language explanation for first-time buyers
   function aboutView(t) {
-    return { text: t.about, markup: { inline_keyboard: [[{ text: t.btn_open_catalog, callback_data: 'pg:0:about', style: 'success' }], backRow('home', t)] } };
+    return { text: t.about, markup: { inline_keyboard: [[{ text: t.btn_open_catalog, callback_data: 'cs:about', style: 'success' }], backRow('home', t)] } };
   }
 
   async function profileView(userId) {
@@ -133,9 +350,15 @@ export function createBot({ db, tg, core, env }) {
     const p = await db.profile(userId);
     if (!p) return { text: t.profile_missing, markup: { inline_keyboard: [] } };
     const link = refLink(p.referral_code);
+    // purchases: one line per product (a repeatable product bought N times is "Name ×N"), newest first, capped so the profile always fits a message
+    const counts = new Map();
+    for (const o of await db.userPaid(userId)) counts.set(o.product_id, (counts.get(o.product_id) || 0) + 1);
+    const names = [...counts].map(([id, n]) => `${core.product(id)?.name || id}${n > 1 ? ` ×${n}` : ''}`);
+    const shown = names.slice(0, PROFILE_ITEMS);
+    if (names.length > shown.length) shown.push(t.profile_more(names.length - shown.length));
     const text = t.profile({
       name: `${p.first_name} ${p.last_name || ''}`.trim(), username: p.username, id: p.telegram_id, phone: p.phone, verified: p.phone_verified,
-      balUzs: p.balance_uzs, balStars: p.balance_stars, purchases: p.purchases_count, plugins: p.purchased_plugins ? p.purchased_plugins.split(', ') : [],
+      balUzs: p.balance_uzs, balStars: p.balance_stars, purchases: p.purchases_count, plugins: shown,
       refs: p.referrals_count, refEarned: p.referral_earned, link, pct: core.refPercent(),
     });
     const rows = [
@@ -155,7 +378,7 @@ export function createBot({ db, tg, core, env }) {
     const t = await tOf(userId);
     const r = await core.redeemPromo(userId, code);
     if (r.error) return send(chat, `❌ ${t.promo_err[r.error] || '?'}`);
-    return send(chat, t.promo_ok(t.reward(r.stars, r.uzs), r.balance, r.starsBalance), { reply_markup: { inline_keyboard: [[{ text: t.btn_catalog, callback_data: 'pg:0' }, { text: t.btn_profile, callback_data: 'pf' }]] } });
+    return send(chat, t.promo_ok(t.reward(r.stars, r.uzs), r.balance, r.starsBalance), { reply_markup: { inline_keyboard: [[{ text: t.btn_catalog, callback_data: 'cs' }, { text: t.btn_profile, callback_data: 'pf' }]] } });
   }
 
   async function topupView(userId) {
@@ -202,7 +425,7 @@ export function createBot({ db, tg, core, env }) {
 
   async function editOrSend(cb, v) {
     const chat = cb.message?.chat?.id ?? cb.from.id;
-    if (cb.message?.text) return tgSafe('editMessageText', { chat_id: chat, message_id: cb.message.message_id, text: v.text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: v.markup });
+    if (canEdit(cb.message)) return tgSafe('editMessageText', { chat_id: chat, message_id: cb.message.message_id, text: v.text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: v.markup });
     return send(chat, v.text, { reply_markup: v.markup });
   }
 
@@ -219,6 +442,7 @@ export function createBot({ db, tg, core, env }) {
 /topupfix &lt;id&gt; &lt;stars&gt; &lt;charge_id&gt; - tushmay qolgan to'lovni qo'shish
 /setref &lt;foiz&gt; - referal bonus foizi
 /grant &lt;user_id&gt; &lt;id&gt; - qo'lda berish
+/stock [id] - zaxira qoldig'i (akkaunt / kalit)
 /refund &lt;order_id&gt; - Stars qaytarish
 /redeliver &lt;order_id&gt; - qayta yuborish
 /hide &lt;id&gt; | /show &lt;id&gt; - sotuvdan olish/qaytarish
@@ -235,8 +459,19 @@ export function createBot({ db, tg, core, env }) {
         return send(chat, `📊 <b>Statistika</b>\n👥 Foydalanuvchilar: ${s.users} (telefon: ${s.phones})\n✅ To'langan: ${s.paid}\n⭐ Stars: ${fmt(s.stars)}\n💳 So'm: ${fmt(s.uzs)}\n🕓 Chek kutmoqda: ${s.review}\n🤝 Referallar: ${s.referrals} · foiz: ${core.refPercent()}%\n💰 Foydalanuvchilar balansi jami: ${fmt(s.balances)} so'm\n\n🏆 Top:\n${top}\n\n🌐 Mini app: ${core.publicUrl() || '<b>sozlanmagan</b>'}\n💳 Karta: ${core.cardText() ? 'yoqilgan' : "o'chiq (/setcard)"}\n\n${adminHelp}`);
       }
       case 'products': {
-        const lines = core.allProducts().map((p) => { return `${p.available ? '🟢' : '🔴'} <code>${p.id}</code> ⭐${fmt(p.price_stars)} / ${fmt(p.price_uzs)} so'm`; });
+        const lines = core.allProducts().map((p) => { return `${p.available ? '🟢' : '🔴'} ${ITEM_EMOJI[p.section] || ''} <code>${p.id}</code> ⭐${fmt(p.price_stars)} / ${fmt(p.price_uzs)} so'm${p.stockBased && p.stockMode === 'unique' ? ` · zaxira: ${p.stock.available}` : ''}`; });
         return send(chat, lines.join('\n'));
+      }
+      case 'stock': {   // stock counts of the unique-stock products (never any content)
+        const flag = (n) => (n === 0 ? '🔴' : n <= 2 ? '🟠' : '🟢');
+        if (!parts[0]) {
+          const rows = core.stockSummary().slice(0, 40).map((r) => `${flag(r.available)} <code>${esc(r.id)}</code> ${esc(r.name)}: <b>${r.available}</b> (band: ${r.reserved}, sotilgan: ${r.sold})`);
+          return send(chat, rows.join('\n') || "Zaxirali mahsulot yo'q.");
+        }
+        const p = core.product(parts[0]);
+        if (!p || !p.stockBased) return send(chat, 'Format: /stock &lt;id&gt; (akkaunt / havola / matn mahsuloti topilmadi)');
+        if (p.stockMode === 'shared') return send(chat, `📦 <b>${esc(p.name)}</b>\nHammaga bir xil ma'lumot (cheksiz) · ${p.hasShared ? 'tayyor' : "kiritilmagan"}`);
+        return send(chat, `📦 <b>${esc(p.name)}</b>\n${flag(p.stock.available)} Mavjud: <b>${p.stock.available}</b>\n⏳ Band: ${p.stock.reserved}\n✅ Sotilgan: ${p.stock.sold}`);
       }
       case 'setprice': {
         const [id, stars, uzs] = parts;
@@ -308,9 +543,14 @@ export function createBot({ db, tg, core, env }) {
       case 'grant': {
         const [uid, pid] = parts;
         if (!/^\d+$/.test(uid || '') || !core.product(pid)) return send(chat, 'Format: /grant &lt;user_id&gt; &lt;product_id&gt;');
-        if (await db.paidOrderFor(Number(uid), pid)) return send(chat, 'Foydalanuvchida bu plagin allaqachon bor.');
+        if (await core.owns(Number(uid), pid)) return send(chat, 'Foydalanuvchida bu mahsulot allaqachon bor.');
         const id = await db.createOrder(Number(uid), pid, 'grant', 0, 'XTR', 'pending');
-        const o = await core.completeOrder(id, null);
+        let o;
+        try { o = await core.completeOrder(id, null); }
+        catch (e) {
+          if (e?.code === 'NO_STOCK') return send(chat, `❌ #${id}: Zaxira tugagan - berib bo'lmadi (buyurtma bekor qilindi).`);
+          throw e;
+        }
         return send(chat, o?.delivered ? `✅ #${id} yuborildi` : `⚠️ #${id} yaratildi, lekin yuborilmadi (foydalanuvchi botni boshlaganmi?)`);
       }
       case 'refund': {
@@ -321,10 +561,12 @@ export function createBot({ db, tg, core, env }) {
           await send(o.user_id, (await tOf(o.user_id)).stars_refunded_wallet(o.amount, nb));
           return send(chat, `✅ #${o.id} Stars hisobga qaytarildi (${fmt(o.amount)} ⭐).`);
         }
-        if (!o || o.status !== 'paid' || o.method !== 'stars' || !o.charge_id) return send(chat, 'Faqat to\'langan Stars buyurtmasini qaytarish mumkin.');
+        // paid Stars orders, and Stars orders parked in review after the automatic refund failed (the item had run out)
+        const parked = !!o && o.status === 'review' && o.method === 'stars' && !!o.charge_id;
+        if (!o || (!parked && o.status !== 'paid') || o.method !== 'stars' || !o.charge_id) return send(chat, 'Faqat to\'langan Stars buyurtmasini qaytarish mumkin.');
         const r = await tgSafe('refundStarPayment', { user_id: o.user_id, telegram_payment_charge_id: o.charge_id });
         if (!r) return send(chat, '❌ Telegram qaytarishni rad etdi.');
-        await db.setStatus(o.id, 'refunded');
+        if (parked) await db.markRefunded(o.id, o.charge_id, 'Qo\'lda qaytarildi (zaxira tugagan)'); else await db.setStatus(o.id, 'refunded');
         return send(chat, `✅ #${o.id} qaytarildi (${fmt(o.amount)} ⭐). Referal bonusi o'zgarmadi.`);
       }
       case 'redeliver': {
@@ -364,7 +606,7 @@ export function createBot({ db, tg, core, env }) {
   async function afterStart(msg, payload, lang) {
     const chat = msg.chat.id; const uid = msg.from.id;
     if (payload.startsWith('promo_')) { await sendStart(msg, lang); return applyPromo(chat, uid, payload.slice(6)); }
-    if (payload.startsWith('p_') && core.product(payload.slice(2))?.available) return showProduct(chat, uid, payload.slice(2));
+    if (payload.startsWith('p_') && core.product(payload.slice(2))?.listed) return showProduct(chat, uid, payload.slice(2));
     return sendStart(msg, lang);   // the phone number is never asked automatically (only via the optional profile button)
   }
 
@@ -392,12 +634,18 @@ export function createBot({ db, tg, core, env }) {
           return core.notifyAdmins(`🚨 <b>Topup hisobga tushmadi!</b>\n👤 ${esc(msg.from.first_name)} (<code>${uid}</code>) · ${fmt(stars)} ⭐\nCharge: <code>${esc(sp.telegram_payment_charge_id)}</code>\nQo'shish: <code>/topupfix ${uid} ${stars} ${esc(sp.telegram_payment_charge_id)}</code>`);
         }
         if (r.dup) return;
-        await send(chat, t.topup_done(stars, r.balance), { reply_markup: { inline_keyboard: [[{ text: t.btn_catalog, callback_data: 'pg:0' }]] } });
+        await send(chat, t.topup_done(stars, r.balance), { reply_markup: { inline_keyboard: [[{ text: t.btn_catalog, callback_data: 'cs' }]] } });
         return core.notifyAdmins(`⭐ <b>Hisob to'ldirildi</b> · ${fmt(stars)} ⭐\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)\nStars hisob: ${fmt(r.balance)}`);
       }
       const m = /^o:(\d+)$/.exec(sp.invoice_payload || '');
       if (!m) return;
-      const order = await core.completeOrder(Number(m[1]), sp.telegram_payment_charge_id);
+      let order;
+      try { order = await core.completeOrder(Number(m[1]), sp.telegram_payment_charge_id); }
+      catch (e) {
+        // the last item went to somebody else: completeOrder has already refunded the Stars, told the buyer and notified the admins
+        if (e?.code === 'NO_STOCK') { console.error('[stock] payment for a sold-out product, order', m[1]); return; }
+        throw e;
+      }
       if (order) {
         const p = core.product(order.product_id);
         await core.notifyAdmins(`💰 <b>Yangi sotuv</b> · <code>${order.public_id}</code>\n${esc(p?.name)} · ⭐${fmt(order.amount)}\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)`);
@@ -440,7 +688,7 @@ export function createBot({ db, tg, core, env }) {
       if (cmd === 'lang') return send(chat, t.lang_current(`${t.flag} ${t.name}`), { reply_markup: langKeyboard(user.lang, '') });
       if (cmd === 'promo') { promoWait.delete(uid); if (!arg.trim()) { promoWait.set(uid, Date.now() + 300000); return send(chat, t.promo_hint); } return applyPromo(chat, uid, arg); }
       if (cmd === 'topup') { const n = Number(String(arg).trim()); if (!arg.trim()) { const v = await topupView(uid); return send(chat, v.text, { reply_markup: v.markup }); } return startTopup(chat, uid, n); }
-      if (cmd === 'catalog' || cmd === 'shop') return sendCatalog(chat, uid, 0);
+      if (cmd === 'catalog' || cmd === 'shop') return sendChooser(chat, uid);
       if (cmd === 'about') { const v = aboutView(t); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'my' || cmd === 'purchases') return sendPurchases(chat, uid);
       if (cmd === 'profile' || cmd === 'balance' || cmd === 'ref') { const v = await profileView(uid); return send(chat, v.text, { reply_markup: v.markup }); }
@@ -478,10 +726,14 @@ export function createBot({ db, tg, core, env }) {
       }
       const fileId = photo ? photo.file_id : doc.file_id;
       const kind = photo ? 'photo' : 'document';
-      await db.setReceipt(order.id, fileId, kind);
       const p = core.product(order.product_id);
-      await send(chat, t.receipt_ok(order.public_id));
-      const cap = `🧾 <b>Yangi chek</b> · <code>${order.public_id}</code>\n📦 ${esc(p?.name)}\n💰 ${fmt(order.amount)} so'm\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)`;
+      // A unique-stock order must hold its item while the receipt waits. A rejected receipt released it, so a re-sent receipt takes one again;
+      // when the last item went to somebody else meanwhile, the buyer is told at once. The receipt still reaches the admin (the money may
+      // really have been paid) with a warning: restock + approve delivers it, otherwise it is refunded by hand.
+      const gone = !!(p?.stockBased && p.stockMode === 'unique') && !(await db.reserveStock(order.id, p.id, core.STOCK_TTL_SEC));
+      await db.setReceipt(order.id, fileId, kind);
+      await send(chat, gone ? t.receipt_nostock(order.public_id, p.name) : t.receipt_ok(order.public_id));
+      const cap = `🧾 <b>Yangi chek</b> · <code>${order.public_id}</code>\n📦 ${esc(p?.name)}\n💰 ${fmt(order.amount)} so'm\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)${gone ? "\n\n⚠️ <b>Zaxira tugagan!</b> Mahsulot qolmadi: zaxira qo'shib tasdiqlang yoki pulni qaytaring. Mijozga ogohlantirish yuborildi." : ''}`;
       const markup = { inline_keyboard: [[{ text: '✅ Tasdiqlash', callback_data: `ap:${order.id}`, style: 'success' }, { text: '❌ Rad etish', callback_data: `rj:${order.id}`, style: 'danger' }]] };
       for (const a of core.adminIds()) {
         await tgSafe(kind === 'photo' ? 'sendPhoto' : 'sendDocument', { chat_id: a, [kind]: fileId, caption: cap, parse_mode: 'HTML', reply_markup: markup });
@@ -500,7 +752,7 @@ export function createBot({ db, tg, core, env }) {
     let t = tr(user.lang);
     const m = cb.message;
     const [kind, arg] = [cb.data.split(':')[0], cb.data.slice(cb.data.indexOf(':') + 1)];
-    const deletable = !!(m && (m.video || m.invoice));
+    const deletable = !!(m && (m.video || m.photo || m.invoice));
 
     if (cb.data !== 'noop') {   // usage statistics: which buttons are pressed
       db.trackBot(uid, 'btn', kind).catch(() => {});
@@ -535,6 +787,11 @@ export function createBot({ db, tg, core, env }) {
     if (cb.data === 'refs') { await answer(cb.id); return editOrSend(cb, await refsView(uid)); }
     // "Xaridlarim": edit the current message in place (from the profile it goes back to the profile)
     if (cb.data === 'my' || cb.data === 'my:pf') { await answer(cb.id); return editOrSend(cb, await purchasesView(uid, cb.data === 'my:pf' ? 'pf' : 'home')); }
+    if (kind === 'mp') {   // later pages of the purchases list: mp:<page>[:pf]
+      await answer(cb.id);
+      const [pageNo, back = ''] = arg.split(':');
+      return editOrSend(cb, await purchasesView(uid, back === 'pf' ? 'pf' : 'home', Number(pageNo) || 0));
+    }
     if (cb.data === 'pm') {
       await answer(cb.id);
       promoWait.set(uid, Date.now() + 300000);
@@ -550,73 +807,94 @@ export function createBot({ db, tg, core, env }) {
     if (kind === 'tu') { await answer(cb.id); return startTopup(chat, uid, Number(arg)); }
     if (kind === 'bw') {
       const p = core.product(arg);
-      if (!p?.available) return answer(cb.id, t.product_gone_short, true);
-      const r = await db.payWithStarsBalance(uid, p.id, p.price_stars);
-      if (r.error === 'insufficient') return answer(cb.id, t.a_wallet_low, true);
-      if (r.error === 'owned') return answer(cb.id, t.a_owned, true);
-      await answer(cb.id, t.a_paid_wallet);
-      await core.finishBalancePurchase(r);
-      return core.notifyAdmins(`💰 <b>Yangi sotuv (Stars hisob)</b> · <code>${r.order.public_id}</code>\n${esc(p.name)} · ⭐${fmt(p.price_stars)}\n👤 ${esc(cb.from.first_name)} (<code>${uid}</code>)`);
+      if (!p?.purchasable) return answer(cb.id, t.product_gone_short, true);
+      return serial(`${uid}:${p.id}`, async () => {
+        const r = await payFreeingOwnHold(uid, p, async () => (await db.starsBalance(uid)) >= p.price_stars, () => db.payWithStarsBalance(uid, p.id, p.price_stars));
+        if (r.error === 'insufficient') return answer(cb.id, t.a_wallet_low, true);
+        if (r.error === 'owned') return answer(cb.id, t.a_owned, true);
+        if (r.error === 'soldout') return answer(cb.id, t.a_soldout, true);
+        await answer(cb.id, t.a_paid_wallet);
+        await core.finishBalancePurchase(r);
+        return core.notifyAdmins(`💰 <b>Yangi sotuv (Stars hisob)</b> · <code>${r.order.public_id}</code>\n${esc(p.name)} · ⭐${fmt(p.price_stars)}\n👤 ${esc(cb.from.first_name)} (<code>${uid}</code>)`);
+      });
     }
     if (cb.data === 'ph') { await answer(cb.id); return askPhone(chat, uid); }
 
     if (kind === 'na') return answer(cb.id, t.not_for_sale, true);
-    if (kind === 'pg') {
+    // section chooser: cs[:<screen it was opened from>]
+    if (kind === 'cs') { await answer(cb.id); return screen(cb, await chooserView(uid, cb.data === 'cs' ? '' : baseArg(arg))); }
+    // section lists: pg:<page>[:ret] (plugins - the original format, kept for old chat messages) | sl:<section>:<page>[:ret]
+    if (kind === 'pg' || kind === 'sl') {
       await answer(cb.id);
-      const [pageNo, ...rest] = arg.split(':');
-      const ret = retArg(rest.join(':'));
-      if (m?.text) return sendCatalog(chat, uid, Number(pageNo), m.message_id, ret);
-      if (deletable) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
-      return sendCatalog(chat, uid, Number(pageNo), null, ret);
+      const rest = arg.split(':');
+      const section = kind === 'sl' ? rest.shift() : 'plugin';
+      if (!isSection(section)) return;
+      const pageNo = rest.shift();
+      return screen(cb, await listView(section, Number(pageNo) || 0, uid, retArg(rest.join(':'))));
     }
     if (kind === 'p') {
       await answer(cb.id);
       const [pid, ...rest] = arg.split(':');
-      if (m && (m.text || deletable)) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
+      if (m && !keep(m) && (m.text || deletable)) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
       return showProduct(chat, uid, pid, retArg(rest.join(':')));
     }
 
     if (kind === 'bs') {
       const p = core.product(arg);
-      if (!p?.available) return answer(cb.id, t.product_gone_short, true);
-      const paid = await db.paidOrderFor(uid, p.id);
-      if (paid) { await answer(cb.id, t.a_owned_sending); return core.deliver(paid); }
-      await answer(cb.id);
-      const order = await core.starsOrderFor(uid, p.id);
-      const r = await core.sendInvoice(chat, order).catch((e) => { console.error(e.message); return null; });
-      if (!r) await send(chat, t.invoice_fail);
-      return;
+      if (!p?.purchasable) return answer(cb.id, t.product_gone_short, true);
+      return serial(`${uid}:${p.id}`, async () => {
+        const paid = p.repeatable ? null : await db.paidOrderFor(uid, p.id);   // AI products may be bought again and again
+        if (paid) { await answer(cb.id, t.a_owned_sending); return core.deliver(paid); }
+        // no "sold out" shortcut here: the order itself decides. It reuses (and extends) the hold this customer already has, so the buyer of
+        // the last item can always reopen their own payment; only a real SOLD_OUT is refused.
+        let order;
+        try { order = await orderFreeingOwnHold(uid, p, () => core.starsOrderFor(uid, p.id)); }
+        catch (e) { if (e?.code === 'SOLD_OUT') return answer(cb.id, t.a_soldout, true); throw e; }
+        await answer(cb.id);
+        const r = await core.sendInvoice(chat, order).catch((e) => { console.error(e.message); return null; });
+        if (!r) await send(chat, t.invoice_fail);
+      });
     }
     if (kind === 'bb') {
       const p = core.product(arg);
-      if (!p?.available) return answer(cb.id, t.product_gone_short, true);
-      const r = await db.payWithBalance(uid, p.id, p.price_uzs);
-      if (r.error === 'insufficient') return answer(cb.id, t.a_balance_low, true);
-      if (r.error === 'owned') return answer(cb.id, t.a_owned, true);
-      await answer(cb.id, t.a_paid_balance);
-      await core.finishBalancePurchase(r);
-      return core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> · <code>${r.order.public_id}</code>\n${esc(p.name)} · ${fmt(p.price_uzs)} so'm\n👤 ${esc(cb.from.first_name)} (<code>${uid}</code>)`);
+      if (!p?.purchasable) return answer(cb.id, t.product_gone_short, true);
+      return serial(`${uid}:${p.id}`, async () => {
+        const r = await payFreeingOwnHold(uid, p, async () => ((await db.getUser(uid))?.balance_uzs ?? 0) >= p.price_uzs, () => db.payWithBalance(uid, p.id, p.price_uzs));
+        if (r.error === 'insufficient') return answer(cb.id, t.a_balance_low, true);
+        if (r.error === 'owned') return answer(cb.id, t.a_owned, true);
+        if (r.error === 'soldout') return answer(cb.id, t.a_soldout, true);
+        await answer(cb.id, t.a_paid_balance);
+        await core.finishBalancePurchase(r);
+        return core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> · <code>${r.order.public_id}</code>\n${esc(p.name)} · ${fmt(p.price_uzs)} so'm\n👤 ${esc(cb.from.first_name)} (<code>${uid}</code>)`);
+      });
     }
     if (kind === 'bc') {
       const p = core.product(arg);
-      if (!p?.available) return answer(cb.id, t.product_gone_short, true);
+      if (!p?.purchasable) return answer(cb.id, t.product_gone_short, true);
       if (!core.cardText()) return answer(cb.id, t.a_card_off, true);
-      if (await db.paidOrderFor(uid, p.id)) return answer(cb.id, t.a_owned, true);
-      await answer(cb.id);
-      return send(chat, core.cardInstructions(await core.cardOrderFor(uid, p.id), user.lang), { reply_markup: { inline_keyboard: [backRow(`p:${p.id}`, t)] } });
+      return serial(`${uid}:${p.id}`, async () => {
+        if (await core.owns(uid, p.id)) return answer(cb.id, t.a_owned, true);
+        // as with Stars: no "sold out" shortcut - cardOrderFor hands the customer's own hold back (and extends it), so the instructions can be shown again
+        let order;
+        try { order = await orderFreeingOwnHold(uid, p, () => core.cardOrderFor(uid, p.id)); }
+        catch (e) { if (e?.code === 'SOLD_OUT') return answer(cb.id, t.a_soldout, true); throw e; }
+        await answer(cb.id);
+        // the version only means something for plugins and programs
+        return send(chat, t.card_instr(p.name, p.section === 'ai' ? '' : p.version, order.amount, order.public_id, core.cardText(), t.ttl), { reply_markup: { inline_keyboard: [backRow(`p:${p.id}`, t)] } });
+      });
     }
     // purchases list: the pressed message itself turns into the file (no new message at the bottom)
     if (kind === 'dm') {
       const o = await db.getOrder(Number(arg));
       if (!o || o.user_id !== uid || o.status !== 'paid') return answer(cb.id, t.a_not_found, true);
       await answer(cb.id, t.a_loading);
-      return core.deliver(o, m ? { edit: { chat_id: chat, message_id: m.message_id } } : {});
+      return core.deliver(o, m && !keep(m) ? { edit: { chat_id: chat, message_id: m.message_id } } : {});
     }
     // back from that file card to the list (a file message cannot become text, so it is replaced)
     if (cb.data === 'mb') {
       await answer(cb.id);
-      if (m?.text) return editOrSend(cb, await purchasesView(uid));
-      if (m) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
+      if (canEdit(m)) return editOrSend(cb, await purchasesView(uid));
+      if (m && !keep(m)) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });   // a file card is replaced; a message with credentials stays
       return sendPurchases(chat, uid);
     }
     if (kind === 'dl') {
@@ -633,10 +911,11 @@ export function createBot({ db, tg, core, env }) {
       if (kind === 'ap') {
         try { await core.completeOrder(o.id, null); }
         catch (e) {
-          if (e.code === '23505') { await db.setStatus(o.id, 'rejected'); return answer(cb.id, 'Bu foydalanuvchida plagin allaqachon bor - rad etildi', true); }
+          if (e?.code === 'NO_STOCK') return noStockOnApprove(cb, o);
+          if (e.code === '23505') { await db.setStatus(o.id, 'rejected'); return answer(cb.id, 'Bu foydalanuvchida mahsulot allaqachon bor - rad etildi', true); }
           throw e;
         }
-        await answer(cb.id, 'Tasdiqlandi, fayl yuborildi');
+        await answer(cb.id, 'Tasdiqlandi, mahsulot yuborildi');
       } else {
         await db.setStatus(o.id, 'awaiting_receipt');
         await send(o.user_id, (await tOf(o.user_id)).receipt_rejected(o.id));
@@ -646,6 +925,20 @@ export function createBot({ db, tg, core, env }) {
       return tgSafe('editMessageCaption', { chat_id: cb.message.chat.id, message_id: cb.message.message_id, caption: (cb.message.caption || '') + `\n\n${mark}`, reply_markup: { inline_keyboard: [] } });
     }
     return answer(cb.id);
+  }
+
+  // An admin approved a receipt but no item is left (core has already refunded / parked a Stars order and told its buyer). A card payment
+  // cannot be returned automatically: the order stays in review, the buyer is told once, and the admins get a message that stays in the chat.
+  const nostockTold = new Set();
+  async function noStockOnApprove(cb, o) {
+    if (o.method !== 'stars' && !nostockTold.has(o.id)) {
+      nostockTold.add(o.id);
+      const p = core.product(o.product_id);
+      const bt = await tOf(o.user_id);
+      await send(o.user_id, bt.nostock_wait(p?.name || o.product_id, o.public_id));
+      await core.notifyAdmins(`🚨 <b>Zaxira tugagan - to'langan buyurtma</b> · <code>${esc(o.public_id)}</code>\n📦 ${esc(p?.name || o.product_id)} · ${fmt(o.amount)} so'm (👤 <code>${o.user_id}</code>)\nBuyurtma tekshiruvda qoldi, mijozga xabar yuborildi. Zaxira qo'shib qayta tasdiqlang yoki pulni qo'lda qaytaring va chekni rad eting (#${o.id}).`);
+    }
+    return answer(cb.id, "Zaxira tugagan - buyurtma tekshiruvda qoldi. Zaxira qo'shib, qayta tasdiqlang.", true);
   }
 
   async function onPreCheckout(q) {
@@ -661,8 +954,11 @@ export function createBot({ db, tg, core, env }) {
     const o = m && await db.getOrder(Number(m[1]));
     const p = o && core.product(o.product_id);
     if (o && o.status === 'cancelled' && o.user_id === q.from.id) return tgSafe('answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok: false, error_message: t.pre_cancelled(o.public_id, t.ttl) });
-    let ok = !!(o && p?.available && o.user_id === q.from.id && o.method === 'stars' && o.status === 'pending' && q.currency === 'XTR' && q.total_amount === o.amount);
-    if (ok && await db.paidOrderFor(o.user_id, o.product_id)) return tgSafe('answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok: false, error_message: t.pre_owned });
+    const valid = !!(o && p && o.user_id === q.from.id && o.method === 'stars' && o.status === 'pending' && q.currency === 'XTR' && q.total_amount === o.amount);
+    if (valid && !p.repeatable && await db.paidOrderFor(o.user_id, o.product_id)) return tgSafe('answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok: false, error_message: t.pre_owned });
+    // canPay also holds (or takes) the stock item for this order, so the buyer who holds the last item is let through
+    const ok = valid && await core.canPay(o);
+    if (valid && !ok && p.stockBased) return tgSafe('answerPreCheckoutQuery', { pre_checkout_query_id: q.id, ok: false, error_message: t.pre_soldout });
     return tgSafe('answerPreCheckoutQuery', ok
       ? { pre_checkout_query_id: q.id, ok: true }
       : { pre_checkout_query_id: q.id, ok: false, error_message: t.pre_changed });

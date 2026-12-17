@@ -46,6 +46,14 @@
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3 13l2.5-8h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M3 13h5l1.5 2.5h5L16 13h5"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5M13.5 5l-3 14"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M11 3c.5 4.6 2.4 6.5 7 7-4.6.5-6.5 2.4-7 7-.5-4.6-2.4-6.5-7-7 4.6-.5 6.5-2.4 7-7z"/><path d="M19 15.5c.2 1.8 1 2.6 2.5 2.8-1.5.2-2.3 1-2.5 2.7-.2-1.700-1-2.500-2.500-2.700 1.500-.2 2.300-1 2.500-2.800z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eyeoff" viewBox="0 0 24 24"><path d="M4 4l16 16"/><path d="M9.9 5.8A10 10 0 0 1 12 5.5c6.4 0 10 6.5 10 6.5a17 17 0 0 1-3.3 4M6.3 7.6A17 17 0 0 0 2 12s3.6 6.5 10 6.5c1.400 0 2.700-.3 3.800-.8"/><path d="M9.900 9.900a3 3 0 0 0 4.200 4.200"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4.5"/><path d="m11.2 11.8 9-9M16 7l3 3M14 9l2 2"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.500M12 17.500v.1"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5M3 17.5l9 5 9-5"/></symbol>
 </svg>
 
 <div id="login" class="auth" hidden>
@@ -103,6 +111,8 @@
       </div>
     </header>
     <div id="warnbar" class="warnbar" hidden></div>
+    <div id="keybar" class="warnbar warn" hidden></div>
+    <div id="keybar2" class="warnbar" hidden></div>
     <main id="view" class="view"></main>
   </div>
 </div>
@@ -110,6 +120,7 @@
 <div id="drawer" class="drawer" hidden><div class="scrim"></div><aside class="panel-r"><button class="icon-btn close" id="dclose" aria-label="Yopish"><svg class="ic"><use href="#i-x"/></svg></button><div id="dbody"></div></aside></div>
 <div id="lightbox" class="lightbox" hidden><button class="icon-btn close"><svg class="ic"><use href="#i-x"/></svg></button><figure class="lb-fig"><img id="lbimg" alt=""><video id="lbvid" controls playsinline hidden></video><figcaption id="lbcap"></figcaption></figure></div>
 <div id="editor" class="ed" hidden></div>
+<div id="stockmodal" class="dlg sk-dlg" hidden><div class="sk-card" id="skcard"></div></div>
 <div id="pmodal" class="dlg" hidden><div class="dlg-card wide" id="pmcard"></div></div>
 <div id="dlg" class="dlg" hidden><div class="dlg-card"><h3 id="dlgT"></h3><p id="dlgP" class="muted"></p><div class="dlg-act"><button class="btn" id="dlgNo">Bekor qilish</button><button class="btn primary" id="dlgYes">Tasdiqlash</button></div></div></div>
 <div id="toasts" class="toasts"></div>

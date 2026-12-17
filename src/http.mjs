@@ -5,10 +5,11 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { tr, isLang } from './i18n.mjs';
+import { esc, fmt } from './util.mjs';
 
 // what the Mini App may report (anything else is ignored)
 const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
-  'lang_gate', 'share', 'ref_copy', 'phone', 'fullscreen', 'faq', 'hist_all', 'dl', 'send_bot', 'id_copy']);
+  'lang_gate', 'share', 'ref_copy', 'phone', 'fullscreen', 'faq', 'hist_all', 'dl', 'send_bot', 'id_copy', 'section', 'item_view', 'item_copy']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -132,15 +133,33 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     return null;
   }
 
+  const tsOf = (d) => (d ? Math.floor(new Date(d).getTime() / 1000) : 0);
+  // paidMap: product id -> that customer's paid orders, NEWEST first. Never carries credentials, instructions or shared data.
   const view = (p, paidMap) => {
-    const paid = paidMap.get(p.id);
+    const paid = paidMap.get(p.id) || [];
+    const ver = p.mediaVer || p.size;
     return {
       id: p.id, name: p.name, category: p.category, version: p.version, tagline: p.tagline, description: p.description,
       features: p.features, price_stars: p.price_stars, price_uzs: p.price_uzs, size: p.size,
-      video: `/media/${p.id}.mp4?v=${p.mediaVer || p.size}`, poster: `/media/${p.id}.jpg?v=${p.mediaVer || p.size}`,
-      aspect: p.aspect || 0, format: p.format, owned: !!paid, orderId: paid?.id || null,
+      section: p.section, delivery: p.delivery, stockMode: p.stockMode, duration: p.duration, repeatable: p.repeatable, soldOut: p.soldOut,
+      stock: p.stockBased && p.stockMode === 'unique' ? p.stock.available : null,
+      // listed:false = hidden by the admin but the customer paid for it: the Mini App keeps it in "Xaridlarim" / the product page only.
+      // /media/ serves listed products only, so a hidden product advertises no media (the client draws its generated cover).
+      listed: !!p.listed,
+      video: p.listed && p.hasPreview ? `/media/${p.id}.mp4?v=${ver}` : '', poster: p.listed && p.hasCover ? `/media/${p.id}.jpg?v=${ver}` : '',
+      aspect: p.aspect || 0, format: p.format, owned: paid.length > 0, orderId: paid[0]?.id || null,
+      purchases: p.repeatable ? paid.slice(0, 20).map((o) => ({ orderId: o.id, ts: tsOf(o.paid_at) })) : [],
     };
   };
+  // Listed products plus everything this customer has paid for, even when the admin hid or un-configured it afterwards:
+  // access to purchased accounts / keys / files must not vanish with the catalog entry.
+  const shownProducts = (paidMap) => {
+    const list = core.listedProducts();
+    const have = new Set(list.map((p) => p.id));
+    for (const id of paidMap.keys()) { const p = have.has(id) ? null : core.product(id); if (p) { list.push(p); have.add(id); } }
+    return list;
+  };
+  const soldOut = (res, t) => json(res, 409, { error: t.e_soldout, code: 'soldout' });
 
   async function api(req, res, url) {
     const user = authUser(req);
@@ -156,7 +175,8 @@ export function createHttp({ db, core, bot, env, root, admin }) {
 
     if (route === 'GET /api/state') {
       const [paid, prof, history] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id)]);
-      const paidMap = new Map(paid.map((o) => [o.product_id, o]));
+      const paidMap = new Map();
+      for (const o of paid) { const l = paidMap.get(o.product_id); if (l) l.push(o); else paidMap.set(o.product_id, [o]); }   // userPaid() is newest first
       const state = {
         // from the verified Telegram initData: name, @username and the profile photo URL (shown on the Profile tab)
         user: { id: user.id, name: user.first_name, last_name: user.last_name || '', username: user.username || '', photo: user.photo_url || '' },
@@ -168,7 +188,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
           referral: { code: prof?.referral_code, link: bot.me ? bot.refLink(prof?.referral_code) : '', count: prof?.referrals_count || 0, earned: prof?.referral_earned || 0, percent: core.refPercent() },
         },
         history,
-        products: core.products().map((p) => view(p, paidMap)),
+        products: shownProducts(paidMap).map((p) => view(p, paidMap)),
       };
       // polling: when nothing changed since the client's last copy, answer with a tiny "unchanged"
       const sig = crypto.createHash('sha1').update(JSON.stringify(state)).digest('hex').slice(0, 16);
@@ -200,40 +220,44 @@ export function createHttp({ db, core, bot, env, root, admin }) {
 
     if (url.pathname === '/api/buy/stars') {
       const p = core.product(String(body.id));
-      if (!p?.available) return json(res, 404, { error: t.e_no_product });
+      if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
       if (await core.owns(user.id, p.id)) return json(res, 409, { error: t.e_owned });
-      const order = await core.starsOrderFor(user.id, p.id);
+      let order;
+      try { order = await core.starsOrderFor(user.id, p.id); } catch (e) { if (e.code === 'SOLD_OUT') return soldOut(res, t); throw e; }
       try { return json(res, 200, { link: await core.invoiceLink(order), orderId: order.id }); }
       catch (e) { console.error('[invoice]', e.message); return json(res, 502, { error: t.e_invoice }); }
     }
     if (url.pathname === '/api/buy/card') {
       const p = core.product(String(body.id));
-      if (!p?.available) return json(res, 404, { error: t.e_no_product });
+      if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
       if (!core.cardText()) return json(res, 409, { error: t.e_card_off });
       if (await core.owns(user.id, p.id)) return json(res, 409, { error: t.e_owned });
-      const order = await core.cardOrderFor(user.id, p.id);
+      let order;
+      try { order = await core.cardOrderFor(user.id, p.id); } catch (e) { if (e.code === 'SOLD_OUT') return soldOut(res, t); throw e; }
       const sent = await core.tgSafe('sendMessage', { chat_id: user.id, text: core.cardInstructions(order, row.lang), parse_mode: 'HTML' });
       if (!sent) return json(res, 409, { error: t.e_start_bot });
       return json(res, 200, { orderId: order.id, amount: order.amount });
     }
     if (url.pathname === '/api/buy/balance') {
       const p = core.product(String(body.id));
-      if (!p?.available) return json(res, 404, { error: t.e_no_product });
+      if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
       const r = await db.payWithBalance(user.id, p.id, p.price_uzs);
       if (r.error === 'insufficient') return json(res, 409, { error: t.e_balance_low });
       if (r.error === 'owned') return json(res, 409, { error: t.e_owned });
+      if (r.error === 'soldout') return soldOut(res, t);
       core.finishBalancePurchase(r).catch((e) => console.error('[balance deliver]', e.message));
-      core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> #${r.order.id}\n${p.name} · ${p.price_uzs} so'm\n👤 ${user.first_name} (<code>${user.id}</code>)`).catch(() => {});
+      core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> #${r.order.id}\n${esc(p.name)} · ${fmt(p.price_uzs)} so'm\n👤 ${esc(user.first_name)} (<code>${user.id}</code>)`).catch(() => {});
       return json(res, 200, { ok: true, orderId: r.order.id });
     }
     if (url.pathname === '/api/buy/wallet') {
       const p = core.product(String(body.id));
-      if (!p?.available) return json(res, 404, { error: t.e_no_product });
+      if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
       const r = await db.payWithStarsBalance(user.id, p.id, p.price_stars);
       if (r.error === 'insufficient') return json(res, 409, { error: t.e_wallet_low });
       if (r.error === 'owned') return json(res, 409, { error: t.e_owned });
+      if (r.error === 'soldout') return soldOut(res, t);
       core.finishBalancePurchase(r).catch((e) => console.error('[wallet deliver]', e.message));
-      core.notifyAdmins(`💰 <b>Yangi sotuv (Stars hisob)</b> #${r.order.id}\n${p.name} · ⭐${p.price_stars}\n👤 ${user.first_name} (<code>${user.id}</code>)`).catch(() => {});
+      core.notifyAdmins(`💰 <b>Yangi sotuv (Stars hisob)</b> #${r.order.id}\n${esc(p.name)} · ⭐${p.price_stars}\n👤 ${esc(user.first_name)} (<code>${user.id}</code>)`).catch(() => {});
       return json(res, 200, { ok: true, orderId: r.order.id });
     }
     if (url.pathname === '/api/promo/redeem') {
@@ -247,10 +271,31 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       try { return json(res, 200, { link: await core.topupLink(user.id, n) }); }
       catch (e) { console.error('[topup]', e.message); return json(res, 502, { error: `${t.e_invoice}: ${String(e.message).replace(/^\w+:\s*/, '').slice(0, 120)}` }); }
     }
+    // The purchased account / link / key itself, on demand (the Mini App never preloads it). Owner + paid + stock product only; 404 for everything else.
+    if (url.pathname === '/api/item') {
+      if (limited(`item${user.id}`, 30, 60000)) return json(res, 429, { error: t.e_many });
+      const oid = Number(body.orderId);
+      const o = Number.isSafeInteger(oid) && oid > 0 ? await db.getOrder(oid) : null;
+      const p = o && core.product(o.product_id);
+      if (!o || !p || o.user_id !== user.id || o.status !== 'paid' || !p.stockBased) return json(res, 404, { error: t.e_item_unknown });
+      const item = await db.itemFor(o);
+      if (!item.fields) return json(res, 409, { error: t.e_unreadable, code: 'unreadable' });
+      const f = item.fields;
+      return json(res, 200, {
+        ok: true, kind: p.delivery,
+        fields: { login: f.login || '', password: f.password || '', link: f.link || '', text: f.text || '', note: f.note || '' },
+        instructions: p.instructions, duration: p.duration, product: { id: p.id, name: p.name }, ts: tsOf(o.paid_at),
+      });
+    }
     if (url.pathname === '/api/download' || url.pathname === '/api/send') {
-      const o = await db.getOrder(Number(body.orderId));
+      const oid = Number(body.orderId);
+      const o = Number.isSafeInteger(oid) && oid > 0 ? await db.getOrder(oid) : null;
       if (!o || o.user_id !== user.id || o.status !== 'paid') return json(res, 404, { error: t.e_order_nf });
-      if (url.pathname === '/api/send') { const ok = await core.deliver(o); return json(res, ok ? 200 : 502, { ok }); }
+      if (url.pathname === '/api/send') {
+        if (limited(`send${user.id}`, 12, 60000)) return json(res, 429, { error: t.e_many });
+        const ok = await core.deliver(o); return json(res, ok ? 200 : 502, { ok });
+      }
+      if (core.product(o.product_id)?.stockBased) return json(res, 400, { error: t.e_item_unknown });   // nothing to download: it is an account / link / key
       const base = core.httpsUrl();
       if (!base) return json(res, 409, { error: t.e_url_unset });
       return json(res, 200, { url: `${base}/dl/${await db.createDownload(o)}` });
@@ -276,8 +321,9 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       let m = /^\/media\/([a-z0-9-]+)\.(mp4|jpg)$/.exec(url.pathname);
       if (m && (req.method === 'GET' || req.method === 'HEAD')) {
         const p = core.product(m[1]);
-        if (!p?.available) return res.writeHead(404).end('Not found');
         const isVideo = m[2] === 'mp4';
+        // listed products (sold-out subscriptions stay visible); 404 when that very asset was never uploaded
+        if (!p?.listed || !(isVideo ? p.hasPreview : p.hasCover)) return res.writeHead(404).end('Not found');
         const local = isVideo ? p.previewFile : p.posterFile;
         if (local) return serveFile(req, res, local, { cache: 'public, max-age=3600' });
         const loc = core.storage.locate(isVideo ? p.previewKey : p.posterKey, { expires: 3600, type: isVideo ? 'video/mp4' : 'image/jpeg' });

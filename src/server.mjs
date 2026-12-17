@@ -24,7 +24,7 @@ function loadEnv(file) {
   return out;
 }
 
-const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME'].includes(k))) };
+const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'STOCK_KEY'].includes(k))) };
 if (!/^\d+:[\w-]{30,}$/.test(env.BOT_TOKEN || '')) { console.error('BOT_TOKEN missing/invalid in .env'); process.exit(1); }
 
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
@@ -34,8 +34,15 @@ const dataDir = path.join(root, 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 const r2 = r2FromEnv(env);
 const conn = await connect(env.DATABASE_URL, { root, schemaFile: path.join(root, 'db', 'schema.sql') });
-const db = await createDb(conn);
+const db = await createDb(conn, { stockKey: env.STOCK_KEY });   // STOCK_KEY seals account / link / key stock at rest (AES-256-GCM)
 console.log(`[db] connected (${conn.kind})`);
+if (!db.sealer.configured) console.warn('[stock] STOCK_KEY is not set: account / link / key stock is stored as PLAIN text in the database. Set STOCK_KEY (see README) before adding real stock.');
+else if (db.sealer.weak) console.warn('[stock] STOCK_KEY is short (under 16 characters) - it can be brute-forced from the database: use 32+ random characters.');
+{
+  const hz = await db.stockHealth();   // counts only
+  if (db.sealer.configured && (hz.plainRows || hz.plainShared)) console.warn(`[stock] ${hz.plainRows} stock row(s) and ${hz.plainShared} shared payload(s) are still stored as plain text (added before STOCK_KEY was set): admin panel -> seal them (POST /telegram-plugin/api/stock/seal).`);
+  if (hz.unreadableRows || hz.unreadableShared) console.warn(`[stock] ${hz.unreadableRows} stock row(s) and ${hz.unreadableShared} shared payload(s) cannot be opened with the current STOCK_KEY: they are NOT for sale until the right key is back.`);
+}
 const tg = createTg(env.BOT_TOKEN);
 const storage = createStorage({ r2, dataDir });
 console.log(`[storage] ${storage.mode === 'r2' ? 'Cloudflare R2' : 'local folder data/uploads (set R2_* env for production)'}`);

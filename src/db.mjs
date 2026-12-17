@@ -3,6 +3,19 @@ import crypto from 'node:crypto';
 // Postgres data layer. Hot read-mostly tables (products, settings, file cache, admin ids) are mirrored in memory
 // (write-through) so the sync helpers used while building keyboards stay cheap. Everything else is async.
 import { isLang, fromTelegram } from './i18n.mjs';
+import { createSealer } from './secrets.mjs';
+import { isRepeatableSection, cleanItemFields, ITEM_REQUIRED } from './sections.mjs';
+
+// Reserved stock of a customer's receipt that waits for the admin (card orders in "review") is held for a day, not for the 2 h payment window.
+export const STOCK_REVIEW_HOLD_SEC = 24 * 3600;
+const STOCK_ZERO = Object.freeze({ available: 0, reserved: 0, sold: 0, total: 0 });
+const noStock = () => Object.assign(new Error('no stock'), { code: 'NO_STOCK' });
+// A reservation taken for an UNPAID order that already holds a stock item is capped per customer; a card receipt waiting for the admin
+// keeps its item for a day, but only ONE such long hold per customer (a second receipt gets the short hold below).
+export const STOCK_REVIEW_SHORT_SEC = 2 * 3600;
+// rows nobody holds: free ones + reservations that ran out (p = optional table alias prefix, e.g. 's.')
+const stockFree = (p = '') => `(${p}status = 'available' OR (${p}status = 'reserved' AND (${p}reserved_until IS NULL OR ${p}reserved_until < now())))`;
+const fpInput = (delivery, fields) => [delivery, ...ITEM_REQUIRED[delivery].map((k) => fields[k] ?? '')].join('\u0000');
 
 const promoRow = (r) => ({
   id: Number(r.id), code: r.code, stars: Number(r.stars), uzs: Number(r.uzs), max_uses: r.max_uses === null ? null : Number(r.max_uses),
@@ -11,16 +24,52 @@ const promoRow = (r) => ({
   active: !!r.active, note: r.note || '', created_at: Number(r.created),
 });
 
-export async function createDb(conn) {
+// opts.stockKey = env STOCK_KEY: seals stock items / shared payloads (see src/secrets.mjs). Without it they are stored as plain JSON.
+export async function createDb(conn, opts = {}) {
   const { query, tx } = conn;
   const now = () => Math.floor(Date.now() / 1000);
-  const cache = { products: new Map(), settings: new Map(), files: new Map(), admins: new Set() };
+  const sealer = createSealer(opts.stockKey);
+  // "readable" = the row can be opened with the CURRENT key (plain rows always; sealed rows when they carry this key's id). Rows sealed with
+  // another / lost key are never sold: the customer would pay for something that cannot be delivered. (kid is hex: safe to inline.)
+  const readable = (p = '') => (sealer.configured ? `(${p}enc = FALSE OR ${p}kid = '${sealer.kid}')` : `${p}enc = FALSE`);
+  // rows a buyer can take right now
+  const stockAvail = (p = '') => `(${stockFree(p)} AND ${readable(p)})`;
+  const cache = { products: new Map(), settings: new Map(), files: new Map(), admins: new Set(), stock: new Map(), unread: new Map(), sharedOk: new Map() };
+
+  // ---- stock counters (in memory: core.product() is synchronous). Coalesced so a burst of purchases costs one query, not one each. ----
+  let stockRun = null; let stockAgain = false;
+  function refreshStock() {
+    if (stockRun) { stockAgain = true; return stockRun; }
+    stockRun = (async () => {
+      try {
+        do {
+          stockAgain = false;
+          const rows = await query(`SELECT product_id,
+            count(*) FILTER (WHERE ${stockAvail()}) AS available,
+            count(*) FILTER (WHERE status = 'reserved' AND reserved_until >= now()) AS reserved,
+            count(*) FILTER (WHERE status = 'sold') AS sold, count(*) AS total,
+            count(*) FILTER (WHERE ${stockFree()} AND NOT ${readable()}) AS unreadable
+            FROM product_stock GROUP BY product_id`);
+          cache.stock = new Map(rows.map((r) => [r.product_id, { available: Number(r.available), reserved: Number(r.reserved), sold: Number(r.sold), total: Number(r.total) }]));
+          cache.unread = new Map(rows.filter((r) => Number(r.unreadable) > 0).map((r) => [r.product_id, Number(r.unreadable)]));
+        } while (stockAgain);
+      } finally { stockRun = null; }
+    })();
+    return stockRun;
+  }
+  const touchStock = () => refreshStock().catch((e) => console.error('[stock refresh]', e.message));
+  // a product whose sales consume one stock row each
+  const needsStock = (row) => !!row && !!row.delivery && row.delivery !== 'file' && row.stock_mode === 'unique';
+  const isRepeatableProduct = (productId) => isRepeatableSection(cache.products.get(productId)?.section);
 
   async function reload() {
     cache.products = new Map((await query('SELECT * FROM products')).map((r) => [r.id, r]));
     cache.settings = new Map((await query('SELECT k, v FROM settings')).map((r) => [r.k, r.v]));
     cache.files = new Map((await query('SELECT k, file_id FROM file_cache')).map((r) => [r.k, r.file_id]));
     cache.admins = new Set((await query('SELECT telegram_id FROM users WHERE is_admin')).map((r) => r.telegram_id));
+    // shared payloads that cannot be opened with the current key: the product is not for sale until the key is back
+    cache.sharedOk = new Map([...cache.products.values()].filter((p) => p.shared_data).map((p) => [p.id, !!sealer.open(p.shared_data, p.shared_enc)]));
+    await refreshStock();
   }
 
   // Same statements as the migration block in db/schema.sql, so an already-provisioned database upgrades itself on boot.
@@ -155,9 +204,93 @@ export async function createDb(conn) {
                WHERE o.user_id = u.telegram_id AND o.status = 'paid')                                      AS purchased_plugins,
              u.balance_stars
       FROM users u`);
+
+    // ---- catalog sections + delivery kinds + stock (same as db/schema.sql; see SECTIONS_SPEC.md) ----
+    for (const col of [
+      `section TEXT NOT NULL DEFAULT 'plugin' CHECK (section IN ('plugin','program','ai'))`,
+      `delivery TEXT NOT NULL DEFAULT 'file' CHECK (delivery IN ('file','account','link','text'))`,
+      `stock_mode TEXT NOT NULL DEFAULT 'unique' CHECK (stock_mode IN ('unique','shared'))`,
+      'shared_data TEXT', 'shared_enc BOOLEAN NOT NULL DEFAULT FALSE', 'instructions TEXT', 'duration TEXT',
+    ]) await query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS ${col}`);
+    await query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS repeatable BOOLEAN NOT NULL DEFAULT FALSE');
+    // swap the "one paid order per customer and product" index for the repeatable-aware one inside ONE statement (= one transaction):
+    // there is no moment without the guarantee, and a boot that finds the new index does nothing
+    await query(`DO $$ BEGIN
+      IF EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'orders_one_paid_per_product' AND indexdef NOT LIKE '%repeatable%') THEN
+        DROP INDEX orders_one_paid_per_product;   -- the pre-sections index (no "NOT repeatable"); swapped inside this one transaction
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'orders_one_paid_per_product') THEN
+        CREATE UNIQUE INDEX orders_one_paid_per_product ON orders (user_id, product_id) WHERE status = 'paid' AND NOT repeatable;
+      END IF;
+    END $$`);
+    await query(`CREATE TABLE IF NOT EXISTS product_stock (
+      id BIGSERIAL PRIMARY KEY,
+      product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      data TEXT NOT NULL,
+      enc BOOLEAN NOT NULL DEFAULT FALSE,
+      fp TEXT NOT NULL,
+      kid TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available','reserved','sold')),
+      order_id BIGINT REFERENCES orders(id) ON DELETE SET NULL,
+      reserved_until TIMESTAMPTZ,
+      sold_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (product_id, fp)
+    )`);
+    await query("ALTER TABLE product_stock ADD COLUMN IF NOT EXISTS kid TEXT NOT NULL DEFAULT ''");
+    await query('CREATE INDEX IF NOT EXISTS product_stock_avail_idx ON product_stock (product_id, status)');
+    await query('CREATE UNIQUE INDEX IF NOT EXISTS product_stock_order_uidx ON product_stock (order_id) WHERE order_id IS NOT NULL');
+    await backfillStock();
+  }
+
+  // With a key configured, rows written before keyed fingerprints / key ids existed are brought up to date: the fingerprint is recomputed as an
+  // HMAC (the old plain SHA-256 of the secret sits in any database dump) and sealed rows that THIS key opens get its id. Rows the key cannot
+  // open are left alone (they stay out of sale until the right key is back; they are re-checked on every boot). Idempotent, batched.
+  async function backfillStock() {
+    if (!sealer.configured) return;
+    let last = 0;
+    for (;;) {
+      const rows = await query(`SELECT s.id, s.data, s.enc, s.kid, s.fp, p.delivery FROM product_stock s JOIN products p ON p.id = s.product_id
+        WHERE s.id > $1 AND ((s.enc AND s.kid = '') OR s.fp NOT LIKE 'h1:%') ORDER BY s.id LIMIT 500`, [last]);
+      if (!rows.length) break;
+      for (const r of rows) {
+        last = r.id;
+        const f = sealer.open(r.data, r.enc);
+        if (!f || !ITEM_REQUIRED[r.delivery]) continue;
+        try { await query('UPDATE product_stock SET fp = $2, kid = CASE WHEN enc THEN $3 ELSE kid END WHERE id = $1', [r.id, sealer.fingerprint(fpInput(r.delivery, f)), sealer.kid]); }
+        catch (e) { if (e.code !== '23505') throw e; }   // two rows of one product with the same secret: keep the old fingerprint of the second
+      }
+    }
   }
 
   const ensureUser = (q, id) => q('INSERT INTO users (telegram_id, first_name) VALUES ($1, $2) ON CONFLICT (telegram_id) DO NOTHING', [id, '']);
+
+  // ---- stock internals ----
+  // Turns the order's reserved item into 'sold'; an order that lost / never had a reservation takes the oldest free item instead.
+  // Must run inside the paying transaction. Returns the stock id or null (nothing left). SKIP LOCKED: concurrent buyers never wait for or share a row.
+  async function takeStock(q, orderId, productId) {
+    const own = await q(`UPDATE product_stock SET status = 'sold', sold_at = now(), reserved_until = NULL
+      WHERE order_id = $1 AND status = 'reserved' AND ${readable()} RETURNING id`, [orderId]);
+    if (own.length) return own[0].id;
+    // a held item that the current key cannot open (the key changed while it was held) goes back; another readable one is taken instead
+    await q(`UPDATE product_stock SET status = 'available', order_id = NULL, reserved_until = NULL WHERE order_id = $1 AND status = 'reserved'`, [orderId]);
+    const r = await q(`UPDATE product_stock SET status = 'sold', sold_at = now(), reserved_until = NULL, order_id = $1
+      WHERE id = (SELECT id FROM product_stock WHERE product_id = $2 AND ${stockAvail()} ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id`, [orderId, productId]);
+    return r.length ? r[0].id : null;
+  }
+  // fingerprint of the plain REQUIRED fields (the note does not make an account "different") -> duplicates are skipped on upload
+  // keyed with STOCK_KEY when there is one (a stolen database cannot be used for a dictionary attack on weak passwords / keys)
+  const fpOf = (delivery, fields) => sealer.fingerprint(fpInput(delivery, fields));
+  const maskValue = (s) => { s = String(s ?? ''); return s.length <= 4 ? '••••' : s.length <= 8 ? s[0] + '••••' : s.slice(0, 2) + '••••' + s.slice(-2); };
+  // what the admin list may show without "reveal": never a password, never a full login / link / key
+  function previewOf(delivery, f) {
+    if (delivery === 'account') {
+      const l = String(f.login ?? ''); const at = l.indexOf('@');
+      return `${at > 1 ? l.slice(0, Math.min(2, at)) + '•••' + l.slice(at) : maskValue(l)} · ••••••••`;
+    }
+    if (delivery === 'link') { try { const u = new URL(f.link); return `${u.protocol}//${u.host}/••••`; } catch { return maskValue(f.link); } }
+    return maskValue(f.text);
+  }
 
   const api = {
     kind: conn.kind,
@@ -266,20 +399,26 @@ export async function createDb(conn) {
       if (r === null) return { error: 'spent' };
       return { tx: t, balance: r };
     },
-    // Buy with the Stars wallet: atomic (debit + paid order + referral bonus). Errors: 'insufficient' | 'owned'.
+    // Buy with the Stars wallet: atomic (debit + paid order + stock item + referral bonus). Errors: 'insufficient' | 'owned' | 'soldout'.
     async payWithStarsBalance(userId, productId, stars) {
-      if (await api.paidOrderFor(userId, productId)) return { error: 'owned' };
+      const repeatable = isRepeatableProduct(productId);
+      if (!repeatable && await api.paidOrderFor(userId, productId)) return { error: 'owned' };
+      const stocked = needsStock(cache.products.get(productId));
       try {
-        return await tx(async (q) => {
-          const o = (await q(`INSERT INTO orders (user_id, product_id, method, amount, currency, status) VALUES ($1,$2,'balance',$3,'XTR','pending') RETURNING *`, [userId, productId, stars]))[0];
+        const r = await tx(async (q) => {
+          const o = (await q(`INSERT INTO orders (user_id, product_id, method, amount, currency, status, repeatable) VALUES ($1,$2,'balance',$3,'XTR','pending',$4) RETURNING *`, [userId, productId, stars, repeatable]))[0];
+          if (stocked && !(await takeStock(q, o.id, productId))) throw noStock();
           await q(`SELECT credit_stars($1, $2, 'purchase', $3, $4)`, [userId, -stars, o.id, `Xarid: ${productId}`]);
           await q(`UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1`, [o.id]);
           const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [o.id]))[0].b) || 0;
           const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [userId]))[0].referred_by : null;
           await q(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'paid', $2)`, [userId, productId]);
-          return { order: o, bonus, referrerId };
+          return { order: { ...o, status: 'paid' }, bonus, referrerId };
         });
+        if (stocked) await touchStock();
+        return r;
       } catch (e) {
+        if (e.code === 'NO_STOCK') return { error: 'soldout' };
         if (e.code === 'P0001') return { error: 'insufficient' };
         if (e.code === '23505') return { error: 'owned' };
         throw e;
@@ -311,19 +450,29 @@ export async function createDb(conn) {
     allProducts: () => [...cache.products.values()].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || a.id.localeCompare(b.id)),
     // admin panel: create / update / delete
     async createProduct(p) {
+      const shared = p.shared ? sealer.seal(p.shared) : { data: null, enc: false };   // p.shared = plain item fields (shared mode)
       await query(
         `INSERT INTO products (id, name, price_stars, price_uzs, active, category, version, tagline, description, features, sort_order,
-           pkg_key, pkg_size, pkg_sha256, pkg_name, preview_key, preview_size, poster_key, aspect, format, custom)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,TRUE)`,
+           pkg_key, pkg_size, pkg_sha256, pkg_name, preview_key, preview_size, poster_key, aspect, format, custom,
+           section, delivery, stock_mode, shared_data, shared_enc, instructions, duration)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,TRUE,$21,$22,$23,$24,$25,$26,$27)`,
         [p.id, p.name, p.price_stars, p.price_uzs, p.active !== false, p.category, p.version, p.tagline, p.description, JSON.stringify(p.features || []),
-          p.sort_order || 0, p.pkg_key, p.pkg_size, p.pkg_sha256, p.pkg_name, p.preview_key, p.preview_size, p.poster_key, p.aspect ?? null, p.format || 'adaptive']);
+          p.sort_order || 0, p.pkg_key ?? null, p.pkg_size ?? null, p.pkg_sha256 ?? null, p.pkg_name ?? null, p.preview_key ?? null, p.preview_size ?? null, p.poster_key ?? null, p.aspect ?? null, p.format || 'adaptive',
+          p.section || 'plugin', p.delivery || 'file', p.stock_mode || 'unique', shared.data, shared.enc, p.instructions || null, p.duration || null]);
       await query('DELETE FROM deleted_products WHERE id = $1', [p.id]);
       await reload();
     },
     async updateProduct(id, patch) {
       const allowed = ['name', 'price_stars', 'price_uzs', 'active', 'category', 'version', 'tagline', 'description', 'features', 'sort_order',
-        'pkg_key', 'pkg_size', 'pkg_sha256', 'pkg_name', 'preview_key', 'preview_size', 'poster_key', 'aspect', 'format'];
+        'pkg_key', 'pkg_size', 'pkg_sha256', 'pkg_name', 'preview_key', 'preview_size', 'poster_key', 'aspect', 'format',
+        'section', 'delivery', 'stock_mode', 'instructions', 'duration'];
       const sets = []; const vals = [id];
+      // patch.shared: plain item fields (replaces the shared payload) | null (clears it) | undefined (keeps it)
+      if (patch.shared !== undefined) {
+        const s = patch.shared ? sealer.seal(patch.shared) : { data: null, enc: false };
+        vals.push(s.data, s.enc);
+        sets.push(`shared_data = $${vals.length - 1}`, `shared_enc = $${vals.length}`);
+      }
       for (const k of allowed) {
         if (patch[k] === undefined) continue;
         vals.push(k === 'features' ? JSON.stringify(patch[k]) : patch[k]);
@@ -352,6 +501,15 @@ export async function createDb(conn) {
       await reload();
       return { ok: true };
     },
+    // what ties a product to history: paid / refunded orders and its stock rows (used before the admin changes section / delivery / mode)
+    async productUsage(id) {
+      const r = (await query(`SELECT
+          (SELECT count(*) FROM orders WHERE product_id = $1 AND status IN ('paid', 'refunded')) AS paid,
+          count(*) AS stock, count(*) FILTER (WHERE status = 'sold') AS sold,
+          count(*) FILTER (WHERE status = 'reserved' AND reserved_until >= now()) AS reserved
+        FROM product_stock WHERE product_id = $1`, [id]))[0];
+      return { paid: Number(r.paid), stock: Number(r.stock), sold: Number(r.sold), reserved: Number(r.reserved) };
+    },
     async productSales() {
       const rows = await query(`SELECT product_id, count(*)::bigint AS n,
         COALESCE(sum(CASE WHEN currency = 'UZS' THEN amount ELSE 0 END), 0)::bigint AS uzs,
@@ -362,12 +520,199 @@ export async function createDb(conn) {
     async setPrice(id, stars, uzs) { await query('UPDATE products SET price_stars = $2, price_uzs = $3 WHERE id = $1', [id, stars, uzs]); await reload(); },
     async setActive(id, v) { await query('UPDATE products SET active = $2 WHERE id = $1', [id, v]); await reload(); },
 
+    // ---------- stock (account / link / text items) ----------
+    sealer,
+    refreshStock,
+    needsStock: (productId) => needsStock(cache.products.get(productId)),
+    // in-memory counters: { available, reserved, sold, total } (zeros when the product has no rows)
+    stockCounts: (productId) => cache.stock.get(productId) || STOCK_ZERO,
+    // Reserve one item for an order (or extend the reservation it already holds). Returns the stock id, or null when nothing is left.
+    // opts.exclusive: the customer may hold ONE unpaid reservation at a time - taking / extending this one first frees the others of the same
+    // customer (their orders stay; they re-take an item when the customer pays or sends the receipt). Receipts in review are not touched.
+    // This is what stops one account from emptying the shelf with unpaid Stars / card orders.
+    async reserveStock(orderId, productId, ttlSec, { exclusive = false } = {}) {
+      const ttl = Math.max(60, Math.floor(Number(ttlSec) || 0));
+      const attemptOnce = async (q) => {
+        if (exclusive) {
+          const u = (await q('SELECT user_id FROM orders WHERE id = $1', [orderId]))[0];
+          if (u) {
+            await q('SELECT pg_advisory_xact_lock($1::bigint)', [u.user_id]);
+            await q(`UPDATE product_stock SET status = 'available', order_id = NULL, reserved_until = NULL
+              WHERE status = 'reserved' AND order_id <> $1 AND order_id IN (SELECT id FROM orders WHERE user_id = $2 AND status IN ('pending', 'awaiting_receipt'))`, [orderId, u.user_id]);
+          }
+        }
+        const ext = await q(`UPDATE product_stock SET reserved_until = now() + ($2::int * interval '1 second') WHERE order_id = $1 AND status = 'reserved' RETURNING id`, [orderId, ttl]);
+        if (ext.length) return ext[0].id;
+        const r = await q(`UPDATE product_stock SET status = 'reserved', order_id = $1, reserved_until = now() + ($3::int * interval '1 second')
+          WHERE id = (SELECT id FROM product_stock WHERE product_id = $2 AND ${stockAvail()} ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id`, [orderId, productId, ttl]);
+        return r.length ? r[0].id : null;
+      };
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const id = exclusive ? await tx(attemptOnce) : await attemptOnce(query);
+          await touchStock();
+          return id;
+        } catch (e) { if (e.code !== '23505') throw e; }   // the same order reserved twice at the same moment: the other call won -> extend on the next round
+      }
+      return null;
+    },
+    // free what an order holds (cancel / reject / expiry). Returns how many items went back on sale.
+    releaseStock: async (orderId) => (await query(`UPDATE product_stock SET status = 'available', order_id = NULL, reserved_until = NULL WHERE order_id = $1 AND status = 'reserved' RETURNING id`, [orderId])).length,
+    // does the order hold a live reservation right now?
+    holdsStock: async (orderId) => (await query(`SELECT 1 FROM product_stock WHERE order_id = $1 AND status = 'reserved' AND reserved_until >= now()`, [orderId])).length > 0,
+    // fieldsList = [{ login, password, note } | { link, note } | { text, note }] (validated again here). Duplicates (same product + same fingerprint) are skipped.
+    // Returns { added, duplicates, invalid }
+    async addStock(productId, fieldsList) {
+      const p = cache.products.get(productId);
+      if (!needsStock(p)) throw Object.assign(new Error('not a unique-stock product'), { code: 'NOT_STOCK' });
+      const rows = []; let invalid = 0;
+      for (const f of fieldsList || []) {
+        const c = cleanItemFields(p.delivery, f);
+        if (c.error) { invalid++; continue; }
+        const s = sealer.seal(c.fields);
+        rows.push({ d: s.data, e: s.enc, k: s.kid, f: fpOf(p.delivery, c.fields) });
+      }
+      let added = 0;
+      for (let i = 0; i < rows.length; i += 250) {
+        const part = rows.slice(i, i + 250);
+        const r = await query(`INSERT INTO product_stock (product_id, data, enc, kid, fp)
+          SELECT $1, x.d, x.e, x.k, x.f FROM unnest($2::text[], $3::boolean[], $4::text[], $5::text[]) AS x(d, e, f, k) ON CONFLICT (product_id, fp) DO NOTHING RETURNING id`,
+        [productId, part.map((x) => x.d), part.map((x) => x.e), part.map((x) => x.f), part.map((x) => x.k)]);
+        added += r.length;
+      }
+      await touchStock();
+      return { added, duplicates: rows.length - added, invalid };
+    },
+    // only items nobody holds can be deleted (available, or a reservation that ran out); sold items are the audit trail
+    async deleteStock(productId, stockId) {
+      const r = await query(`DELETE FROM product_stock WHERE id = $1 AND product_id = $2 AND ${stockFree()} RETURNING id`, [stockId, productId]);
+      await touchStock();
+      return r.length > 0;
+    },
+    // admin list: { counts, items: [{ id, status, preview, note, created_at, sold_at, order, buyer, unreadable }], total, page, per }  (newest first)
+    async listStock(productId, { status = 'all', page = 1, per = 25 } = {}) {
+      const p = cache.products.get(productId);
+      const delivery = p?.delivery || 'text';
+      const cnt = (await query(`SELECT count(*) FILTER (WHERE ${stockAvail()}) AS available,
+          count(*) FILTER (WHERE status = 'reserved' AND reserved_until >= now()) AS reserved,
+          count(*) FILTER (WHERE status = 'sold') AS sold, count(*) AS total,
+          count(*) FILTER (WHERE ${stockFree()} AND NOT ${readable()}) AS unreadable FROM product_stock WHERE product_id = $1`, [productId]))[0];
+      const counts = { available: Number(cnt.available), reserved: Number(cnt.reserved), sold: Number(cnt.sold), total: Number(cnt.total) };
+      const unreadable = Number(cnt.unreadable);   // free rows sealed with another / lost key: not for sale, listed so the admin can see and clear them
+      // the "available" filter shows every free row (also the ones nobody can sell any more)
+      const where = status === 'available' ? ` AND ${stockFree('s.')}` : status === 'reserved' ? ` AND s.status = 'reserved' AND s.reserved_until >= now()` : status === 'sold' ? ` AND s.status = 'sold'` : '';
+      const total = status === 'all' ? counts.total : status === 'available' ? counts.available + unreadable : counts[status] ?? counts.total;
+      const pg = Math.min(1e6, Math.max(1, Math.floor(Number(page)) || 1));
+      const rows = await query(`SELECT s.id, s.data, s.enc, s.status, s.reserved_until, extract(epoch from s.created_at)::bigint AS created_at, extract(epoch from s.sold_at)::bigint AS sold_at,
+          o.id AS order_id, o.public_id, u.telegram_id AS buyer_id, u.first_name, u.last_name, u.username,
+          (s.status = 'reserved' AND (s.reserved_until IS NULL OR s.reserved_until < now())) AS expired
+        FROM product_stock s LEFT JOIN orders o ON o.id = s.order_id LEFT JOIN users u ON u.telegram_id = o.user_id
+        WHERE s.product_id = $1${where} ORDER BY s.id DESC LIMIT $2 OFFSET $3`, [productId, per, (pg - 1) * per]);
+      const items = rows.map((r) => {
+        const f = sealer.open(r.data, r.enc);
+        const eff = r.status === 'reserved' && r.expired ? 'available' : r.status;
+        const holder = eff === 'available' ? null : r;   // an expired reservation no longer belongs to its old order
+        return {
+          id: Number(r.id), status: eff, preview: f ? previewOf(delivery, f) : '', note: f?.note || '',
+          created_at: Number(r.created_at), sold_at: r.sold_at === null ? null : Number(r.sold_at),
+          order: holder && r.order_id ? { id: Number(r.order_id), public_id: r.public_id } : null,
+          buyer: holder && r.buyer_id ? { id: Number(r.buyer_id), name: [r.first_name, r.last_name].filter(Boolean).join(' ') || String(r.buyer_id), username: r.username || '' } : null,
+          unreadable: !f,
+        };
+      });
+      return { counts, unreadable, items, total, page: pg, per };
+    },
+    // one item's fields for the admin ("reveal"): { found, fields } - fields is null when it cannot be decrypted
+    async revealStock(productId, stockId) {
+      const r = (await query('SELECT data, enc FROM product_stock WHERE id = $1 AND product_id = $2', [stockId, productId]))[0];
+      return r ? { found: true, fields: sealer.open(r.data, r.enc) } : { found: false, fields: null };
+    },
+    // what the buyer of a paid order gets: { fields } | { unreadable: true } | { missing: true } (nothing is bound to the order)
+    async itemFor(order) {
+      const p = cache.products.get(order.product_id);
+      if (!p || p.delivery === 'file') return { missing: true };
+      if (p.stock_mode === 'shared') {
+        if (!p.shared_data) return { missing: true };
+        const f = sealer.open(p.shared_data, p.shared_enc);
+        return f ? { fields: f } : { unreadable: true };
+      }
+      const r = (await query(`SELECT data, enc FROM product_stock WHERE order_id = $1 AND status = 'sold'`, [order.id]))[0];
+      if (!r) return { missing: true };
+      const f = sealer.open(r.data, r.enc);
+      return f ? { fields: f } : { unreadable: true };
+    },
+    // free rows of the product that the current key cannot open: not for sale (sync, from the counters)
+    unreadableCount: (productId) => cache.unread.get(productId) || 0,
+    // can the shared payload of this product be opened right now? (sync; false when there is none)
+    sharedOk: (productId) => cache.sharedOk.get(productId) === true,
+    // key / storage health for the admin warnings: rows sealed with another or lost key, rows / payloads still stored in plain text
+    async stockHealth() {
+      const r = (await query(`SELECT
+        (SELECT count(*) FROM product_stock WHERE NOT ${readable()}) AS unreadable_rows,
+        (SELECT count(*) FROM product_stock WHERE NOT enc) AS plain_rows,
+        (SELECT count(*) FROM products WHERE shared_data IS NOT NULL AND NOT shared_enc) AS plain_shared`))[0];
+      const unreadableShared = [...cache.sharedOk.values()].filter((v) => !v).length;
+      return { unreadableRows: Number(r.unreadable_rows), unreadableShared, plainRows: Number(r.plain_rows), plainShared: Number(r.plain_shared) };
+    },
+    // Seals every row / shared payload that is still stored in plain text (stock added before STOCK_KEY was set). Needs a configured key.
+    // Returns { sealed, shared } (counts only). Safe to repeat; a row changed meanwhile is left alone.
+    async sealPlainStock() {
+      if (!sealer.configured) return { sealed: 0, shared: 0 };
+      let sealed = 0; let shared = 0; let last = 0;
+      for (;;) {
+        const rows = await query(`SELECT s.id, s.data, p.delivery FROM product_stock s JOIN products p ON p.id = s.product_id WHERE NOT s.enc AND s.id > $1 ORDER BY s.id LIMIT 200`, [last]);
+        if (!rows.length) break;
+        for (const r of rows) {
+          last = r.id;
+          const f = sealer.open(r.data, false);
+          if (!f || !ITEM_REQUIRED[r.delivery]) continue;
+          const s = sealer.seal(f);
+          try { sealed += (await query('UPDATE product_stock SET data = $2, enc = TRUE, kid = $3, fp = $4 WHERE id = $1 AND NOT enc AND data = $5 RETURNING id', [r.id, s.data, s.kid, fpOf(r.delivery, f), r.data])).length; }
+          catch (e) { if (e.code !== '23505') throw e; }
+        }
+      }
+      for (const p of [...cache.products.values()].filter((x) => x.shared_data && !x.shared_enc)) {
+        const f = sealer.open(p.shared_data, false);
+        if (!f) continue;
+        const s = sealer.seal(f);
+        shared += (await query('UPDATE products SET shared_data = $2, shared_enc = TRUE WHERE id = $1 AND NOT shared_enc AND shared_data = $3 RETURNING id', [p.id, s.data, p.shared_data])).length;
+      }
+      await reload();
+      return { sealed, shared };
+    },
+    // how many items of the product cannot be decrypted with the current key (wrong / missing STOCK_KEY) - for the admin warning
+    async unreadableStock(productId) {
+      const rows = await query('SELECT data, enc FROM product_stock WHERE product_id = $1', [productId]);
+      return rows.filter((r) => !sealer.open(r.data, r.enc)).length;
+    },
+    // is the shared payload of this product readable? 'none' | 'ok' | 'unreadable'
+    sharedState(productId) {
+      const p = cache.products.get(productId);
+      if (!p?.shared_data) return 'none';
+      return sealer.open(p.shared_data, p.shared_enc) ? 'ok' : 'unreadable';
+    },
+
     // ---------- orders ----------
+    // repeatable (AI subscriptions: the same customer may buy again) comes from the product's section
     async createOrder(userId, productId, method, amount, currency, status) {
       await ensureUser(query, userId);
       return (await query(
-        'INSERT INTO orders (user_id, product_id, method, amount, currency, status) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',
-        [userId, productId, method, amount, currency, status]))[0].id;
+        'INSERT INTO orders (user_id, product_id, method, amount, currency, status, repeatable) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
+        [userId, productId, method, amount, currency, status, isRepeatableProduct(productId)]))[0].id;
+    },
+    // an order that never got going (sold out right at creation) leaves no trace
+    dropOrder: async (id) => (await query(`DELETE FROM orders WHERE id = $1 AND status IN ('pending', 'awaiting_receipt') RETURNING id`, [id])).length > 0,
+    // a customer re-ordering the same stock product by card replaces their older unpaid card orders (and frees what those held).
+    // keepId = the new order: only OLDER orders (id < keepId) are replaced, so two racing calls can never cancel each other; 0 = every one
+    async supersedeCardOrders(userId, productId, keepId) {
+      const r = await query(`WITH x AS (
+          UPDATE orders SET status = 'cancelled', note = COALESCE(note || ' · ', '') || 'Almashtirildi'
+           WHERE user_id = $1 AND product_id = $2 AND method = 'card' AND status = 'awaiting_receipt' AND ($3::bigint = 0 OR id < $3::bigint) RETURNING id),
+        r AS (UPDATE product_stock SET status = 'available', order_id = NULL, reserved_until = NULL
+               WHERE order_id IN (SELECT id FROM x) AND status = 'reserved' RETURNING id)
+        SELECT (SELECT count(*) FROM x) AS n`, [userId, productId, keepId]);
+      await touchStock();
+      return Number(r[0].n);
     },
     getOrder: async (id) => (await query('SELECT * FROM orders WHERE id = $1', [id]))[0] || null,
     paidOrderFor: async (u, p) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND product_id = $2 AND status = 'paid' LIMIT 1`, [u, p]))[0] || null,
@@ -387,8 +732,34 @@ export async function createDb(conn) {
     userPaid: (u) => query(`SELECT * FROM orders WHERE user_id = $1 AND status = 'paid' ORDER BY paid_at DESC`, [u]),
     latestAwaiting: async (u) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND status = 'awaiting_receipt' ORDER BY id DESC LIMIT 1`, [u]))[0] || null,
     openStarsOrder: async (u, p) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND product_id = $2 AND method = 'stars' AND status = 'pending' ORDER BY id DESC LIMIT 1`, [u, p]))[0] || null,
-    setStatus: (id, s) => query('UPDATE orders SET status = $2 WHERE id = $1', [id, s]),
-    setReceipt: (id, fileId, kind) => query(`UPDATE orders SET receipt_file_id = $2, receipt_kind = $3, status = 'review' WHERE id = $1`, [id, fileId, kind]),
+    // an order that ends cancelled / rejected / back to awaiting_receipt frees its reserved stock item at once ('refunded' keeps it sold)
+    async setStatus(id, s) {
+      await query('UPDATE orders SET status = $2 WHERE id = $1', [id, s]);
+      if (s === 'cancelled' || s === 'rejected' || s === 'awaiting_receipt') { if (await api.releaseStock(id)) await touchStock(); }
+    },
+    // the money is in but nothing can be given: the order is closed as refunded (Telegram already returned the Stars) ...
+    async markRefunded(id, chargeId, note) {
+      await query(`UPDATE orders SET status = 'refunded', charge_id = COALESCE($2, charge_id), note = COALESCE(note || ' · ', '') || $3 WHERE id = $1`, [id, chargeId || null, note || '']);
+    },
+    // ... or parked in 'review' (keeps the charge id) so an admin can refund by hand / approve it after restocking
+    async holdOrder(id, chargeId, note) {
+      await query(`UPDATE orders SET status = 'review', charge_id = COALESCE($2, charge_id), note = COALESCE(note || ' · ', '') || $3 WHERE id = $1`, [id, chargeId || null, note || '']);
+    },
+    // an order that cannot be completed any more (e.g. the customer got the product another way): final status + a note for the admin, stock freed
+    async closeOrder(id, status, note) {
+      await query('UPDATE orders SET status = $2, note = COALESCE(note || \' · \', \'\') || $3 WHERE id = $1', [id, status, note || '']);
+      if (await api.releaseStock(id)) await touchStock();
+    },
+    // the receipt waits for the admin: its stock item stays reserved for a day (not only for the 2 h payment window).
+    // A customer may have ONE long (24 h) hold in review; a second receipt only gets the short hold. A hold that lapsed meanwhile
+    // (the payment window is shorter than the time a bank transfer can take) is taken again if an item is still free.
+    async setReceipt(id, fileId, kind) {
+      const o = (await query(`UPDATE orders SET receipt_file_id = $2, receipt_kind = $3, status = 'review' WHERE id = $1 RETURNING user_id, product_id`, [id, fileId, kind]))[0];
+      if (!o || !needsStock(cache.products.get(o.product_id))) return;
+      const other = (await query(`SELECT 1 FROM product_stock s JOIN orders x ON x.id = s.order_id
+        WHERE x.user_id = $1 AND x.id <> $2 AND x.status = 'review' AND s.status = 'reserved' AND s.reserved_until > now() + ($3::int * interval '1 second') LIMIT 1`, [o.user_id, id, STOCK_REVIEW_SHORT_SEC])).length > 0;
+      await api.reserveStock(id, o.product_id, other ? STOCK_REVIEW_SHORT_SEC : STOCK_REVIEW_HOLD_SEC, { exclusive: true });
+    },
     setDelivered: (id, v) => query('UPDATE orders SET delivered = $2 WHERE id = $1', [id, v]),
     recentOrders: (n) => query('SELECT * FROM orders ORDER BY id DESC LIMIT $1', [n]),
     // customer came back to an unpaid order: restart its payment window
@@ -401,39 +772,65 @@ export async function createDb(conn) {
       return (await query('SELECT * FROM orders WHERE public_id = $1', [r.toUpperCase()]))[0] || null;
     },
     // orders still waiting for the customer's payment for longer than ttl are cancelled; returns what was cancelled
-    expireStale: (ttlSec) => query(
-      `UPDATE orders SET status = 'cancelled', note = COALESCE(note || ' · ', '') || 'Vaqt tugadi'
-       WHERE status IN ('pending', 'awaiting_receipt') AND created_at < now() - ($1::int * interval '1 second')
-       RETURNING id, public_id, user_id, product_id, method, amount, currency`, [ttlSec]),
+    // (their reserved stock items go back on sale in the same statement)
+    async expireStale(ttlSec) {
+      const rows = await query(
+        `WITH x AS (
+           UPDATE orders SET status = 'cancelled', note = COALESCE(note || ' · ', '') || 'Vaqt tugadi'
+            WHERE status IN ('pending', 'awaiting_receipt') AND created_at < now() - ($1::int * interval '1 second')
+            RETURNING id, public_id, user_id, product_id, method, amount, currency),
+         r AS (UPDATE product_stock SET status = 'available', order_id = NULL, reserved_until = NULL
+                WHERE order_id IN (SELECT id FROM x) AND status = 'reserved' RETURNING id)
+         SELECT * FROM x`, [ttlSec]);
+      if (rows.length) await touchStock();
+      return rows;
+    },
     async recentCancelled(userId, withinSec = 86400) {
       return (await query(`SELECT id, public_id, product_id FROM orders WHERE user_id = $1 AND status = 'cancelled' AND method = 'card'
         AND created_at > now() - ($2::int * interval '1 second') ORDER BY id DESC LIMIT 1`, [userId, withinSec]))[0] || null;
     },
 
     // Marks an order paid exactly once and pays the referral bonus. Returns { transitioned, bonus, referrerId }.
-    markPaid: (id, chargeId) => tx(async (q) => {
-      const r = await q(`UPDATE orders SET status = 'paid', paid_at = now(), charge_id = COALESCE($2, charge_id) WHERE id = $1 AND status <> 'paid' RETURNING *`, [id, chargeId || null]);
-      if (!r.length) return { transitioned: false, bonus: 0, referrerId: null };
-      const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [id]))[0].b) || 0;
-      const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [r[0].user_id]))[0].referred_by : null;
-      if (r[0].method !== 'grant') await q(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'paid', $2)`, [r[0].user_id, r[0].product_id]);
-      return { transitioned: true, bonus, referrerId, order: r[0] };
-    }),
+    // A stock product's order also turns its reserved item (or, when it lost the reservation, the oldest free one) into 'sold' in the
+    // same transaction. No item left -> everything is rolled back and the call throws an error with code 'NO_STOCK' (core refunds / reports).
+    async markPaid(id, chargeId) {
+      let stocked = false;
+      const r = await tx(async (q) => {
+        const r = await q(`UPDATE orders SET status = 'paid', paid_at = now(), charge_id = COALESCE($2, charge_id) WHERE id = $1 AND status <> 'paid' RETURNING *`, [id, chargeId || null]);
+        if (!r.length) return { transitioned: false, bonus: 0, referrerId: null };
+        if (needsStock(cache.products.get(r[0].product_id))) {
+          stocked = true;
+          if (!(await takeStock(q, id, r[0].product_id))) throw noStock();
+        }
+        const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [id]))[0].b) || 0;
+        const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [r[0].user_id]))[0].referred_by : null;
+        if (r[0].method !== 'grant') await q(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'paid', $2)`, [r[0].user_id, r[0].product_id]);
+        return { transitioned: true, bonus, referrerId, order: r[0] };
+      });
+      if (stocked) await touchStock();
+      return r;
+    },
 
-    // Buy with bot balance: atomic (balance debit + paid order + referral bonus). Errors: 'insufficient' | 'owned'.
+    // Buy with bot balance: atomic (balance debit + paid order + stock item + referral bonus). Errors: 'insufficient' | 'owned' | 'soldout'.
     async payWithBalance(userId, productId, amountUzs) {
-      if (await api.paidOrderFor(userId, productId)) return { error: 'owned' };
+      const repeatable = isRepeatableProduct(productId);
+      if (!repeatable && await api.paidOrderFor(userId, productId)) return { error: 'owned' };
+      const stocked = needsStock(cache.products.get(productId));
       try {
-        return await tx(async (q) => {
-          const o = (await q(`INSERT INTO orders (user_id, product_id, method, amount, currency, status) VALUES ($1,$2,'balance',$3,'UZS','pending') RETURNING *`, [userId, productId, amountUzs]))[0];
+        const r = await tx(async (q) => {
+          const o = (await q(`INSERT INTO orders (user_id, product_id, method, amount, currency, status, repeatable) VALUES ($1,$2,'balance',$3,'UZS','pending',$4) RETURNING *`, [userId, productId, amountUzs, repeatable]))[0];
+          if (stocked && !(await takeStock(q, o.id, productId))) throw noStock();
           await q(`SELECT credit_balance($1, $2, 'purchase', $3, $4)`, [userId, -amountUzs, o.id, `Xarid: ${productId}`]);
           await q(`UPDATE orders SET status = 'paid', paid_at = now() WHERE id = $1`, [o.id]);
           const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [o.id]))[0].b) || 0;
           const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [userId]))[0].referred_by : null;
           await q(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'paid', $2)`, [userId, productId]);
-          return { order: o, bonus, referrerId };
+          return { order: { ...o, status: 'paid' }, bonus, referrerId };
         });
+        if (stocked) await touchStock();
+        return r;
       } catch (e) {
+        if (e.code === 'NO_STOCK') return { error: 'soldout' };
         if (e.code === 'P0001') return { error: 'insufficient' };
         if (e.code === '23505') return { error: 'owned' };
         throw e;
@@ -501,10 +898,10 @@ export async function createDb(conn) {
       const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
       const base = `WITH h AS (
         SELECT 'order' AS kind, o.id, extract(epoch from COALESCE(o.paid_at, o.created_at))::bigint AS ts, p.name AS title, o.method AS sub,
-               o.amount::bigint AS amount, o.currency, o.status, o.public_id AS ref, o.user_id, u.first_name, u.last_name, u.username, FALSE AS paid_real
+               o.amount::bigint AS amount, o.currency, o.status, o.public_id AS ref, o.user_id, u.first_name, u.last_name, u.username, FALSE AS paid_real, o.delivered
           FROM orders o JOIN products p ON p.id = o.product_id JOIN users u ON u.telegram_id = o.user_id WHERE o.method <> 'grant'
         UNION ALL
-        SELECT 'tx', t.id, extract(epoch from t.created_at)::bigint, t.type, COALESCE(t.note, ''), t.delta, t.currency, 'done', NULL, t.user_id, u.first_name, u.last_name, u.username, t.paid_real
+        SELECT 'tx', t.id, extract(epoch from t.created_at)::bigint, t.type, COALESCE(t.note, ''), t.delta, t.currency, 'done', NULL, t.user_id, u.first_name, u.last_name, u.username, t.paid_real, TRUE
           FROM balance_tx t JOIN users u ON u.telegram_id = t.user_id WHERE t.type <> 'purchase'
       )`;
       const sum = (await query(`${base} SELECT count(*) AS total,
@@ -607,6 +1004,7 @@ export async function createDb(conn) {
           count(DISTINCT sid) FILTER (WHERE name = 'product') AS opened, count(DISTINCT sid) FILTER (WHERE name = 'play') AS played,
           count(DISTINCT sid) FILTER (WHERE name = 'buy') AS buy
         FROM events WHERE ${A} AND name IN ('product','play','buy') GROUP BY target`, [since]);
+      const sectionRows = await query(`SELECT target AS id, count(DISTINCT sid) AS sessions FROM events WHERE ${A} AND name = 'section' AND target IN ('plugin','program','ai') GROUP BY target`, [since]);
       const paidBy = await query(`SELECT target AS id, count(*) AS n FROM events WHERE name = 'paid' AND ts >= $1 GROUP BY target`, [since]);
       const botOpens = await query(`SELECT target AS id, count(*) AS n FROM events WHERE src = 'bot' AND name = 'product' AND ts >= $1 GROUP BY target`, [since]);
       const actions = await query(`SELECT name, target, count(*) AS n, count(DISTINCT sid) AS sessions FROM events
@@ -622,7 +1020,9 @@ export async function createDb(conn) {
         funnel: { sessions: num(f.sessions), product: num(f.prod), buy: num(f.buy), payopt: num(f.po), paid: num(f.paid), paid_any: num(f.paid_any) },
         video: { played: num(f.played), played_buy: num(f.played_buy), unplayed: num(f.unplayed), unplayed_buy: num(f.unplayed_buy) },
         screens: n(screens), exits: n(exits), actions: n(actions), searches: n(searches), bot: n(bot), daily: n(daily), entries: n(entries),
-        products: n(products).map((p) => ({ ...p, paid: num(paidBy.find((x) => x.id === p.id)?.n), bot: num(botOpens.find((x) => x.id === p.id)?.n) })),
+        // distinct Mini App sessions that switched to / opened each catalog section (event "section", target plugin | program | ai)
+        sections: ['plugin', 'program', 'ai'].map((id) => ({ id, sessions: num(sectionRows.find((x) => x.id === id)?.sessions) })),
+        products: n(products).map((p) => ({ ...p, section: cache.products.get(p.id)?.section || 'plugin', paid: num(paidBy.find((x) => x.id === p.id)?.n), bot: num(botOpens.find((x) => x.id === p.id)?.n) })),
       };
     },
     // Where the money on a customer's accounts came from. The CURRENT balance is attributed to the most recent credits
@@ -682,10 +1082,11 @@ export async function createDb(conn) {
       const src = (await api.balanceSources([id]))[id] || { uzs: [], stars: [] };
       return { profile, src, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by, lang: user.lang }, orders, tx, refs };
     },
-    async adminOrders({ status = null, limit = 25, offset = 0, q = '' }) {
+    async adminOrders({ status = null, undelivered = false, limit = 25, offset = 0, q = '' }) {
       const conds = [];
       const params = [];
       if (status) { params.push(status); conds.push(`o.status = $${params.length}`); }
+      if (undelivered) conds.push(`o.status = 'paid' AND NOT o.delivered`);   // paid, but the buyer never received it
       const qq = String(q).trim();
       if (qq) {
         const like = `%${qq.toLowerCase().replace(/^@/, '').replace(/[\\%_]/g, (m) => '\\' + m)}%`;
@@ -726,6 +1127,7 @@ export async function createDb(conn) {
   await migrate();
   await reload();
   setInterval(() => reload().catch((e) => console.error('[db reload]', e.message)), 60000).unref();
+  setInterval(() => touchStock(), 15000).unref();   // reservations that ran out show up as available again
   setInterval(() => query(`DELETE FROM events WHERE ts < now() - interval '20 days'`).catch((e) => console.error('[events purge]', e.message)), 6 * 3600 * 1000).unref();
   return api;
 }

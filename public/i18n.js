@@ -1,5 +1,7 @@
 // Mini App texts in three languages (loaded as a classic script before app.js; exposes window.I18N).
 // A function value takes arguments; a missing key falls back to Uzbek.
+// Russian plural form: 1 программа, 2 программы, 5 программ
+const ruPl = (n, one, few, many) => { const a = Math.abs(n) % 100, b = a % 10; return a > 10 && a < 20 ? many : b > 1 && b < 5 ? few : b === 1 ? one : many; };
 window.I18N = {
   uz: {
     name: "O'zbekcha", flag: '🇺🇿', uzs: "so'm", cats: {},
@@ -74,6 +76,26 @@ window.I18N = {
     n_got: (name) => `✓ ${name} - xaridingiz tasdiqlandi`, n_new: (names, more) => `🆕 Yangi plagin: ${names}${more ? '…' : ''}`,
     // boot
     open_in_tg: 'Telegram Mini App', open_in_tg_t: 'Botni Telegramda oching va "Do\'kon" tugmasini bosing.',
+    // catalog sections (plugins / programs / AI subscriptions)
+    sec_plugin: 'Plaginlar', sec_program: 'Dasturlar', sec_ai: 'AI obunalar',
+    sect_plugin: 'Plaginlar', sect_program: 'Dasturlar', sect_ai: 'AI obunalar', sec_aria: "Katalog bo'limlari",
+    sec_loading: (name) => `${name} yuklanmoqda…`, sec_ready: 'Tayyor!',
+    programs_n: (n) => `${n} ta dastur`, ai_n: (n) => `${n} ta obuna`,
+    search_ph_program: 'Dastur yoki kategoriya qidiring…', search_ph_ai: 'AI obuna yoki kategoriya qidiring…',
+    soon_t: 'Tez orada', soon_plugin: "Bu bo'limga yaqinda yangi plaginlar qo'shiladi.", soon_program: "Dasturlar bo'limi tayyorlanmoqda - yaqinda shu yerda bo'ladi.", soon_ai: "AI obunalar tez orada shu yerda paydo bo'ladi.",
+    other_secs: (n) => `Boshqa bo'limlarda ${n} ta natija`,
+    dl_file: 'Fayl', dl_account: 'Akkaunt', dl_link: 'Havola', dl_text: 'Kod',
+    soldout: 'Tugagan', stock_left: (n) => `Qoldi: ${n}`, soldout_btn: 'Tugagan', soldout_s: 'Hozircha zaxira yo\'q', soldout_page: "Hozircha hammasi sotilgan. Zaxira to'ldirilgach shu yerda yana paydo bo'ladi.", soldout_msg: "Afsuski, hozircha tugagan - zaxirada qolmadi",
+    shared_b: 'Hammaga bir xil', buy_again: 'Yana sotib olish',
+    next_program: 'Boshqa dasturlar', next_ai: 'Boshqa AI obunalar', sec_in: (n, sec) => `${sec}: ${n} ta`,
+    // purchased account / link / key
+    my_items: "Ma'lumotlarim", purchase_n: (id) => `Xarid #${id}`, show_item: "Ko'rsatish", hide_item: 'Yashirish', show_pw: "Parolni ko'rsatish", hide_pw: 'Parolni yashirish', open_link: 'Havolani ochish',
+    f_login: 'Login', f_password: 'Parol', f_link: 'Havola', f_text: 'Kod / matn', f_note: 'Izoh', item_instr: "Qo'llanma",
+    item_hide_in: (s) => `${s} soniyadan keyin yashiriladi`, item_hidden: "Xavfsizlik uchun ma'lumotlar yashirildi",
+    item_warn: "Ma'lumotlarni hech kimga bermang. Ular faqat sizniki.", item_unreadable: "Ma'lumotni ochib bo'lmadi. Administratorga yozing - u qo'lda yuboradi.", copy_fail: "Nusxalab bo'lmadi - belgilab nusxalang",
+    sent_chat_i: "Ma'lumotlar bot chatiga yuborildi", paid_wait_i: "To'lov qabul qilindi! Ma'lumotlar tayyorlanmoqda…", paid_late_i: "To'lov o'tdi, ma'lumotlar bot chatida va shu sahifada bo'ladi. Biroz kuting.",
+    paid_bal_i: "Balansdan to'landi! Ma'lumotlar tayyorlanmoqda…", paid_wal_i: "Stars hisobidan to'landi! Ma'lumotlar tayyorlanmoqda…", pay_stars_s_i: "Telegram ichida to'lanadi, ma'lumotlar darhol keladi",
+    n_new_item: (names, more) => `🆕 Yangi mahsulot: ${names}${more ? '…' : ''}`, mine_hint_x: "Mahsulotni bosing - uning sahifasi (yuklab olish yoki ma'lumotlar) ochiladi.", hidden_note: "Bu mahsulot hozir sotuvda emas, lekin xaridingiz saqlanadi - ma'lumotlarga doim kira olasiz.",
   },
 
   en: {
@@ -87,7 +109,7 @@ window.I18N = {
     shorts_head: 'Shorts & adaptive', all: 'All', badge_sample: '▶ SAMPLE', badge_yours: '✓ Yours',
     search_ph: 'Search plugins, AI or category…', search_aria: 'Search', chips_aria: 'Sections',
     no_result: 'Nothing found', no_result_t: 'Try another keyword or category.',
-    catalog: 'Catalog', plugins_n: (n) => `${n} plugins`,
+    catalog: 'Catalog', plugins_n: (n) => `${n} ${n === 1 ? 'plugin' : 'plugins'}`,
     mine: 'My purchases', mine_n: (n) => `${n}`, mine_hint: 'Tap a plugin - its download page opens.',
     mine_empty: 'No purchases yet', mine_empty_t: 'Watch the sample videos in the catalog and pick one.', goto_catalog: 'Go to the catalog',
     user_default: 'User', copy: 'Copy', balance_l: 'BALANCE', stars_l: 'STARS BALANCE', topup_btn: 'Top up',
@@ -121,7 +143,7 @@ window.I18N = {
     ],
     snd_on: 'Turn sound on', aria_pp: 'Pause / play', aria_time: 'Video time', aria_vol: 'Sound', aria_full: 'Fullscreen',
     buy: 'Buy', send_bot: 'Send to bot', download: 'Download', share: 'Share', yours_b: '✓ Yours', more: '…more', less: 'Less',
-    next_plugins: 'More plugins', owned_check: 'Purchased ✓', plugins_in: (n, cat) => `${n} plugins · ${cat}`, sent_chat: 'The file was sent to the bot chat',
+    next_plugins: 'More plugins', owned_check: 'Purchased ✓', plugins_in: (n, cat) => `${n} ${n === 1 ? 'plugin' : 'plugins'} · ${cat}`, sent_chat: 'The file was sent to the bot chat',
     pay_title: (name) => `${name} · payment method`, pay_stars: 'Telegram Stars', pay_stars_s: 'Paid inside Telegram, the file arrives instantly',
     pay_wal: 'From Stars balance', pay_wal_s: (bal) => `Your balance: ${bal} ⭐ · one tap`,
     pay_wal_off: (price, bal, need) => `Price ${price} ⭐, you have ${bal} ⭐. Top up <b class="need">${need} ⭐</b> more`,
@@ -139,6 +161,25 @@ window.I18N = {
     n_stars: (n) => `⭐ +${n} added to your Stars balance`, n_bal: (n) => `💰 +${n} UZS added to your balance`,
     n_got: (name) => `✓ ${name} - your purchase is confirmed`, n_new: (names, more) => `🆕 New plugin: ${names}${more ? '…' : ''}`,
     open_in_tg: 'Telegram Mini App', open_in_tg_t: 'Open the bot in Telegram and tap the "Shop" button.',
+    // catalog sections (plugins / programs / AI subscriptions)
+    sec_plugin: 'Plugins', sec_program: 'Programs', sec_ai: 'AI Subscriptions',
+    sect_plugin: 'Plugins', sect_program: 'Programs', sect_ai: 'AI Subs', sec_aria: 'Catalog sections',
+    sec_loading: (name) => `Loading ${name}…`, sec_ready: 'Ready!',
+    programs_n: (n) => `${n} ${n === 1 ? 'program' : 'programs'}`, ai_n: (n) => `${n} ${n === 1 ? 'subscription' : 'subscriptions'}`,
+    search_ph_program: 'Search programs or category…', search_ph_ai: 'Search AI subscriptions or category…',
+    soon_t: 'Coming soon', soon_plugin: 'New plugins will appear in this section soon.', soon_program: 'The programs section is being prepared - it will be here soon.', soon_ai: 'AI subscriptions will appear here soon.',
+    other_secs: (n) => `${n} ${n === 1 ? 'result' : 'results'} in other sections`,
+    dl_file: 'File', dl_account: 'Account', dl_link: 'Link', dl_text: 'Code',
+    soldout: 'Sold out', stock_left: (n) => `${n} left`, soldout_btn: 'Sold out', soldout_s: 'Out of stock for now', soldout_page: 'Everything is sold for now. It will be back here once restocked.', soldout_msg: 'Sorry, sold out - nothing left in stock',
+    shared_b: 'Same for everyone', buy_again: 'Buy again',
+    next_program: 'More programs', next_ai: 'More AI subscriptions', sec_in: (n, sec) => `${sec}: ${n}`,
+    my_items: 'My details', purchase_n: (id) => `Purchase #${id}`, show_item: 'Show', hide_item: 'Hide', show_pw: 'Show password', hide_pw: 'Hide password', open_link: 'Open link',
+    f_login: 'Login', f_password: 'Password', f_link: 'Link', f_text: 'Code / text', f_note: 'Note', item_instr: 'Instructions',
+    item_hide_in: (s) => `Hides in ${s} s`, item_hidden: 'The details were hidden for your safety',
+    item_warn: 'Do not share these details with anyone. They are yours only.', item_unreadable: 'The details could not be opened. Write to the administrator - they will send them manually.', copy_fail: 'Could not copy - select and copy it by hand',
+    sent_chat_i: 'The details were sent to the bot chat', paid_wait_i: 'Payment received! Preparing your details…', paid_late_i: 'Payment went through, the details will be in the bot chat and on this page. Please wait a moment.',
+    paid_bal_i: 'Paid from balance! Preparing your details…', paid_wal_i: 'Paid from Stars balance! Preparing your details…', pay_stars_s_i: 'Paid inside Telegram, the details arrive instantly',
+    n_new_item: (names, more) => `🆕 New item: ${names}${more ? '…' : ''}`, mine_hint_x: 'Tap an item - its page (download or details) opens.', hidden_note: 'This item is no longer on sale, but your purchase is kept - you can always open your details.',
   },
 
   ru: {
@@ -152,7 +193,7 @@ window.I18N = {
     shorts_head: 'Shorts и адаптивные', all: 'Все', badge_sample: '▶ ДЕМО', badge_yours: '✓ Ваш',
     search_ph: 'Поиск плагинов, AI или категории…', search_aria: 'Поиск', chips_aria: 'Разделы',
     no_result: 'Ничего не найдено', no_result_t: 'Попробуйте другое слово или категорию.',
-    catalog: 'Каталог', plugins_n: (n) => `${n} плагинов`,
+    catalog: 'Каталог', plugins_n: (n) => `${n} ${ruPl(n, 'плагин', 'плагина', 'плагинов')}`,
     mine: 'Мои покупки', mine_n: (n) => `${n}`, mine_hint: 'Нажмите на плагин - откроется страница загрузки.',
     mine_empty: 'Покупок пока нет', mine_empty_t: 'Посмотрите демо-видео в каталоге и выберите плагин.', goto_catalog: 'Перейти в каталог',
     user_default: 'Пользователь', copy: 'Копировать', balance_l: 'БАЛАНС', stars_l: 'СЧЁТ STARS', topup_btn: 'Пополнить',
@@ -186,7 +227,7 @@ window.I18N = {
     ],
     snd_on: 'Включить звук', aria_pp: 'Пауза / воспроизведение', aria_time: 'Время видео', aria_vol: 'Звук', aria_full: 'Полный экран',
     buy: 'Купить', send_bot: 'Отправить в бот', download: 'Скачать', share: 'Поделиться', yours_b: '✓ Ваш', more: '…ещё', less: 'Свернуть',
-    next_plugins: 'Другие плагины', owned_check: 'Куплено ✓', plugins_in: (n, cat) => `${n} плагинов · ${cat}`, sent_chat: 'Файл отправлен в чат с ботом',
+    next_plugins: 'Другие плагины', owned_check: 'Куплено ✓', plugins_in: (n, cat) => `${n} ${ruPl(n, 'плагин', 'плагина', 'плагинов')} · ${cat}`, sent_chat: 'Файл отправлен в чат с ботом',
     pay_title: (name) => `${name} · способ оплаты`, pay_stars: 'Telegram Stars', pay_stars_s: 'Оплата внутри Telegram, файл приходит сразу',
     pay_wal: 'Со счёта Stars', pay_wal_s: (bal) => `Ваш счёт: ${bal} ⭐ · в одно касание`,
     pay_wal_off: (price, bal, need) => `Цена ${price} ⭐, на счёте ${bal} ⭐. Пополните ещё <b class="need">${need} ⭐</b>`,
@@ -204,5 +245,24 @@ window.I18N = {
     n_stars: (n) => `⭐ На ваш счёт Stars зачислено +${n}`, n_bal: (n) => `💰 На ваш баланс зачислено +${n} сум`,
     n_got: (name) => `✓ ${name} - покупка подтверждена`, n_new: (names, more) => `🆕 Новый плагин: ${names}${more ? '…' : ''}`,
     open_in_tg: 'Telegram Mini App', open_in_tg_t: 'Откройте бота в Telegram и нажмите кнопку «Магазин».',
+    // catalog sections (plugins / programs / AI subscriptions)
+    sec_plugin: 'Плагины', sec_program: 'Программы', sec_ai: 'ИИ-подписки',
+    sect_plugin: 'Плагины', sect_program: 'Программы', sect_ai: 'ИИ-подписки', sec_aria: 'Разделы каталога',
+    sec_loading: (name) => `Загружаем: ${name}…`, sec_ready: 'Готово!',
+    programs_n: (n) => `${n} ${ruPl(n, 'программа', 'программы', 'программ')}`, ai_n: (n) => `${n} ${ruPl(n, 'подписка', 'подписки', 'подписок')}`,
+    search_ph_program: 'Поиск программ или категории…', search_ph_ai: 'Поиск ИИ-подписок или категории…',
+    soon_t: 'Скоро', soon_plugin: 'Новые плагины скоро появятся в этом разделе.', soon_program: 'Раздел программ готовится - скоро он будет здесь.', soon_ai: 'ИИ-подписки скоро появятся здесь.',
+    other_secs: (n) => `${ruPl(n, 'Найден', 'Найдено', 'Найдено')} ${n} ${ruPl(n, 'результат', 'результата', 'результатов')} в других разделах`,
+    dl_file: 'Файл', dl_account: 'Аккаунт', dl_link: 'Ссылка', dl_text: 'Код',
+    soldout: 'Закончилось', stock_left: (n) => `Осталось: ${n}`, soldout_btn: 'Закончилось', soldout_s: 'Пока нет в наличии', soldout_page: 'Пока всё продано. Позиция вернётся сюда после пополнения.', soldout_msg: 'Увы, закончилось - в наличии больше нет',
+    shared_b: 'Одинаково для всех', buy_again: 'Купить ещё раз',
+    next_program: 'Другие программы', next_ai: 'Другие ИИ-подписки', sec_in: (n, sec) => `${sec}: ${n}`,
+    my_items: 'Мои данные', purchase_n: (id) => `Покупка #${id}`, show_item: 'Показать', hide_item: 'Скрыть', show_pw: 'Показать пароль', hide_pw: 'Скрыть пароль', open_link: 'Открыть ссылку',
+    f_login: 'Логин', f_password: 'Пароль', f_link: 'Ссылка', f_text: 'Код / текст', f_note: 'Примечание', item_instr: 'Инструкция',
+    item_hide_in: (s) => `Скроется через ${s} с`, item_hidden: 'Данные скрыты для вашей безопасности',
+    item_warn: 'Никому не передавайте эти данные. Они только ваши.', item_unreadable: 'Не удалось открыть данные. Напишите администратору - он отправит их вручную.', copy_fail: 'Не удалось скопировать - выделите и скопируйте вручную',
+    sent_chat_i: 'Данные отправлены в чат с ботом', paid_wait_i: 'Оплата принята! Готовим ваши данные…', paid_late_i: 'Оплата прошла, данные будут в чате с ботом и на этой странице. Подождите немного.',
+    paid_bal_i: 'Оплачено с баланса! Готовим ваши данные…', paid_wal_i: 'Оплачено со счёта Stars! Готовим ваши данные…', pay_stars_s_i: 'Оплата внутри Telegram, данные приходят сразу',
+    n_new_item: (names, more) => `🆕 Новый товар: ${names}${more ? '…' : ''}`, mine_hint_x: 'Нажмите на товар - откроется его страница (загрузка или данные).', hidden_note: 'Этот товар снят с продажи, но ваша покупка сохранена - данные всегда доступны.',
   },
 };

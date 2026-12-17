@@ -8,6 +8,7 @@ import { LIMITS, keyKind, isUploadKey } from './storage.mjs';
 import { serveFile } from './http.mjs';
 import { aspectOf } from './imgsize.mjs';
 import { FORMATS } from './format.mjs';
+import { isSection, SECTION_DELIVERIES, STOCK_MODES, isStockDelivery, isRepeatableSection, cleanItemFields, parseStockText, STOCK_MAX_ENTRIES } from './sections.mjs';
 
 const BASE = '/telegram-plugin';
 const SESSION_TTL = 12 * 3600;
@@ -36,17 +37,26 @@ export function createAdmin({ db, core, tg, env, root }) {
   };
   const cookieOf = (req, name) => (req.headers.cookie || '').split(/;\s*/).map((c) => c.split(/=(.*)/s)).find((c) => c[0] === name)?.[1];
   const isHttps = (req) => (req.headers['x-forwarded-proto'] || '').split(',')[0] === 'https';
-  const clientIp = (req) => (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || 'ip';
+  // The client's address as the platform proxy saw it: the LAST X-Forwarded-For entry (the proxy APPENDS the address it received the request from;
+  // everything to the left of it is whatever the client claimed and may be rotated freely). No proxy header -> the socket address.
+  const clientIp = (req) => { const xs = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean); return xs[xs.length - 1] || req.socket.remoteAddress || 'ip'; };
 
-  // brute-force guard: 5 failures -> 15 min lock per IP
+  // brute-force guard: 5 failures -> 15 min lock per IP; plus a global ceiling (an attacker who controls the address still cannot guess faster than this)
   const fails = new Map();
+  const GLOBAL_FAILS = 40; const LOCK_MS = 15 * 60000;
+  let globalFails = [];
   const locked = (ip) => { const f = fails.get(ip); return f && f.until > Date.now(); };
+  const globalLocked = () => { const from = Date.now() - LOCK_MS; globalFails = globalFails.filter((t) => t > from); return globalFails.length >= GLOBAL_FAILS; };
   function failed(ip) {
     const f = fails.get(ip) || { n: 0, until: 0 };
     f.n += 1;
-    if (f.n >= 5) { f.until = Date.now() + 15 * 60000; f.n = 0; }
+    if (f.n >= 5) { f.until = Date.now() + LOCK_MS; f.n = 0; }
     fails.set(ip, f);
+    globalFails.push(Date.now());
   }
+  // page numbers and ids from the URL: bound them so an absurd value is an empty page / 404, never a database error
+  const pageOf = (url) => Math.min(1_000_000, Math.max(1, int(url.searchParams.get('page')) || 1));
+  const sint = (v) => { const n = Number(v); return Number.isSafeInteger(n) && n > 0 ? n : NaN; };
 
   const secHeaders = {
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
@@ -55,22 +65,24 @@ export function createAdmin({ db, core, tg, env, root }) {
   const send = (res, code, body, headers = {}) => { res.writeHead(code, { ...secHeaders, ...headers }); res.end(body); };
   const json = (res, code, obj, headers = {}) => send(res, code, JSON.stringify(obj), { 'Content-Type': 'application/json; charset=utf-8', ...headers });
 
-  async function readJson(req) {
+  async function readJson(req, limit = 65536) {
     let n = 0;
     const chunks = [];
-    for await (const c of req) { n += c.length; if (n > 65536) throw new Error('too large'); chunks.push(c); }
+    for await (const c of req) { n += c.length; if (n > limit) throw new Error('too large'); chunks.push(c); }
     try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; }
   }
 
   // ---------- product validation ----------
   const text = (v, max) => String(v ?? '').replace(/\r/g, '').trim().slice(0, max);
-  function checkProductFields(b, creating) {
+  // kind = { section, delivery, stockMode } (already resolved by resolveKind)
+  function checkProductFields(b, creating, kind = { section: 'plugin' }) {
     const f = {};
+    const plugin = kind.section === 'plugin';
     const has = (k) => creating || b[k] !== undefined;
     if (has('name')) { f.name = text(b.name, 60); if (f.name.length < 2) return { error: 'Nomi kamida 2 belgidan iborat bo\'lsin' }; }
     if (has('category')) f.category = text(b.category, 30) || 'Boshqa';
     if (has('version')) { f.version = text(b.version, 20) || '1.0.0'; if (!/^[\w.+-]+$/.test(f.version)) return { error: 'Versiya noto\'g\'ri (masalan 1.0.0)' }; }
-    if (has('tagline')) { f.tagline = text(b.tagline, 160); if (!f.tagline) return { error: 'Qisqa tavsif (shior) kiriting' }; }
+    if (has('tagline')) { f.tagline = text(b.tagline, 160); if (!f.tagline && kind.section !== 'ai') return { error: 'Qisqa tavsif (shior) kiriting' }; }
     if (has('description')) f.description = text(b.description, 1200);
     if (has('features')) {
       const arr = Array.isArray(b.features) ? b.features : String(b.features ?? '').split('\n');
@@ -78,7 +90,10 @@ export function createAdmin({ db, core, tg, env, root }) {
     }
     if (has('price_stars')) { const n = int(b.price_stars); if (!(n >= 1 && n <= 100000)) return { error: 'Stars narxi 1-100000 oralig\'ida bo\'lsin' }; f.price_stars = n; }
     if (has('price_uzs')) { const n = int(b.price_uzs); if (!(n >= 1000 && n <= 100000000)) return { error: 'So\'m narxi 1 000 dan 100 000 000 gacha bo\'lsin' }; f.price_uzs = n; }
-    if (has('format')) { const v = b.format === undefined || b.format === '' ? 'adaptive' : String(b.format); if (!FORMATS.includes(v)) return { error: 'Video turi noto\'g\'ri (long / shorts / adaptive)' }; f.format = v; }
+    if (plugin && has('format')) { const v = b.format === undefined || b.format === '' ? 'adaptive' : String(b.format); if (!FORMATS.includes(v)) return { error: 'Video turi noto\'g\'ri (long / shorts / adaptive)' }; f.format = v; }
+    else if (!plugin && creating) f.format = 'adaptive';   // video format is a plugin-only notion
+    if (has('duration')) { const d = String(b.duration ?? '').trim(); if (d.length > 40) return { error: 'Davomiyligi 40 belgidan oshmasin', field: 'duration' }; f.duration = d || null; }
+    if (has('instructions')) { const s = text(b.instructions, 100000); if (s.length > 2000) return { error: 'Ko\'rsatma 2000 belgidan oshmasin', field: 'instructions' }; f.instructions = s || null; }
     if (b.active !== undefined) f.active = !!b.active;
     if (b.sort_order !== undefined && b.sort_order !== '') { const n = int(b.sort_order); if (!(n >= 0 && n <= 9999)) return { error: 'Tartib raqami 0-9999' }; f.sort_order = n; }
     if (b.aspect !== undefined && b.aspect !== '' && b.aspect !== null) {
@@ -94,15 +109,50 @@ export function createAdmin({ db, core, tg, env, root }) {
     poster: (b) => b?.length >= 4 && ((b[0] === 0xff && b[1] === 0xd8) || (b[0] === 0x89 && b[1] === 0x50) || (b[0] === 0x52 && b[1] === 0x49)),
     preview: (b) => b?.length >= 8 && (b.subarray(4, 8).toString() === 'ftyp' || (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3)),
   };
+  // section / delivery / stock mode of the product being saved (body value, else the stored one, else the default of the section)
+  function resolveKind(b, creating, ex) {
+    const given = (k) => b[k] !== undefined && b[k] !== null && b[k] !== '';
+    const section = given('section') ? String(b.section) : creating ? 'plugin' : (isSection(ex.section) ? ex.section : 'plugin');
+    if (!isSection(section)) return { error: 'Bo\'lim noto\'g\'ri (plugin / program / ai)', field: 'section' };
+    const delivery = given('delivery') ? String(b.delivery) : creating ? (section === 'ai' ? '' : 'file') : (ex.delivery || 'file');
+    if (!delivery) return { error: 'Yetkazib berish turini tanlang', field: 'delivery' };
+    if (!SECTION_DELIVERIES[section].includes(delivery)) return { error: 'Bu bo\'lim uchun bunday yetkazib berish turi mumkin emas', field: 'delivery' };
+    const stockBased = isStockDelivery(delivery);
+    const stockMode = !stockBased ? 'unique' : given('stock_mode') ? String(b.stock_mode) : creating ? 'unique' : (ex.stock_mode || 'unique');
+    if (!STOCK_MODES.includes(stockMode)) return { error: 'Rejim noto\'g\'ri (unique / shared)', field: 'stock_mode' };
+    return { section, delivery, stockMode, stockBased };
+  }
+  const uzPlural = (n) => `${n} ta`;
+  // Changing what a product IS is blocked once history depends on it. Returns an error string or ''.
+  async function kindConflict(id, ex, kind) {
+    const sectionChanged = kind.section !== ex.section;
+    const deliveryChanged = kind.delivery !== ex.delivery;
+    const modeChanged = kind.stockBased && isStockDelivery(ex.delivery) && kind.stockMode !== ex.stock_mode;
+    if (!sectionChanged && !deliveryChanged && !modeChanged) return '';
+    const u = await db.productUsage(id);
+    if ((sectionChanged || deliveryChanged) && u.paid) return `Bu mahsulotda ${uzPlural(u.paid)} to'langan buyurtma bor - bo'lim yoki yetkazib berish turini o'zgartirib bo'lmaydi. Yangi mahsulot yarating.`;
+    if (deliveryChanged && u.stock) return `Zaxirada ${uzPlural(u.stock)} element bor - yetkazib berish turini o'zgartirishdan oldin ularni o'chiring.`;
+    if (modeChanged && u.sold) return `${uzPlural(u.sold)} element sotilgan - zaxira rejimini (alohida / hammaga bir xil) o'zgartirib bo'lmaydi.`;
+    if (modeChanged && u.paid && ex.stock_mode === 'shared') return `Bu mahsulot ${uzPlural(u.paid)} marta sotilgan - rejimni o'zgartirib bo'lmaydi (mijozlar ma'lumotni qayta olishi kerak).`;
+    if (modeChanged && u.reserved) return `${uzPlural(u.reserved)} element hozir buyurtma uchun band qilingan - birozdan keyin urinib ko'ring.`;
+    return '';
+  }
+
   // Verifies the files the browser uploaded (right place, right size, right file type) and returns the DB columns to store.
-  async function finalizeFiles(b, creating) {
+  // ctx = { section, delivery, ex }: plugin = package + preview + poster all required on create (as always); program / ai: only the package of a file delivery.
+  async function finalizeFiles(b, creating, ctx = { section: 'plugin', delivery: 'file', ex: null }) {
     const fields = {};
+    const plugin = ctx.section === 'plugin';
+    const exp = ctx.ex && core.product(ctx.ex.id);
+    const hasPkg = !!(exp && (exp.packageFile || exp.remoteKey));
+    const required = { package: ctx.delivery === 'file' && (creating || !hasPkg), preview: plugin && creating, poster: plugin && creating };
+    if (ctx.delivery !== 'file' && b.package_key) return { error: 'Bu yetkazib berish turi uchun ZIP fayl kerak emas', field: 'package_key' };
     // only the offending upload is discarded; the other uploaded files stay so the admin can retry with a corrected one
     const fail = async (error, badKey, field) => { if (badKey && isUploadKey(badKey)) await core.storage.remove(badKey); return { error, field }; };
     const kinds = [['package', 'package_key'], ['preview', 'preview_key'], ['poster', 'poster_key']];
     for (const [kind, prop] of kinds) {
       const key = b[prop];
-      if (!key) { if (creating) return fail(`${{ package: 'Plagin ZIP fayli', preview: 'Namuna video', poster: 'Poster rasm' }[kind]} yuklanmagan`); continue; }
+      if (!key) { if (required[kind]) return fail(`${{ package: plugin ? 'Plagin ZIP fayli' : 'Dastur ZIP fayli', preview: 'Namuna video', poster: 'Poster rasm' }[kind]} yuklanmagan`); continue; }
       if (!isUploadKey(key) || keyKind(key) !== kind) return fail('Fayl kaliti noto\'g\'ri');
       const head = await core.storage.head(key);
       if (!head || !(head.size > 0)) return fail('Fayl omborda topilmadi - qaytadan yuklang', null, prop);
@@ -176,9 +226,11 @@ export function createAdmin({ db, core, tg, env, root }) {
   async function api(req, res, url) {
     const route = `${req.method} ${url.pathname.slice(BASE.length + 4)}`; // strip "/telegram-plugin/api"
     const ip = clientIp(req);
+    // ids in the path are bigint columns: anything beyond 15 digits cannot exist (and would only make the database throw)
+    if (/\/\d{16,}(\/|$)/.test(url.pathname)) return json(res, 404, { error: 'Topilmadi' });
 
     if (route === 'POST /login') {
-      if (locked(ip)) return json(res, 429, { error: 'Ko\'p urinish. 15 daqiqadan keyin qayta urinib ko\'ring.' });
+      if (locked(ip) || globalLocked()) return json(res, 429, { error: 'Ko\'p urinish. 15 daqiqadan keyin qayta urinib ko\'ring.' });
       const b = await readJson(req);
       const ok = safeEq(String(b.login || ''), login) & safeEq(String(b.password || ''), password);
       if (!ok) { failed(ip); await new Promise((r) => setTimeout(r, 600)); return json(res, 401, { error: 'Login yoki parol noto\'g\'ri' }); }
@@ -191,12 +243,28 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (req.method !== 'GET' && req.headers['x-admin'] !== '1') return json(res, 403, { error: 'csrf' });
 
     if (route === 'POST /logout') return json(res, 200, { ok: true }, { 'Set-Cookie': `tp_admin=; HttpOnly; SameSite=Strict; Path=${BASE}; Max-Age=0` });
-    if (route === 'GET /me') return json(res, 200, { ok: true, publicUrl: core.publicUrl(), storage: core.storage.mode, ephemeral: core.storage.mode === 'local' && !!env.RENDER });
+    if (route === 'GET /me') return json(res, 200, { ok: true, publicUrl: core.publicUrl(), storage: core.storage.mode, ephemeral: core.storage.mode === 'local' && !!env.RENDER, stockKey: { configured: db.sealer.configured, weak: db.sealer.weak, ...(await db.stockHealth()) } });
+    // seals stock that was added before STOCK_KEY existed (counts only in the answer and the log, never values)
+    if (route === 'POST /stock/seal') {
+      if (!db.sealer.configured) return json(res, 409, { error: 'STOCK_KEY sozlanmagan - avval serverda STOCK_KEY ni kiriting' });
+      if (db.sealer.weak) return json(res, 409, { error: 'STOCK_KEY juda qisqa (16 belgidan kam) - 32+ tasodifiy belgi qo\'ying, so\'ng shifrlang' });
+      const r = await db.sealPlainStock();
+      console.log('[stock] seal', `rows=${r.sealed} shared=${r.shared}`);
+      return json(res, 200, { ok: true, ...r, ...(await db.stockHealth()) });
+    }
 
-    if (route === 'GET /dashboard') return json(res, 200, await db.adminDashboard());
+    if (route === 'GET /dashboard') {
+      const d = await db.adminDashboard();
+      const all = core.allProducts();
+      d.stats.lowStock = all.filter((p) => p.active && p.stockBased && p.stockMode === 'unique' && p.stock.available <= 2)
+        .map((p) => ({ id: p.id, name: p.name, available: p.stock.available })).sort((a, b) => a.available - b.available || a.name.localeCompare(b.name));
+      d.stats.sections = { plugin: 0, program: 0, ai: 0 };
+      for (const p of all) if (p.listed) d.stats.sections[p.section] += 1;
+      return json(res, 200, d);
+    }
 
     if (route === 'GET /users') {
-      const page = Math.max(1, int(url.searchParams.get('page')) || 1);
+      const page = pageOf(url);
       return json(res, 200, { ...(await db.adminUsers({ q: url.searchParams.get('q') || '', limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
     }
     let m = /^GET \/users\/(\d+)$/.exec(route);
@@ -205,6 +273,7 @@ export function createAdmin({ db, core, tg, env, root }) {
     m = /^POST \/users\/(\d+)\/topup-refund$/.exec(route);
     if (m) {
       const b = await readJson(req);
+      if (!Number.isSafeInteger(Number(b.tx))) return json(res, 400, { error: 'To\'ldirish ID si noto\'g\'ri' });
       const r = await db.reverseTopup(Number(b.tx), Number(m[1]));
       if (r.error === 'notfound') return json(res, 404, { error: 'To\'ldirish topilmadi' });
       if (r.error === 'done') return json(res, 409, { error: 'Bu to\'ldirish allaqachon qaytarilgan' });
@@ -239,16 +308,17 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (m[2] === 'block') { await db.setBlocked(uid, !!b.blocked); return json(res, 200, { ok: true }); }
       const p = core.product(String(b.product));
       if (!p) return json(res, 400, { error: 'Mahsulot topilmadi' });
-      if (await db.paidOrderFor(uid, p.id)) return json(res, 409, { error: 'Foydalanuvchida bu plagin allaqachon bor' });
+      if (!isRepeatableSection(p.section) && await db.paidOrderFor(uid, p.id)) return json(res, 409, { error: 'Foydalanuvchida bu mahsulot allaqachon bor' });
       const id = await db.createOrder(uid, p.id, 'grant', 0, 'XTR', 'pending');
-      const o = await core.completeOrder(id, null);
+      let o;
+      try { o = await core.completeOrder(id, null); } catch (e) { if (e.code === 'NO_STOCK') return json(res, 409, { error: 'Zaxira tugagan' }); throw e; }
       return json(res, 200, { ok: true, orderId: id, delivered: !!o?.delivered });
     }
 
     if (route === 'GET /orders') {
       const st = url.searchParams.get('status');
-      const page = Math.max(1, int(url.searchParams.get('page')) || 1);
-      return json(res, 200, { ...(await db.adminOrders({ status: STATUSES.includes(st) ? st : null, q: url.searchParams.get('q') || '', limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
+      const page = pageOf(url);
+      return json(res, 200, { ...(await db.adminOrders({ status: STATUSES.includes(st) ? st : null, undelivered: url.searchParams.get('undelivered') === '1', q: url.searchParams.get('q') || '', limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
     }
     // ---------- promo codes ----------
     if (route === 'GET /promos') return json(res, 200, { promos: await db.listPromos() });
@@ -273,7 +343,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       const starts_at = date(b.starts_at), expires_at = date(b.expires_at);
       if (starts_at === undefined || expires_at === undefined) return json(res, 400, { error: 'Sana noto\'g\'ri', field: 'expires_at' });
       if (starts_at && expires_at && expires_at <= starts_at) return json(res, 400, { error: 'Tugash sanasi boshlanishdan keyin bo\'lsin', field: 'expires_at' });
-      const r = await db.savePromo(b.id ? Number(b.id) : null, { code, stars, uzs, max_uses, audience, allowed_ids, starts_at, expires_at, active: b.active !== false, note: String(b.note || '').slice(0, 200) });
+      const r = await db.savePromo(b.id ? sint(b.id) || -1 : null, { code, stars, uzs, max_uses, audience, allowed_ids, starts_at, expires_at, active: b.active !== false, note: String(b.note || '').slice(0, 200) });
       if (r.error === 'exists') return json(res, 409, { error: 'Bu kod allaqachon mavjud', field: 'code' });
       if (r.error) return json(res, 404, { error: 'Promokod topilmadi' });
       return json(res, 200, { ok: true, promo: r.promo });
@@ -283,7 +353,7 @@ export function createAdmin({ db, core, tg, env, root }) {
 
     if (route === 'GET /analytics') return json(res, 200, await db.analytics(int(url.searchParams.get('days')) || 7));
     if (route === 'GET /payments') {
-      const page = Math.max(1, int(url.searchParams.get('page')) || 1);
+      const page = pageOf(url);
       const type = url.searchParams.get('type') || '', cur = url.searchParams.get('cur') || '';
       return json(res, 200, { ...(await db.adminPayments({ type, cur, q: url.searchParams.get('q') || '', limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
     }
@@ -295,22 +365,35 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (act === 'approve') {
         if (o.status !== 'review') return json(res, 409, { error: `Holat: ${o.status}` });
         try { await core.completeOrder(o.id, null); } catch (e) {
-          if (e.code === '23505') { await db.setStatus(o.id, 'rejected'); return json(res, 409, { error: 'Foydalanuvchida bu plagin allaqachon bor - rad etildi' }); }
+          if (e.code === 'NO_STOCK') return json(res, 409, { error: 'Zaxira tugagan' });
+          if (e.code === '23505') {
+            // paid, but the customer already owns it: the order is closed, the customer and the admins are told (the money is returned by hand)
+            await core.onDuplicateOwned(o.id);
+            return json(res, 409, { error: 'Foydalanuvchida bu mahsulot allaqachon bor - buyurtma rad etildi, mijozga xabar yuborildi. Pulni qo\'lda qaytaring.', refresh: true });
+          }
           throw e;
         }
         return json(res, 200, { ok: true });
       }
       if (act === 'reject') {
         if (o.status !== 'review') return json(res, 409, { error: `Holat: ${o.status}` });
+        // a Stars order parked in review (refund failed after the item ran out) has no receipt to reject: refund it or approve it after restocking
+        if (o.method === 'stars') return json(res, 409, { error: 'Stars buyurtmasida chek yo\'q - uni rad etib bo\'lmaydi. Stars ni qaytaring yoki zaxira qo\'shib tasdiqlang.' });
         await db.setStatus(o.id, 'awaiting_receipt');
         await core.tgSafe('sendMessage', { chat_id: o.user_id, parse_mode: 'HTML', text: tr(await core.langOf(o.user_id)).receipt_rejected(o.id) });
         return json(res, 200, { ok: true });
       }
       if (act === 'refund') {
-        if (o.status !== 'paid' || o.method !== 'stars' || !o.charge_id) return json(res, 409, { error: 'Faqat to\'langan Stars buyurtmasini qaytarish mumkin' });
+        // paid Stars orders, and Stars orders parked in review after the automatic refund failed (the item had run out)
+        const parked = o.status === 'review' && o.method === 'stars' && !!o.charge_id;
+        if (!parked && (o.status !== 'paid' || o.method !== 'stars' || !o.charge_id)) return json(res, 409, { error: 'Faqat to\'langan Stars buyurtmasini qaytarish mumkin' });
         const r = await core.tgSafe('refundStarPayment', { user_id: o.user_id, telegram_payment_charge_id: o.charge_id });
         if (!r) return json(res, 502, { error: 'Telegram qaytarishni rad etdi' });
-        await db.setStatus(o.id, 'refunded');
+        if (parked) {
+          await db.markRefunded(o.id, o.charge_id, 'Qo\'lda qaytarildi (zaxira tugagan)');
+          const p = core.product(o.product_id);
+          await core.tgSafe('sendMessage', { chat_id: o.user_id, parse_mode: 'HTML', text: tr(await core.langOf(o.user_id)).nostock_refund(p ? p.name : o.product_id, o.public_id, o.amount) });
+        } else await db.setStatus(o.id, 'refunded');
         return json(res, 200, { ok: true });
       }
       if (o.status !== 'paid') return json(res, 409, { error: 'Buyurtma to\'lanmagan' });
@@ -338,6 +421,9 @@ export function createAdmin({ db, core, tg, env, root }) {
         price_stars: p.price_stars, price_uzs: p.price_uzs, active: p.active, available: p.available, hasPreview: p.hasPreview,
         hasPackage: !!(p.packageFile || p.remoteKey), size: p.size, sha256: p.sha256, fileName: p.fileName, custom: p.custom, sort_order: p.sort_order,
         mediaVer: p.mediaVer, aspect: p.aspect, format: p.format, previewSize: p.previewSize, sales: sales.get(p.id) || { n: 0, uzs: 0, stars: 0 },
+        // sections / stock (never the shared payload or any item content)
+        section: p.section, delivery: p.delivery, stock_mode: p.stockMode, duration: p.duration, instructions: p.instructions, has_shared: p.hasShared,
+        shared_state: p.stockBased ? db.sharedState(p.id) : 'none', unreadable: p.unreadable, stock: p.stock, soldOut: p.soldOut, listed: p.listed, hasCover: p.hasCover,
       })));
     }
     if (route === 'GET /upload/info') {
@@ -366,8 +452,8 @@ export function createAdmin({ db, core, tg, env, root }) {
     m = /^GET \/media\/([a-z0-9-]+)\.(mp4|jpg)$/.exec(route);
     if (m) {
       const p = core.product(m[1]);
-      if (!p || !p.hasPreview) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain' });
       const isVideo = m[2] === 'mp4';
+      if (!p || !(isVideo ? p.hasPreview : p.hasCover)) return send(res, 404, 'Not found', { 'Content-Type': 'text/plain' });
       const type = isVideo ? 'video/mp4' : 'image/jpeg';
       const local = isVideo ? p.previewFile : p.posterFile;
       if (local) return serveFile(req, res, local, { type, cache: 'private, max-age=300' });
@@ -377,6 +463,46 @@ export function createAdmin({ db, core, tg, env, root }) {
       await core.storage.pipeTo(req, res, key, { type });
       return;
     }
+    // ---------- stock manager (account / link / text items of a product) ----------
+    m = /^GET \/products\/([a-z0-9-]+)\/stock$/.exec(route);
+    if (m) {
+      const p = core.product(m[1]);
+      if (!p) return json(res, 404, { error: 'Mahsulot topilmadi' });
+      if (!p.stockBased) return json(res, 400, { error: 'Bu mahsulotda zaxira yo\'q (fayl bilan yetkaziladi)' });
+      const st = url.searchParams.get('status');
+      const page = pageOf(url);
+      return json(res, 200, await db.listStock(p.id, { status: ['available', 'reserved', 'sold'].includes(st) ? st : 'all', page, per: 25 }));
+    }
+    m = /^POST \/products\/([a-z0-9-]+)\/stock$/.exec(route);
+    if (m) {
+      const p = core.product(m[1]);
+      if (!p) return json(res, 404, { error: 'Mahsulot topilmadi' });
+      if (!p.stockBased || p.stockMode !== 'unique') return json(res, 409, { error: 'Zaxira faqat "har biriga alohida" rejimidagi akkaunt / havola / matn mahsulotlariga qo\'shiladi' });
+      let b;
+      try { b = await readJson(req, 4 * 1024 * 1024); } catch { return json(res, 413, { error: 'Matn juda katta (bir martada 500 tagacha yozuv)' }); }
+      const txt = String(b.text ?? '');
+      if (!txt.trim()) return json(res, 400, { error: 'Zaxira matnini kiriting', field: 'text' });
+      const parsed = parseStockText(txt, p.delivery);
+      if (parsed.truncated) return json(res, 400, { error: `Bir martada ko'pi bilan ${STOCK_MAX_ENTRIES} ta yozuv qo'shish mumkin - matnni bo'lib yuboring`, field: 'text' });
+      const r = parsed.items.length ? await db.addStock(p.id, parsed.items) : { added: 0, duplicates: 0 };
+      console.log('[stock] add', p.id, `added=${r.added} duplicates=${r.duplicates} invalid=${parsed.invalid.length}`);   // counts only, never values
+      return json(res, 200, { ok: true, added: r.added, duplicates: r.duplicates, invalid: parsed.invalid });
+    }
+    m = /^POST \/products\/([a-z0-9-]+)\/stock\/(\d+)\/delete$/.exec(route);
+    if (m) {
+      if (!db.getProduct(m[1])) return json(res, 404, { error: 'Mahsulot topilmadi' });
+      if (!sint(m[2])) return json(res, 404, { error: 'Element topilmadi' });
+      return (await db.deleteStock(m[1], sint(m[2]))) ? json(res, 200, { ok: true }) : json(res, 409, { error: 'Bu element topilmadi yoki sotilgan / band qilingan - o\'chirib bo\'lmaydi' });
+    }
+    m = /^POST \/products\/([a-z0-9-]+)\/stock\/(\d+)\/reveal$/.exec(route);
+    if (m) {
+      const r = sint(m[2]) ? await db.revealStock(m[1], sint(m[2])) : { found: false };
+      if (!r.found) return json(res, 404, { error: 'Element topilmadi' });
+      console.log('[stock] reveal', m[1], m[2]);   // audit trail: who / what, never the values
+      if (!r.fields) return json(res, 409, { error: 'Kalit mos kelmadi - element ochilmadi (STOCK_KEY tekshiring)', code: 'unreadable' });
+      return json(res, 200, { ok: true, fields: r.fields });
+    }
+
     if (route === 'POST /products' || /^POST \/products\/[a-z0-9-]+$/.test(route)) {
       const b = await readJson(req);
       const creating = route === 'POST /products';
@@ -386,15 +512,35 @@ export function createAdmin({ db, core, tg, env, root }) {
         if (!/^[a-z0-9][a-z0-9-]{2,39}$/.test(id)) return json(res, 400, { error: 'ID: 3-40 belgi, faqat kichik lotin harflari, raqam va "-"' });
         if (existing) return json(res, 409, { error: 'Bu ID band, boshqasini tanlang' });
       } else if (!existing) return json(res, 404, { error: 'Mahsulot topilmadi' });
-      const v = checkProductFields(b, creating);
-      if (v.error) return json(res, 400, { error: v.error });
-      const files = await finalizeFiles(b, creating);
+      const kind = resolveKind(b, creating, existing || {});
+      if (kind.error) return json(res, 400, { error: kind.error, field: kind.field });
+      if (!creating) { const why = await kindConflict(id, existing, kind); if (why) return json(res, 409, { error: why }); }
+      const v = checkProductFields(b, creating, kind);
+      if (v.error) return json(res, 400, { error: v.error, ...(v.field ? { field: v.field } : {}) });
+      // shared payload (same link / text / account for every buyer): undefined = keep, null = drop, object = replace
+      let shared;
+      if (kind.stockBased && kind.stockMode === 'shared') {
+        if (b.shared !== undefined && b.shared !== null) {
+          const c = cleanItemFields(kind.delivery, b.shared);
+          if (c.error) return json(res, 400, { error: c.error, field: `shared.${c.field}` });
+          shared = c.fields;
+        } else if (creating || kind.delivery !== existing.delivery || existing.stock_mode !== 'shared' || !existing.shared_data) {
+          return json(res, 400, { error: 'Hamma uchun bir xil ma\'lumotni kiriting', field: 'shared' });
+        }
+      } else if (!creating && existing.shared_data) shared = null;
+      const files = await finalizeFiles(b, creating, { section: kind.section, delivery: kind.delivery, ex: existing });
       if (files.error) return json(res, 400, { error: files.error, field: files.field });
-      if (creating) await db.createProduct({ id, active: true, ...files.fields, ...v.fields });
-      else await db.updateProduct(id, { ...files.fields, ...v.fields });
+      const kindFields = { section: kind.section, delivery: kind.delivery, stock_mode: kind.stockMode };
+      // optional media of programs / AI products can be removed again
+      if (kind.section !== 'plugin' && !creating) {
+        if (b.clear_preview && !files.fields.preview_key) Object.assign(files.fields, { preview_key: null, preview_size: null });
+        if (b.clear_poster && !files.fields.poster_key) Object.assign(files.fields, { poster_key: null });
+      }
+      if (creating) await db.createProduct({ id, active: true, ...files.fields, ...v.fields, ...kindFields, ...(shared ? { shared } : {}) });
+      else await db.updateProduct(id, { ...files.fields, ...v.fields, ...kindFields, ...(shared !== undefined ? { shared } : {}) });
       // uploaded files that were replaced are no longer needed (legacy seed files are never deleted)
       for (const col of ['pkg_key', 'preview_key', 'poster_key']) {
-        if (files.fields[col] && existing?.[col] && existing[col] !== files.fields[col]) await core.storage.remove(existing[col]);
+        if (files.fields[col] !== undefined && existing?.[col] && existing[col] !== files.fields[col]) await core.storage.remove(existing[col]);
       }
       return json(res, 200, { ok: true, id });
     }
@@ -405,7 +551,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       const r = await db.deleteProduct(m[1]);
       if (r.error) {
         const why = [r.sold ? `${r.sold} ta to'langan/qaytarilgan buyurtma` : '', r.waiting ? `${r.waiting} ta chek tekshiruvi kutilmoqda` : ''].filter(Boolean).join(' va ');
-        return json(res, 409, { error: `Bu mahsulotni o'chirib bo'lmaydi${why ? `: ${why} bor` : ''}. Mijozlar sotib olgan faylni qayta yuklab olishi uchun u saqlanadi. "Sotuvda" kalitini o'chirib yashiring.` });
+        return json(res, 409, { error: `Bu mahsulotni o'chirib bo'lmaydi${why ? `: ${why} bor` : ''}. Mijozlar sotib olgan mahsulotni qayta olishi uchun u saqlanadi. "Sotuvda" kalitini o'chirib yashiring.` });
       }
       for (const k of [p.pkg_key, p.preview_key, p.poster_key]) if (k) await core.storage.remove(k);
       return json(res, 200, { ok: true });
