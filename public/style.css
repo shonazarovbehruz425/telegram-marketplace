@@ -512,6 +512,23 @@ html.lite .yt-thumb .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.
 .sh.lg .txt{padding:8px 10px}.sh.lg .txt b{font-size:13.5px;line-height:17px;-webkit-line-clamp:1}.sh.lg .txt span{font-size:11px;margin-top:2px}
 .mq-static{display:flex;gap:12px;margin:0 -16px 8px;padding:2px 16px 10px;overflow-x:auto;scrollbar-width:none}.mq-static::-webkit-scrollbar{display:none}.mq-static .sh.lg{margin-right:0}
 
+/* "Long videolar" chip: YouTube-style vertical feed */
+.ytf-list{display:flex;flex-direction:column;gap:22px;padding-bottom:8px}
+.ytf{cursor:pointer;animation:cardIn .42s cubic-bezier(.2,.8,.2,1) backwards;animation-delay:calc(var(--i,0) * 45ms);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.ytf-cv{position:relative;aspect-ratio:16/9;border:2px solid var(--ink);border-radius:20px;overflow:hidden;background:#111;box-shadow:4px 4px 0 var(--ink);margin-bottom:12px;transition:transform .15s ease}
+.ytf:active .ytf-cv{transform:scale(.985)}
+.ytf-cv[style*="--h1"]{background:linear-gradient(135deg,hsl(var(--h1) 82% 70%),hsl(var(--h2) 78% 58%))}
+.ytf-cv .bgb{position:absolute;inset:-14px;background:center/cover no-repeat;filter:blur(16px) brightness(.72) saturate(1.2)}
+html.lite .ytf-cv .bgb{filter:brightness(.72) saturate(1.2);transform:scale(1.15);opacity:.9}
+.ytf-cv .ph{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .35s ease}
+.ytf-cv .ph.ld{opacity:1}
+.ytf-cv video{position:absolute;inset:0;z-index:1;width:100%;height:100%;object-fit:contain;display:block;opacity:0;transition:opacity .28s ease}
+.ytf-cv.playing:not(.loading) video{opacity:1}
+.ytf-cv.playing .yt-play{opacity:0;transform:translate(-50%,-50%) scale(.7)}
+.ytf-cv.loading::before{content:"";position:absolute;z-index:4;left:0;right:0;top:0;height:4px;background:linear-gradient(90deg,transparent,var(--yellow),transparent);background-size:200% 100%;animation:sh 1s infinite}
+.ytf-cv .yt-badge.mono{font-family:var(--f-mono,var(--f-body));font-size:11px}
+.ytf .ytf-tl{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+
 
 /* shrinking pinned vertical player */
 .sheet-body{overflow-anchor:none}

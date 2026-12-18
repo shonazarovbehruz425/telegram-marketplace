@@ -225,9 +225,23 @@ function longRows(items) {
   };
   return `${head}<div class="mq">${rows.filter((r) => r.length).map((r, n) => track(r, n)).join('')}</div>`;
 }
-function listHtml(items, sec = state.sec) {
+// "Long videolar" chip: a YouTube-style vertical feed - full-width 16:9 cover, then avatar + title + details underneath
+function ytfCard(p, i = 0) {
+  const nopic = !p.poster;
+  return `<article class="ytf" data-open="${esc(p.id)}" style="--i:${Math.min(i, 8)}">
+    <div class="ytf-cv"${p.video ? ` data-vid="${esc(p.video)}"` : ''}${nopic ? ` style="${xGrad(p)}"` : ''}>
+      ${nopic ? genCover(p) : `<span class="bgb" style="background-image:url('${esc(p.poster)}')"></span><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">`}
+      ${p.video ? `<span class="yt-play">${ic('play')}</span>` : ''}
+      <span class="yt-badge l mono">${p.aspect ? aspectText(p.aspect) : '16:9'}</span>
+      ${p.owned ? `<span class="yt-badge r mint">${_t('badge_yours')}</span>` : `<span class="yt-badge r tnum">${STAR} ${fmt(p.price_stars)}</span>`}
+    </div>
+    <div class="yt-meta">${avatar(p)}<div class="yt-txt"><h3>${esc(p.name)}</h3><p>Plugin Market · ${esc(catL(p.category))}${p.version ? ` · v${esc(p.version)}` : ''}</p>${p.tagline ? `<p class="ytf-tl">${esc(p.tagline)}</p>` : ''}</div></div>
+  </article>`;
+}
+function listHtml(items, sec = state.sec, cat = state.cat) {
   if (!items.length) return inSec(sec).length ? noResult() + otherHint(sec) : soonBox(sec);
   if (sec !== 'plugin') return `<div class="shorts xg">${items.map(xcCard).join('')}</div>`;
+  if (cat === 'kind:long') return `<div class="ytf-list">${items.map(ytfCard).join('')}</div>`;
   const longs = items.filter((p) => kindOf(p) === 'long');
   const rest = items.filter((p) => kindOf(p) !== 'long');
   return `${longs.length ? longRows(longs) : ''}${rest.length ? `${longs.length ? `<div class="mq-h"><b>${_t('shorts_head')}</b></div>` : ''}<div class="shorts">${rest.map(shortsCard).join('')}</div>` : ''}`;
@@ -283,7 +297,7 @@ function mqTick(t) {
 window.__mq = { rows: mqRows, tick: (t) => mqTick(t) };   // handle for automated checks (drives the drift with fake frame times)
 const secCount = (sec, n) => _t(sec === 'plugin' ? 'plugins_n' : sec === 'program' ? 'programs_n' : 'ai_n', n);
 // everything under the search field that belongs to ONE section (chips + cards); built detached for the robot transition
-const secBodyHtml = (sec, cat = state.cat) => `${chipsBar(sec, cat)}<div id="plist">${listHtml(filtered(sec, cat), sec)}</div>`;
+const secBodyHtml = (sec, cat = state.cat) => `${chipsBar(sec, cat)}<div id="plist">${listHtml(filtered(sec, cat), sec, cat)}</div>`;
 // the heading + the section tabs live outside <main> (see renderSecTabs)
 const viewCatalog = () => `${searchBar()}<div class="secbody" id="secbody">${secBodyHtml(state.sec, state.cat)}</div>`;
 // ---------- Xaridlarim: the same 3 tabs as the catalog (instant switch, no robot: everything is already loaded) ----------
@@ -582,7 +596,7 @@ function startPreview(card) {
   pvIO = new IntersectionObserver(([e]) => { if (!e.isIntersecting || e.intersectionRatio < 0.2) stopPreview(); }, { threshold: [0, 0.2] });
   pvIO.observe(card);
 }
-const PV = '.sh[data-vid],.xc-cv[data-vid]';   // cards that have a preview video (plugins always, programs / AI only when the admin uploaded one)
+const PV = '.sh[data-vid],.xc-cv[data-vid],.ytf-cv[data-vid]';   // cards that have a preview video (plugins always, programs / AI only when the admin uploaded one)
 document.addEventListener('pointerdown', (e) => { const c = e.target.closest(PV); if (c) startPreview(c); }, { passive: true });
 
 // YouTube-style autoplay: the card nearest the middle of the visible area plays (muted), the rest stay still
@@ -591,7 +605,7 @@ function pickAutoplay() {
   if (state.tab !== 'catalog' || state.open || document.hidden || !$('#pay')?.hidden || !$('#plist')) return stopPreview();
   const top = 64, bottom = innerHeight - 96, mid = (top + bottom) / 2;   // the sticky header and the floating dock hide the edges
   let best = null, bd = 1e9;
-  for (const c of document.querySelectorAll('#plist .sh[data-vid],#plist .xc-cv[data-vid]')) {
+  for (const c of document.querySelectorAll('#plist .sh[data-vid],#plist .xc-cv[data-vid],#plist .ytf-cv[data-vid]')) {
     const r = c.getBoundingClientRect();
     const vis = Math.min(r.bottom, bottom) - Math.max(r.top, top);
     if (vis < Math.min(r.height * 0.7, (bottom - top) * 0.6)) continue;
