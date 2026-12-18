@@ -286,15 +286,59 @@ const secCount = (sec, n) => _t(sec === 'plugin' ? 'plugins_n' : sec === 'progra
 const secBodyHtml = (sec, cat = state.cat) => `${chipsBar(sec, cat)}<div id="plist">${listHtml(filtered(sec, cat), sec)}</div>`;
 // the heading + the section tabs live outside <main> (see renderSecTabs)
 const viewCatalog = () => `${searchBar()}<div class="secbody" id="secbody">${secBodyHtml(state.sec, state.cat)}</div>`;
+// ---------- Xaridlarim: the same 3 tabs as the catalog (instant switch, no robot: everything is already loaded) ----------
+const ownedIn = (sec) => owned().filter((p) => secOf(p) === sec);
+// the open tab: the one the customer picked (or that the last purchase belongs to), else the first section with purchases
+const mineSec = () => (SECS.includes(state.msec) ? state.msec : SECS.find((s) => ownedIn(s).length) || 'plugin');
+const mineTabsHtml = (cur) => `<div class="mine-tabs"><div class="sectabs" role="tablist" aria-label="${esc(_t('sec_aria'))}" style="--i:${SECS.indexOf(cur)};--acc:${SEC_TINT[cur]}"><i class="st-ind"></i>${SECS.map((s) => `<button role="tab" data-msec="${s}" class="st-${s}${s === cur ? ' on' : ''}" aria-selected="${s === cur}"><span class="st-i">${ic(SEC_ICON[s])}</span><span class="st-l">${esc(_t('sect_' + s))}</span><em class="st-n tnum">${ownedIn(s).length}</em></button>`).join('')}</div></div>`;
+const mrThumb = (p) => { const h1 = hue(p.id + p.name), h2 = (h1 + 52) % 360;
+  return `<button class="mr-cv" data-open="${esc(p.id)}" style="--h1:${h1};--h2:${h2}" aria-label="${esc(p.name)}">${p.poster ? `<img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">` : `<b>${esc(initialOf(p.name))}</b>`}</button>`; };
+const mrMeta = (p) => [p.duration ? `${ic('clock', 'sm')}${esc(p.duration)}` : '', esc(_t(DL_KEY[p.delivery] || 'dl_file'))].filter(Boolean).join(' · ');
+const showBtn = (orderId) => `<button class="btn-ink btn-sm it-show" data-reveal="${orderId}">${ic('eye', 'sm')}<span>${esc(_t('show_item'))}</span></button>`;
+// one purchased program / AI product: a compact row with its action right there (download, or reveal the account / link / key)
+function mineRow(p, i = 0) {
+  const st = `style="--i:${Math.min(i, 10)}"`;
+  const name = `<div class="it-t" data-open="${esc(p.id)}"><b>${esc(p.name)}</b><small>${mrMeta(p)}</small></div>`;
+  if (!stockBased(p)) return `<article class="card glass mrow" ${st}><div class="it-top">${mrThumb(p)}${name}<button class="btn-mint btn-sm" data-dl="${p.orderId}">${ic('down', 'sm')}<span>${esc(_t('download'))}</span></button></div></article>`;
+  const list = purchasesOf(p);
+  if (list.length <= 1) {
+    const o = list[0] || { orderId: p.orderId, ts: 0 };
+    const sub = o.ts ? `${esc(histDate(o.ts))} · ${mrMeta(p)}` : mrMeta(p);
+    return `<article class="card glass it mrow" data-it="${o.orderId}" ${st}><div class="it-top">${mrThumb(p)}<div class="it-t" data-open="${esc(p.id)}"><b>${esc(p.name)}</b><small>${sub}</small></div>${showBtn(o.orderId)}</div><div class="it-body" hidden></div></article>`;
+  }
+  // bought several times (AI): one group, each purchase with its date inside
+  return `<details class="card glass mgrp" ${st}><summary class="it-top">${mrThumb(p)}<div class="it-t"><b>${esc(p.name)} <em class="mg-n tnum">×${list.length}</em></b><small>${esc(_t('mine_times', list.length))}${p.duration ? ` · ${esc(p.duration)}` : ''}</small></div><span class="mg-chev">${ic('left', 'sm')}</span></summary>
+    <div class="mg-list">${list.map((o) => `<article class="it mg-it" data-it="${o.orderId}"><div class="it-top"><span class="it-ic">${ic(DL_ICON[p.delivery] || 'key', 'sm')}</span><div class="it-t"><b>${esc(_t('purchase_n', o.orderId))}</b><small>${o.ts ? esc(histDate(o.ts)) : esc(_t(DL_KEY[p.delivery] || 'dl_text'))}</small></div>${showBtn(o.orderId)}</div><div class="it-body" hidden></div></article>`).join('')}</div></details>`;
+}
+function mineSecHtml(sec) {
+  const l = ownedIn(sec);
+  if (!l.length) return `<div class="mine-empty">${emptyBox(SEC_ICON[sec], _t('mine_none_' + sec), _t('mine_none_t'))}<button class="btn-ink btn-block" data-shopsec="${sec}">${ic(SEC_ICON[sec], 'sm')}${esc(_t('mine_shop_' + sec))}</button></div>`;
+  if (sec === 'plugin') return `<div class="shorts">${l.map(shortsCard).join('')}</div><p class="note" style="text-align:center">${_t('mine_hint')}</p>`;
+  return `<div class="mrows">${l.map(mineRow).join('')}</div><p class="note" style="text-align:center">${_t('mine_hint_x')}</p>`;
+}
 function viewMine() {
   const items = owned();
-  const groups = SECS.map((s) => [s, items.filter((p) => secOf(p) === s)]).filter(([, l]) => l.length);
-  const plain = groups.length === 1 && groups[0][0] === 'plugin';   // only plugins: exactly the old screen
-  const body = plain ? `<div class="shorts">${items.map(shortsCard).join('')}</div><p class="note" style="text-align:center">${_t('mine_hint')}</p>`
-    : `${groups.map(([s, l]) => `<section class="mine-g"><div class="mine-gh"><span class="mine-gi s-${s}">${ic(SEC_ICON[s], 'sm')}</span><b>${esc(_t('sec_' + s))}</b><em class="tnum">${l.length}</em></div>
-        <div class="shorts${s === 'plugin' ? '' : ' xg'}">${l.map((p, i) => (s === 'plugin' ? shortsCard(p, i) : xcCard(p, i))).join('')}</div></section>`).join('')}<p class="note" style="text-align:center">${_t('mine_hint_x')}</p>`;
-  return `<section class="sec"><div class="sec-h"><h2>${_t('mine')}</h2><span class="tnum">${_t('mine_n', items.length)}</span></div></section>
-    ${items.length ? body : `${emptyBox('bag', _t('mine_empty'), _t('mine_empty_t'))}<button class="btn-ink btn-block" data-tab="catalog">${_t('goto_catalog')}</button>`}`;
+  const head = `<section class="sec"><div class="sec-h"><h2>${_t('mine')}</h2><span class="tnum">${_t('mine_n', items.length)}</span></div></section>`;
+  if (!items.length) return `${head}${emptyBox('bag', _t('mine_empty'), _t('mine_empty_t'))}<button class="btn-ink btn-block" data-tab="catalog">${_t('goto_catalog')}</button>`;
+  const sec = mineSec();
+  return `${head}${mineTabsHtml(sec)}<div class="mine-body" id="mineBody">${mineSecHtml(sec)}</div>`;
+}
+function switchMine(sec) {
+  if (!SECS.includes(sec)) return;
+  const cur = mineSec(); if (sec === cur) return;
+  hideAllReveals(); stopPreview();
+  state.msec = sec;
+  const tabs = $('.mine-tabs .sectabs');
+  if (tabs) {
+    tabs.style.setProperty('--i', SECS.indexOf(sec)); tabs.style.setProperty('--acc', SEC_TINT[sec]);
+    for (const b of tabs.querySelectorAll('[data-msec]')) { const on = b.dataset.msec === sec; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); }
+  }
+  const body = $('#mineBody');
+  if (!body) { render(true); return; }
+  body.innerHTML = mineSecHtml(sec); body.classList.toggle('back', SECS.indexOf(sec) < SECS.indexOf(cur)); restart(body, 'mine-in');
+  const main = $('#main'); main.dataset.h = '';   // the cached page html no longer matches the DOM
+  wireDynamic(); settleImages(); schedAutoplay(300);
+  tg?.HapticFeedback?.selectionChanged();
 }
 function viewProfile() {
   const m = state.me; const r = m.referral || {};
@@ -1011,7 +1055,7 @@ async function waitOwned(id, prevOrder = null) {
   for (let i = 0; i < 25; i++) {
     await refresh().catch(() => {});
     const q = state.products.find((p) => p.id === id);
-    if (q?.owned && q.orderId !== prevOrder) { if (stockBased(q)) state.focusItems = id; if (state.open) openProduct(id); return true; }
+    if (q?.owned && q.orderId !== prevOrder) { state.msec = secOf(q); if (stockBased(q)) state.focusItems = id; if (state.open) openProduct(id); return true; }
     await new Promise((r) => setTimeout(r, 1200));
   }
   return false;
@@ -1118,6 +1162,12 @@ document.addEventListener('click', async (e) => {
   }
   if ((x = t.closest('[data-sec]'))) { if (x.dataset.sec === state.sec) window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' }); else switchSection(x.dataset.sec); return; }
   if ((x = t.closest('[data-gosec]'))) { switchSection(x.dataset.gosec); return; }
+  if ((x = t.closest('[data-msec]'))) { switchMine(x.dataset.msec); return; }
+  if ((x = t.closest('[data-shopsec]'))) {   // empty purchases tab -> the catalog on that section (the robot plays there if it is another section)
+    const to = x.dataset.shopsec; setTab('catalog');
+    if (to !== state.sec) setTimeout(() => switchSection(to), reduceMotion ? 0 : 160);
+    return;
+  }
   if ((x = t.closest('[data-reveal]'))) { toggleItem(Number(x.dataset.reveal), x); return; }
   if ((x = t.closest('[data-unreveal]'))) { hideItem(Number(x.dataset.unreveal)); return; }
   if ((x = t.closest('[data-copyf]'))) { const [o, k] = x.dataset.copyf.split(':'); copyField(Number(o), k, x); return; }

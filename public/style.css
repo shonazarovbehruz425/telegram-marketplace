@@ -641,3 +641,30 @@ html.lite .sectabs{background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(
 html.lite .xc-gen{background:radial-gradient(rgba(13,13,13,.16) 1.25px,transparent 1.25px) 0 0/12px 12px}
 @media (max-width:340px){.sectabs button{font-size:10.5px}.st-n{right:3px}}
 @media (prefers-reduced-motion: reduce){.empty.soon .rb{animation:none}}
+
+/* ======================= Xaridlarim: section tabs + compact rows ======================= */
+.mine-tabs{margin:-6px 0 14px}
+.mine-body{display:flex;flex-direction:column;gap:14px;min-width:0}
+.mine-body.mine-in{animation:mineIn .28s cubic-bezier(.2,.8,.2,1)}
+.mine-body.mine-in.back{animation-name:mineInBack}
+@keyframes mineIn{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+@keyframes mineInBack{from{opacity:0;transform:translateX(-18px)}to{opacity:1;transform:none}}
+.mrows{display:flex;flex-direction:column;gap:10px}
+.mrow,.mgrp{padding:10px 12px;animation:fadeUp .3s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0) * 35ms)}
+.mrow .it-t,.mgrp .it-t{cursor:pointer}
+.mr-cv{flex:none;position:relative;width:46px;height:46px;padding:0;border:2px solid var(--ink);border-radius:14px;overflow:hidden;display:grid;place-items:center;
+  background:linear-gradient(135deg,hsl(var(--h1) 82% 70%),hsl(var(--h2) 82% 62%));box-shadow:2px 2px 0 var(--ink)}
+.mr-cv b{font:800 20px/1 var(--f-head);color:var(--ink)}
+.mr-cv .ph{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .3s}
+.mr-cv .ph.ld{opacity:1}
+.mrow .btn-sm span{white-space:nowrap}
+.mgrp summary{list-style:none;cursor:pointer}
+.mgrp summary::-webkit-details-marker{display:none}
+.mg-n{font-style:normal;font:700 12px/16px var(--f-mono);padding:0 6px;border:1.5px solid var(--ink);border-radius:99px;background:var(--mint)}
+.mg-chev{flex:none;width:34px;height:34px;border:2px solid var(--ink);border-radius:50%;background:#fff;display:grid;place-items:center;transform:rotate(-90deg);transition:transform .25s ease}
+.mgrp[open] .mg-chev{transform:rotate(90deg)}
+.mg-list{display:flex;flex-direction:column;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.mg-it{padding:8px 10px;border:2px solid var(--ink);border-radius:16px;background:rgba(255,255,255,.6)}
+.mg-it .it-ic{width:32px;height:32px;border-radius:10px}
+.mine-empty{display:flex;flex-direction:column;gap:12px}
+@media (max-width:340px){.mrow .btn-sm span{display:none}.mr-cv{width:40px;height:40px}}
