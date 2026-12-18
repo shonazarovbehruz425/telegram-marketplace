@@ -101,9 +101,9 @@ function toast(msg, err = false) {
 
 // ---------- derived data ----------
 const owned = () => state.products.filter((p) => p.owned);
-// "N marta ko'rilgan" (people who opened the product page); nothing for 0
-const viewsTxt = (p, short = false) => (p.views > 0 ? _t(short ? 'views_s' : 'views', p.views) : '');
-const viewsChip = (p) => (p.views > 0 ? `<span class="vw tnum">${ic('eye', 'sm')}${esc(_t('views_s', p.views))}</span>` : '');
+// "N marta ko'rilgan" (people who opened the product page), always shown - 0 too
+const viewsTxt = (p, short = false) => _t(short ? 'views_s' : 'views', p.views || 0);
+const viewsChip = (p) => `<span class="vw tnum">${ic('eye', 'sm')}${esc(viewsTxt(p, true))}</span>`;
 // the catalog order: most viewed first. Fixed when the app opens, so the background refresh never shuffles cards under the finger;
 // products added later go after the ranked ones (by their own views)
 let rank = null;
@@ -184,7 +184,7 @@ function xcCard(p, i = 0) {
   const meta = sec === 'ai'
     ? `<div class="xc-chips">${p.duration ? `<i class="dur">${ic('clock', 'sm')}${esc(p.duration)}</i>` : ''}${dlChip(p)}</div>`
     : `<span class="xc-m">${esc(catL(p.category))}${p.version ? ` · v${esc(p.version)}` : ''}</span>`;
-  const vws = p.views > 0 ? `<span class="xc-v tnum">${ic('eye', 'sm')}${esc(_t('views_s', p.views))}</span>` : '';
+  const vws = `<span class="xc-v tnum">${ic('eye', 'sm')}${esc(viewsTxt(p, true))}</span>`;
   return `<article class="xc xc-${sec}${sold ? ' sold' : ''}${p.owned ? ' own' : ''}" data-open="${esc(p.id)}" style="--i:${Math.min(i, 10)}">
     <div class="xc-cv" style="--h1:${h1};--h2:${h2}"${p.video ? ` data-vid="${esc(p.video)}"` : ''}>
       ${p.poster ? `<img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">` : genCover(p)}
@@ -221,7 +221,7 @@ function otherHint(sec, q = state.q) {
 const LONG_W = 236, LONG_GAP = 12, LONG_SPEED = 19;   // px, px, px per second (slow drift)
 function longCard(p) {
   return `<article class="sh lg" data-open="${esc(p.id)}"><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async"><span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
-    <div class="txt"><div class="fm"><i class="k-long">${esc(_t('kshort_long'))}</i><i class="mono">${p.aspect ? aspectText(p.aspect) : '16:9'}</i></div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)}${p.views > 0 ? ` · ${esc(_t('views_s', p.views))}` : ''}</span></div></article>`;
+    <div class="txt"><div class="fm"><i class="k-long">${esc(_t('kshort_long'))}</i><i class="mono">${p.aspect ? aspectText(p.aspect) : '16:9'}</i></div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)} · ${esc(viewsTxt(p, true))}</span></div></article>`;
 }
 function longRows(items) {
   const head = `<div class="mq-h"><b>${_t('kind_long')}</b><span class="mono">16:9</span></div>`;
@@ -851,7 +851,7 @@ function pageHtmlX(p) {
     : `<div class="xhero" style="${xGrad(p)}">${p.poster ? `<img src="${esc(p.poster)}" alt="" decoding="async">` : genCover(p)}${outOfStock(p) ? `<span class="xc-rib">${esc(_t('soldout'))}</span>` : ''}</div>`;
   const desc = [p.description, ...(p.features?.length ? ['', ...p.features.map((f) => '✓ ' + f)] : [])].filter((x) => x !== undefined).join('\n').trim();
   const rel = inSec(sec).filter((x) => x.id !== p.id).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
-  const meta = [p.views > 0 ? esc(viewsTxt(p)) : '', esc(catL(p.category)), p.version && sec !== 'ai' ? `v${esc(p.version)}` : '', !stockBased(p) && p.size ? mb(p.size) : '', p.owned ? `<b>${_t('yours_b')}</b>` : ''].filter(Boolean).join(' · ');
+  const meta = [esc(viewsTxt(p)), esc(catL(p.category)), p.version && sec !== 'ai' ? `v${esc(p.version)}` : '', !stockBased(p) && p.size ? mb(p.size) : '', p.owned ? `<b>${_t('yours_b')}</b>` : ''].filter(Boolean).join(' · ');
   return `<div class="watch xpage">
     ${hero}
     <div class="pad">
@@ -978,7 +978,7 @@ function openProduct(id) {
   $('#sBody').innerHTML = secOf(p) !== 'plugin' ? pageHtmlX(p) : `<div class="watch">
     ${p.video ? `<div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player vp" id="pbox" style="--ar:${ar}">${playerHtml(p)}</div></div>` : `<div class="xhero" style="${xGrad(p)}">${genCover(p)}</div>`}
     <div class="pad">
-      <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${p.views > 0 ? `${esc(viewsTxt(p))} · ` : ''}${esc(catL(p.category))} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ` · <b>${_t('yours_b')}</b>` : ''}</p>
+      <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${esc(viewsTxt(p))} · ${esc(catL(p.category))} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ` · <b>${_t('yours_b')}</b>` : ''}</p>
         <div class="fm lg"><i class="k-${kindOf(p)}">${esc(_t('kind_' + kindOf(p)))}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div>
         <p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p></div>
       <div class="acts">
@@ -988,7 +988,7 @@ function openProduct(id) {
       </div>${hiddenNote(p)}
       <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${_t('plugins_in', inSec('plugin').length, esc(catL(p.category)))}</span></div></div>
       <div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">${_t('more')}</div></div>
-      <div class="rel"><h4>${_t('next_plugins')}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(catL(r.category))}${r.views > 0 ? ` · ${esc(_t('views_s', r.views))}` : ''}</p><p class="pr tnum">${r.owned ? _t('owned_check') : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
+      <div class="rel"><h4>${_t('next_plugins')}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(catL(r.category))} · ${esc(viewsTxt(r, true))}</p><p class="pr tnum">${r.owned ? _t('owned_check') : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
     </div></div>`;
   buyBar(p);
   showAnimated($('#sheet')); document.body.classList.add('lock'); $('#sBody').scrollTop = 0;
