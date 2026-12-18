@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fmt } from './core.mjs';
+import { esc } from './util.mjs';
 import { tr } from './i18n.mjs';
 import { LIMITS, keyKind, isUploadKey } from './storage.mjs';
 import { serveFile } from './http.mjs';
@@ -222,6 +223,42 @@ export function createAdmin({ db, core, tg, env, root }) {
     return true;
   }
 
+  // ---------- private message to ONE customer (user card -> "Xabar") ----------
+  // the attachment waits per customer (an admin may prepare two cards at once); forgotten after 30 minutes
+  const dmMedia = new Map();
+  const DM_TTL = 30 * 60 * 1000;
+  const dmMediaOf = (uid) => { const m = dmMedia.get(uid); if (m && Date.now() - m.at > DM_TTL) { dmMedia.delete(uid); return null; } return m || null; };
+  // Telegram's answer in words the admin understands
+  function dmError(e) {
+    const d = String(e?.message || ''); const c = e?.code;
+    if (c === 403 || /blocked by the user|user is deactivated|bot can't initiate/i.test(d)) return "Mijoz botni bloklagan yoki akkauntini o'chirgan - xabar yetkazilmadi";
+    if (/chat not found|peer_id_invalid/i.test(d)) return 'Mijoz botni hali ishga tushirmagan - xabar yetkazilmadi';
+    if (c === 429) return "Telegram cheklovi - bir daqiqadan keyin qayta urinib ko'ring";
+    if (c === undefined || c === null || c >= 500) return "Telegram'ga ulanib bo'lmadi - qayta urinib ko'ring";
+    return `Telegram xatosi: ${d.replace(/^\w+:\s*/, '').slice(0, 140)}`;
+  }
+  const badHtml = (e) => /can't parse entities|unsupported start tag|can't find end tag|unexpected end tag/i.test(String(e?.message || ''));
+  // like sendOne, but keeps Telegram's error (the admin must know WHY one message did not arrive). -> { r } | { e }
+  async function dmSend(uid, o) {
+    const call = async (method, params, files = null) => { try { return { r: await tg.call(method, params, files) }; } catch (e) { return { e }; } };
+    const extra = msgExtra(o);
+    const m = o.media;
+    if (!m) {
+      let x = await call('sendMessage', { chat_id: uid, text: o.text, parse_mode: 'HTML', ...extra });
+      if (x.e && badHtml(x.e)) x = await call('sendMessage', { chat_id: uid, text: o.text, ...extra });   // broken HTML -> plain text
+      return x;
+    }
+    const { link_preview_options, reply_markup, ...base } = extra; void link_preview_options;
+    const cap = o.text.length <= 1024;   // a longer text follows as its own message (it carries the button)
+    const go = (html) => call(MEDIA[m.kind].method, { chat_id: uid, ...base, ...(m.kind === 'video' ? { supports_streaming: true } : {}),
+      ...(cap ? { ...(o.text ? { caption: o.text, ...(html ? { parse_mode: 'HTML' } : {}) } : {}), ...(reply_markup ? { reply_markup } : {}) } : {}) },
+    { [m.kind]: { buffer: m.buffer, filename: m.filename } });
+    let x = await go(true);
+    if (x.e && badHtml(x.e)) x = await go(false);
+    if (x.e || cap) return x;
+    return dmSend(uid, { ...o, media: null });
+  }
+
   // ---------- referral helpers ----------
   const REF_KINDS = ['telegram', 'youtube', 'instagram', 'other'];
   const REF_MAX_CHANNELS = 10;   // one URL button each in the bot's join message
@@ -291,6 +328,53 @@ export function createAdmin({ db, core, tg, env, root }) {
     }
     let m = /^GET \/users\/(\d+)$/.exec(route);
     if (m) { const d = await db.adminUserDetail(Number(m[1])); return d ? json(res, 200, d) : json(res, 404, { error: 'Topilmadi' }); }
+
+    // ---- private message to this customer ----
+    m = /^PUT \/users\/(\d+)\/message\/media$/.exec(route);
+    if (m) {
+      const uid = Number(m[1]); const kind = url.searchParams.get('kind');
+      if (!(await db.getUser(uid))) return json(res, 404, { error: 'Mijoz topilmadi' });
+      if (!MEDIA[kind]) return json(res, 400, { error: 'Tur noto\'g\'ri' });
+      const size = Number(req.headers['content-length']);
+      if (!(size > 0) || size > MEDIA[kind].max) return json(res, 413, { error: `Fayl hajmi chegaradan oshdi (${MEDIA[kind].max >> 20} MB gacha)` });
+      const chunks = []; let n = 0;
+      for await (const c of req) { n += c.length; if (n > MEDIA[kind].max) return json(res, 413, { error: 'Fayl juda katta' }); chunks.push(c); }
+      const buffer = Buffer.concat(chunks);
+      if (!mediaOk(kind, buffer)) return json(res, 400, { error: kind === 'photo' ? 'Rasm JPG, PNG yoki WEBP bo\'lsin' : kind === 'video' ? 'Video MP4 yoki WEBM bo\'lsin' : 'Fayl bo\'sh' });
+      const filename = (url.searchParams.get('name') || 'file').replace(/[^\w.\- ]+/g, '_').slice(-80) || 'file';
+      dmMedia.set(uid, { kind, buffer, filename, size: n, at: Date.now() });
+      return json(res, 200, { ok: true, kind, size: n, filename });
+    }
+    m = /^POST \/users\/(\d+)\/message\/media\/clear$/.exec(route);
+    if (m) { dmMedia.delete(Number(m[1])); return json(res, 200, { ok: true }); }
+    m = /^POST \/users\/(\d+)\/message$/.exec(route);
+    if (m) {
+      const uid = Number(m[1]);
+      const user = await db.getUser(uid);
+      if (!user) return json(res, 404, { error: 'Mijoz topilmadi' });
+      const b = await readJson(req);
+      const raw = String(b.text ?? '').trim();
+      const media = b.media ? dmMediaOf(uid) : null;
+      if (b.media && !media) return json(res, 400, { error: 'Biriktirilgan fayl topilmadi - qayta biriktiring', field: 'media' });
+      if ((!raw && !media) || raw.length > 4000) return json(res, 400, { error: 'Matn 1-4000 belgi bo\'lsin (yoki fayl biriktiring)', field: 'text' });
+      let button = null;
+      const bt = String(b.btnText || '').trim(), bu = String(b.btnUrl || '').trim();
+      if (bt || bu) {
+        if (!bt || bt.length > 32) return json(res, 400, { error: 'Tugma matni 1-32 belgi bo\'lsin', field: 'btnText' });
+        if (!/^https:\/\/[^\s]{3,500}$/i.test(bu)) return json(res, 400, { error: 'Tugma havolasi https:// bilan boshlansin', field: 'btnUrl' });
+        button = { text: bt, url: bu };
+      }
+      // {ism} = the customer's first name; the optional header line is in the customer's language
+      const body = raw.replace(/\{ism\}/gi, esc(user.first_name || ''));
+      const text = b.header ? (body ? `${tr(user.lang).dm_header}\n\n${body}` : tr(user.lang).dm_header) : body;
+      const x = await dmSend(uid, { text, button, silent: !!b.silent, media });
+      const error = x.e ? dmError(x.e) : null;
+      if (x.e) console.error('[dm]', uid, x.e.message);
+      const row = await db.addAdminMessage({ userId: uid, text, mediaKind: media?.kind, mediaName: media?.filename, buttonText: button?.text, buttonUrl: button?.url, ok: !x.e, error });
+      if (!x.e && media) dmMedia.delete(uid);
+      const message = { ...row, text, media_kind: media?.kind || null, media_name: media?.filename || null, button_text: button?.text || null, button_url: button?.url || null, ok: !x.e, error };
+      return json(res, 200, x.e ? { ok: false, error, message } : { ok: true, message });
+    }
 
     m = /^POST \/users\/(\d+)\/topup-refund$/.exec(route);
     if (m) {

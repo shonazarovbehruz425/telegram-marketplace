@@ -121,6 +121,68 @@ assert.equal((await call('/users/2002/grant', { product: 'stickman-studio' })).s
 assert.equal((await call('/users/2002/grant', { product: 'nope' })).status, 400);
 ok('grant plugin once');
 
+// private message to ONE customer (user card -> "Xabar")
+{
+  await db.touchUser({ id: 2003, first_name: 'Ali <&>', username: 'ali' });
+  const sent = () => calls.filter((c) => c.params?.chat_id === 2003);
+  calls.length = 0;
+  // validation: empty, too long, half a button, http button, unknown customer, media flag without a file
+  assert.equal((await call('/users/2003/message', { text: '   ' })).status, 400);
+  assert.equal((await call('/users/2003/message', { text: 'x'.repeat(4001) })).status, 400);
+  assert.equal((await call('/users/2003/message', { text: 'hi', btnText: 'Ochish' })).body.field, 'btnUrl');
+  assert.equal((await call('/users/2003/message', { text: 'hi', btnText: 'Ochish', btnUrl: 'http://x.uz' })).status, 400);
+  assert.equal((await call('/users/2003/message', { text: 'hi', btnUrl: 'https://x.uz' })).body.field, 'btnText');
+  assert.equal((await call('/users/99999/message', { text: 'hi' })).status, 404);
+  assert.equal((await call('/users/2003/message', { text: 'hi', media: true })).body.field, 'media');
+  assert.equal((await fetch(url + '/telegram-plugin/api/users/2003/message', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{"text":"x"}' })).status, 403, 'CSRF header required');
+  assert.equal(sent().length, 0, 'nothing sent on invalid input');
+  // text + {ism} (escaped) + header in the customer's language + button + silent
+  await db.setLang(2003, 'ru');
+  let rr = await call('/users/2003/message', { text: 'Salom, {ism}! <b>Rahmat</b>', header: true, silent: true, btnText: 'Ochish', btnUrl: 'https://t.me/x' });
+  assert.equal(rr.status, 200); assert.equal(rr.body.ok, true);
+  let m = sent().pop();
+  assert.equal(m.method, 'sendMessage'); assert.equal(m.params.parse_mode, 'HTML'); assert.equal(m.params.disable_notification, true);
+  assert.match(m.params.text, /Salom, Ali &lt;&amp;&gt;! <b>Rahmat<\/b>/, '{ism} is the escaped first name');
+  assert.match(m.params.text, /^✉️ <b>Сообщение от администрации<\/b>\n\n/, 'header line first');
+  assert.deepEqual(m.params.reply_markup, { inline_keyboard: [[{ text: 'Ochish', url: 'https://t.me/x' }]] });
+  assert.equal(rr.body.message.ok, true); assert.equal(rr.body.message.button_text, 'Ochish');
+  // without header
+  rr = await call('/users/2003/message', { text: 'Oddiy' }); m = sent().pop();
+  assert.equal(m.params.text, 'Oddiy'); assert.equal(m.params.disable_notification, undefined);
+  // attachment: upload per customer, sent as a photo with caption, then forgotten
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]);
+  const put = (q, body) => fetch(`${url}/telegram-plugin/api/users/2003/message/media?${q}`, { method: 'PUT', headers: { cookie, 'x-admin': '1', 'content-length': String(body.length) }, body });
+  assert.equal((await put('kind=photo&name=a.png', Buffer.from('not an image'))).status, 400);
+  assert.equal((await put('kind=exe&name=a.exe', png)).status, 400);
+  assert.equal((await put('kind=photo&name=r%C3%A4sm.png', png)).status, 200);
+  rr = await call('/users/2003/message', { text: 'Rasm', media: true }); m = sent().pop();
+  assert.equal(rr.body.ok, true); assert.equal(m.method, 'sendPhoto'); assert.equal(m.params.caption, 'Rasm'); assert.ok(m.files?.photo?.buffer?.length === png.length);
+  assert.equal(rr.body.message.media_kind, 'photo');
+  assert.equal((await call('/users/2003/message', { text: 'again', media: true })).body.field, 'media', 'a sent attachment is not reused');
+  // the media clear route
+  await put('kind=document&name=a.txt', Buffer.from('hello'));
+  assert.equal((await call('/users/2003/message/media/clear', {})).status, 200);
+  assert.equal((await call('/users/2003/message', { text: 'x', media: true })).body.field, 'media');
+  // Telegram refuses (customer blocked the bot): recorded as failed with a clear reason, still 200 so the card can show it
+  const origCall = tg.call;
+  tg.call = async (method, params, files) => { if (params?.chat_id === 2003) { const e = new Error('sendMessage: Forbidden: bot was blocked by the user'); e.code = 403; throw e; } return origCall(method, params, files); };
+  rr = await call('/users/2003/message', { text: 'Yetmaydi' });
+  assert.equal(rr.status, 200); assert.equal(rr.body.ok, false); assert.match(rr.body.error, /bloklagan/);
+  // broken HTML falls back to plain text
+  tg.call = async (method, params, files) => { if (params?.chat_id === 2003 && params.parse_mode) { const e = new Error("sendMessage: Bad Request: can't parse entities"); e.code = 400; throw e; } return origCall(method, params, files); };
+  rr = await call('/users/2003/message', { text: '<b>ochiq teg' }); assert.equal(rr.body.ok, true);
+  assert.equal(calls.filter((c) => c.params?.chat_id === 2003).pop().params.parse_mode, undefined);
+  tg.call = origCall;
+  // history in the user card: newest first, with status and reason
+  const det = (await call('/users/2003')).body;
+  assert.equal(det.messages.length, 5);
+  assert.equal(det.messages[0].text, '<b>ochiq teg'); assert.equal(det.messages[1].ok, false); assert.match(det.messages[1].error, /bloklagan/);
+  assert.equal(det.messages[2].media_kind, 'photo'); assert.ok(det.messages.every((x) => typeof x.created_at === 'number'));
+  // other customers never receive it
+  assert.ok(!calls.some((c) => c.params?.chat_id && ![2003].includes(c.params.chat_id) && /Rahmat|Oddiy|Yetmaydi/.test(c.params.text || c.params.caption || '')));
+}
+ok('private message to one customer: validation, {ism}, header in their language, button, silent, attachment, blocked-bot reason, HTML fallback, history');
+
 // receipt approval flow
 const oid = await db.createOrder(1001, 'lowpoly-studio', 'card', 300000, 'UZS', 'awaiting_receipt');
 await db.setReceipt(oid, 'rcpt_file', 'photo');

@@ -65,6 +65,7 @@ export default {
   ref_join_done: (inviter) => `✅ <b>Rahmat!</b> ${inviter ? `<b>${esc(inviter)}</b> sovg'asini oldi.` : "Do'stingiz sovg'asini oldi."} Xush kelibsiz! 🎉`,
   btn_ref_check: '✅ Tekshirish',
   ref_missing: (titles) => `Hali bajarilmadi: ${titles}. Havolani oching, a'zo bo'ling va yana «Tekshirish» ni bosing.`,
+  dm_header: '✉️ <b>Admin xabari</b>',
   ref_capped: "Taklif qilgan do'stingizning kunlik limiti to'ldi. Biroz keyinroq «Tekshirish» ni qayta bosing.",
   ref_retry: "Telegram hozir javob bermadi, a'zolikni tekshira olmadik. Bir daqiqadan keyin «Tekshirish» ni qayta bosing.",
   plugin_word: 'plagin',

@@ -237,6 +237,19 @@ export async function createDb(conn, opts = {}) {
       clicked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       PRIMARY KEY (user_id, channel_id)
     )`);
+    await query(`CREATE TABLE IF NOT EXISTS admin_messages (
+      id          BIGSERIAL PRIMARY KEY,
+      user_id     BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+      text        TEXT NOT NULL DEFAULT '',
+      media_kind  TEXT CHECK (media_kind IN ('photo','video','document')),
+      media_name  TEXT,
+      button_text TEXT,
+      button_url  TEXT,
+      ok          BOOLEAN NOT NULL,
+      error       TEXT,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+    await query('CREATE INDEX IF NOT EXISTS admin_messages_user_idx ON admin_messages (user_id, id DESC)');
     await query(`INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING`);
     await query(`CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
@@ -1230,7 +1243,19 @@ export async function createDb(conn, opts = {}) {
       const tx = await query(`SELECT id, delta, balance_after, type, note, currency, paid_real, (charge_id IS NOT NULL) AS has_charge, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 40`, [id]);
       const refs = await query(`SELECT u.telegram_id, u.first_name, u.username, r.total_bonus, r.status, r.bonus_stars FROM referrals r JOIN users u ON u.telegram_id = r.referred_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 50`, [id]);
       const src = (await api.balanceSources([id]))[id] || { uzs: [], stars: [] };
-      return { profile, src, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by, lang: user.lang }, orders, tx, refs };
+      const messages = await api.adminMessages(id);
+      return { profile, src, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by, lang: user.lang }, orders, tx, refs, messages };
+    },
+    // ---- private admin -> customer messages (user card) ----
+    async addAdminMessage(m) {
+      const r = await query(`INSERT INTO admin_messages (user_id, text, media_kind, media_name, button_text, button_url, ok, error)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, extract(epoch from created_at)::bigint AS created_at`,
+      [m.userId, m.text || '', m.mediaKind || null, m.mediaName || null, m.buttonText || null, m.buttonUrl || null, !!m.ok, m.error || null]);
+      return { id: Number(r[0].id), created_at: Number(r[0].created_at) };
+    },
+    async adminMessages(userId, limit = 50) {
+      return (await query(`SELECT id, text, media_kind, media_name, button_text, button_url, ok, error, extract(epoch from created_at)::bigint AS created_at
+        FROM admin_messages WHERE user_id = $1 ORDER BY id DESC LIMIT $2`, [userId, limit])).map((r) => ({ ...r, id: Number(r.id), created_at: Number(r.created_at) }));
     },
     async adminOrders({ status = null, undelivered = false, limit = 25, offset = 0, q = '' }) {
       const conds = [];

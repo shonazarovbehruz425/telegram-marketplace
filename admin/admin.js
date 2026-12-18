@@ -311,9 +311,11 @@ function grantOptions() {
 }
 function renderDrawer() {
   const { id, d, tab } = dstate; const p = d.profile; const u = d.user;
-  const tabs = [['info', 'Umumiy'], ['orders', `Buyurtmalar (${d.orders.length})`], ['balance', 'Balans'], ['refs', `Referal (${p.referrals_count})`]];
+  const tabs = [['info', 'Umumiy'], ['msg', `Xabar${d.messages?.length ? ` (${d.messages.length})` : ''}`], ['orders', `Buyurtmalar (${d.orders.length})`], ['balance', 'Balans'], ['refs', `Referal (${p.referrals_count})`]];
   let body = '';
-  if (tab === 'info') {
+  if (tab === 'msg') {
+    body = dmHtml();
+  } else if (tab === 'info') {
     body = `<h4>Ma'lumotlar</h4><dl class="kv"><dt>Telegram ID</dt><dd>${p.telegram_id}<button class="icon-btn sm" data-copy="${p.telegram_id}" title="Nusxalash">${ic('copy')}</button></dd>
       <dt>Telefon</dt><dd>${p.phone ? esc(p.phone) + (p.phone_verified ? ` <span class="tag ok">tasdiqlangan</span>` : '') : '<span class="dim">ulanmagan</span>'}</dd>
       <dt>Til</dt><dd>${({ uz: "🇺🇿 O'zbekcha", en: '🇬🇧 English', ru: '🇷🇺 Русский' })[u.lang] || esc(u.lang || '-')}</dd>
@@ -338,9 +340,97 @@ function renderDrawer() {
     body = `<div class="list-i" style="background:var(--warn-bg)"><div class="l"><b>Jami daromad</b><span>${p.referrals_count} ta taklif · ${fmt(p.referrals_rewarded)} ta shart bajargan${p.referrals_pending ? ` · ${fmt(p.referrals_pending)} ta kutmoqda` : ''}</span></div><div class="r" style="font-size:18px">⭐ ${fmt(p.referral_stars)}${Number(p.referral_earned) > 0 ? `<small>eski bonus: ${fmt(p.referral_earned)} so'm</small>` : ''}</div></div>`
       + (d.refs.length ? d.refs.map((r) => `<div class="list-i" data-open-user="${r.telegram_id}" style="cursor:pointer"><div class="l">${who(r)}</div><div class="r">${refSt(r)}</div></div>`).join('') : emptyState("Hali hech kimni taklif qilmagan"));
   }
-  $('#dbody').innerHTML = `<div class="dh">${avatar({ ...p }, 'lg')}<div><h2>${esc(fullName(p))}</h2><div class="muted">${p.username ? '@' + esc(p.username) : 'username yo\'q'} ${u.is_blocked ? '<span class="tag bad">bloklangan</span>' : ''}${u.is_admin ? '<span class="tag acc">admin</span>' : ''}</div></div></div>
+  $('#dbody').innerHTML = `<div class="dh">${avatar({ ...p }, 'lg')}<div><h2>${esc(fullName(p))}</h2><div class="muted">${p.username ? '@' + esc(p.username) : 'username yo\'q'} ${u.is_blocked ? '<span class="tag bad">bloklangan</span>' : ''}${u.is_admin ? '<span class="tag acc">admin</span>' : ''}</div></div>${tab === 'msg' ? '' : `<button class="btn sm dm-open" data-dtab="msg">${ic('send')}Xabar yozish</button>`}</div>
     <div class="dstats"><div class="dstat"><span>Balans (so'm)</span><b>${fmt(p.balance_uzs)}</b></div><div class="dstat star"><span>Stars hisob</span><b>⭐ ${fmt(p.balance_stars)}</b></div><div class="dstat"><span>Xaridlar</span><b>${p.purchases_count}</b></div><div class="dstat"><span>Referal</span><b>${p.referrals_count}</b>${p.referrals_count ? `<small class="muted">⭐ ${fmt(p.referral_stars)}${p.referrals_pending ? ` · ${fmt(p.referrals_pending)} kutmoqda` : ''}</small>` : ''}</div></div>
     <div class="tabs">${tabs.map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-dtab="${k}">${l}</button>`).join('')}</div><div class="dsec">${body}</div>`;
+  if (tab === 'msg') wireDm();
+}
+
+// ---------- private message to this customer (drawer tab "Xabar") ----------
+const DM_TPL = [
+  ['👋 Salom', 'Assalomu alaykum, {ism}! '],
+  ["✅ To'lov qabul qilindi", "Assalomu alaykum, {ism}! To'lovingiz qabul qilindi ✅ Mahsulot botda sizga yuborildi."],
+  ['📦 Mahsulot yuborildi', "{ism}, buyurtmangiz tayyor 📦 Botdagi <b>Xaridlarim</b> bo'limidan yuklab olishingiz mumkin."],
+  ['🛠 Yordam', "{ism}, savolingizni ko'rdik. Muammoni batafsilroq yozib yuboring - albatta yordam beramiz 🙌"],
+  ['🙏 Rahmat', "{ism}, xaridingiz uchun rahmat! 🙏 Fikringizni yozib qoldirsangiz, juda xursand bo'lamiz."],
+];
+const DM_KIND = { photo: ['🖼', 'Rasm'], video: ['🎬', 'Video'], document: ['📎', 'Fayl'] };
+const dmDraft = () => (dstate.dm ||= { text: '', btnText: '', btnUrl: '', header: true, silent: false, btnOpen: false, media: null, url: null });
+// the customer's name inside the preview (the server puts the same, escaped, into the real message)
+const dmFill = (t) => t.replace(/\{ism\}/gi, dstate.d.profile.first_name || '');
+function dmBubble(m) {
+  const k = m.media_kind ? DM_KIND[m.media_kind] : null;
+  return `<div class="dm-msg ${m.ok ? '' : 'fail'}">
+    ${k ? `<div class="dm-att">${k[0]} ${k[1]}${m.media_name ? ` · ${esc(m.media_name)}` : ''}</div>` : ''}
+    ${m.text ? `<div class="dm-txt">${bubbleText(m.text)}</div>` : ''}
+    ${m.button_text ? `<div class="dm-btn">🔗 ${esc(m.button_text)}</div>` : ''}
+    <div class="dm-meta">${dt(m.created_at)} · ${m.ok ? `<span class="ok">${ic('check')}Yetkazildi</span>` : `<span class="bad" title="${esc(m.error || '')}">${ic('x')}${esc(m.error || 'Yetkazilmadi')}</span>`}</div></div>`;
+}
+function dmHtml() {
+  const { d } = dstate; const u = d.user; const f = dmDraft(); const list = [...(d.messages || [])].reverse();
+  return `<div class="dm">
+    ${u.is_blocked ? `<div class="dm-note warn">${ic('alert')}Bu mijoz do'konda bloklangan - xabar baribir yetkaziladi.</div>` : ''}
+    <div class="dm-thread" id="dmThread">${list.length ? list.map(dmBubble).join('') : `<div class="dm-empty">${ic('send')}<b>Hali xabar yozilmagan</b><span>Bu yerda yozgan xabaringiz faqat shu mijozga, bot orqali boradi.</span></div>`}
+      <div class="dm-msg draft" id="dmDraftB"${f.text.trim() || f.media ? '' : ' hidden'}><div class="dm-att" id="dmDraftAtt" hidden></div><div class="dm-txt" id="dmDraftTxt"></div><div class="dm-btn" id="dmDraftBtn" hidden></div><div class="dm-meta">Ko'rinishi · hali yuborilmagan</div></div></div>
+    <form id="dmform" class="dm-box" data-uid="${dstate.id}">
+      <div class="dm-tpl">${DM_TPL.map((x, i) => `<button type="button" class="btn sm" data-dmtpl="${i}">${x[0]}</button>`).join('')}</div>
+      <div class="fmt-bar"><button type="button" class="btn sm" data-fmt="b" title="Qalin"><b>B</b></button><button type="button" class="btn sm" data-fmt="i" title="Qiya"><i>I</i></button><button type="button" class="btn sm" data-fmt="u" title="Tagiga chizilgan"><u>U</u></button><button type="button" class="btn sm" data-fmt="s" title="O'chirilgan"><s>S</s></button><button type="button" class="btn sm" data-fmt="blockquote">❝</button><button type="button" class="btn sm" data-fmt="code">&lt;/&gt;</button><button type="button" class="btn sm" data-dmname title="Mijozning ismi qo'yiladi">{ism}</button></div>
+      <textarea name="text" id="dmText" maxlength="4000" placeholder="Faqat shu mijozga boradigan xabar…  (Ctrl+Enter - yuborish)">${esc(f.text)}</textarea>
+      <div class="bc-media"><label class="drop"><input type="file" id="dmFile" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.pdf,.zip,.txt,.doc,.docx,.xlsx,.mp3,.json" hidden>${ic('plus')}<span id="dmFileNm">Rasm, video yoki fayl biriktirish <em class="muted">(ixtiyoriy)</em></span></label>
+        <div class="bc-mrow" id="dmMRow" hidden><span class="muted" id="dmMInfo"></span><button type="button" class="btn sm danger" id="dmMDel">Olib tashlash</button></div><div class="prog hidden" id="dmMProg"><i></i></div></div>
+      <details class="dm-more" id="dmMore"${f.btnOpen || f.btnText || f.btnUrl ? ' open' : ''}><summary>Havola tugmasi <em class="muted">(ixtiyoriy)</em></summary>
+        <div class="grid2"><input id="dmBtnT" maxlength="32" placeholder="Tugma matni" value="${esc(f.btnText)}"><input id="dmBtnU" placeholder="https://..." value="${esc(f.btnUrl)}"></div></details>
+      <div class="dm-opts"><label class="bc-silent"><input type="checkbox" id="dmHeader"${f.header ? ' checked' : ''}> «✉️ Admin xabari» sarlavhasi <em class="muted">(mijoz tilida)</em></label><label class="bc-silent"><input type="checkbox" id="dmSilent"${f.silent ? ' checked' : ''}> Ovozsiz</label></div>
+      <div class="row-act dm-foot"><span class="muted" id="dmCount">0 / 4000</span><button class="btn primary" id="dmSend">${ic('send')}Yuborish</button></div>
+    </form></div>`;
+}
+function wireDm() {
+  const f = dmDraft(); const t = $('#dmText'); if (!t) return;
+  const th = $('#dmThread'); th.scrollTop = th.scrollHeight;
+  const upd = () => {
+    f.text = t.value; f.btnText = $('#dmBtnT').value; f.btnUrl = $('#dmBtnU').value; f.header = $('#dmHeader').checked; f.silent = $('#dmSilent').checked;
+    $('#dmCount').textContent = `${t.value.length} / 4000`;
+    const body = dmFill(t.value.trim());
+    const hdr = f.header ? `✉️ <b>${({ en: 'Message from the admin', ru: 'Сообщение от администрации' })[dstate.d.user.lang] || 'Admin xabari'}</b>` : '';
+    const has = !!(body || f.media);
+    const b = $('#dmDraftB'); b.hidden = !has;
+    $('#dmDraftTxt').innerHTML = has ? bubbleText(hdr && body ? `${hdr}\n\n${body}` : hdr || body).replace(/&lt;(\/?)b&gt;/g, '<$1b>') : '';
+    const bt = f.btnText.trim(); $('#dmDraftBtn').hidden = !bt; $('#dmDraftBtn').textContent = bt ? '🔗 ' + bt : '';
+    const att = $('#dmDraftAtt'); att.hidden = !f.media;
+    if (f.media) att.innerHTML = f.media.kind === 'photo' && f.url ? `<img src="${f.url}" alt="">` : `${DM_KIND[f.media.kind][0]} ${esc(f.media.file.name)}`;
+    $('#dmMRow').hidden = !f.media;
+    if (f.media) $('#dmMInfo').textContent = `${DM_KIND[f.media.kind][1]} · ${f.media.file.name} · ${(f.media.file.size / 1048576).toFixed(1)} MB${f.media.ready ? ' · tayyor ✓' : ' · yuklanmoqda…'}`;
+    $('#dmSend').disabled = !!(f.media && !f.media.ready) || !has;
+    if (b.getBoundingClientRect().bottom > th.getBoundingClientRect().bottom) th.scrollTop = th.scrollHeight;
+  };
+  $('#dmform').addEventListener('input', upd); $('#dmform').addEventListener('change', upd);
+  $('#dmMore').addEventListener('toggle', (e) => { f.btnOpen = e.target.open; });
+  t.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!$('#dmSend').disabled) $('#dmform').requestSubmit(); } });
+  $('#dmFile').addEventListener('change', async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    if (f.url) URL.revokeObjectURL(f.url); f.url = URL.createObjectURL(file);
+    const kind = /^image\/(jpeg|png|webp)$/.test(file.type) ? 'photo' : /^video\/(mp4|webm|quicktime)$/.test(file.type) ? 'video' : 'document';
+    const m = (f.media = { file, kind, ready: false }); upd();
+    const pg = $('#dmMProg'); pg.classList.remove('hidden'); const bar = pg.querySelector('i'); bar.style.width = '0';
+    try { await xhrPut(`${BASE}/api/users/${dstate.id}/message/media?kind=${kind}&name=${encodeURIComponent(file.name)}`, file, (r) => { bar.style.width = Math.round(r * 100) + '%'; }, { 'x-admin': '1' }); if (f.media === m) m.ready = true; }
+    catch (err) { toast(err.message, true); if (f.media === m) f.media = null; }
+    $('#dmMProg')?.classList.add('hidden'); if ($('#dmText')) upd();
+  });
+  $('#dmMDel').addEventListener('click', async () => { f.media = null; $('#dmFile').value = ''; upd(); await api(`/users/${dstate.id}/message/media/clear`, {}).catch(() => {}); });
+  upd(); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+}
+async function sendDm(form) {
+  const f = dmDraft(); const uid = form.dataset.uid; const btn = $('#dmSend');
+  if (!f.text.trim() && !f.media) return toast('Xabar matnini yozing yoki fayl biriktiring', true);
+  btn.disabled = true; btn.classList.add('busy');
+  const r = await act(() => api(`/users/${uid}/message`, { text: f.text, btnText: f.btnText, btnUrl: f.btnUrl, header: f.header, silent: f.silent, media: !!(f.media && f.media.ready) }));
+  if (!dstate || String(dstate.id) !== String(uid)) return;   // the drawer moved on meanwhile
+  btn.disabled = false; btn.classList.remove('busy');
+  if (!r) return;
+  (dstate.d.messages ||= []).unshift(r.message);
+  if (r.ok) { toast('Xabar yuborildi ✓'); if (f.url) URL.revokeObjectURL(f.url); dstate.dm = { ...f, text: '', media: null, url: null }; $('#dmFile') && ($('#dmFile').value = ''); }
+  else toast(r.error || 'Xabar yetkazilmadi', true);
+  renderDrawer();
 }
 
 // ---------- orders ----------
@@ -1592,10 +1682,16 @@ document.addEventListener('click', async (e) => {
     if (await act(() => api(`/users/${dstate.id}/topup-refund`, { tx: x.dataset.rtopup }), 'Qaytarildi')) openUser(dstate.id, 'balance');
     return;
   }
+  if ((x = t.closest('[data-dmtpl]'))) {
+    const ta = $('#dmText'); const tpl = DM_TPL[Number(x.dataset.dmtpl)][1];
+    if (ta.value.trim() && !(await confirmDlg('Matn almashtirilsinmi?', 'Yozilgan matn shablon bilan almashtiriladi.', 'Almashtirish'))) return;
+    ta.value = tpl; ta.dispatchEvent(new Event('input', { bubbles: true })); ta.focus(); return;
+  }
+  if ((x = t.closest('[data-dmname]'))) { const ta = $('#dmText'); ta.setRangeText('{ism}', ta.selectionStart, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); ta.focus(); return; }
   if ((x = t.closest('[data-quick]'))) { const f = $('#balform'); f.delta.value = x.dataset.quick; f.delta.focus(); return; }
   if ((x = t.closest('[data-fmt]'))) {
-    const ta = $('#bText'); const tag = x.dataset.fmt; const [a, b] = [ta.selectionStart, ta.selectionEnd];
-    ta.setRangeText(`<${tag}>${ta.value.slice(a, b) || 'matn'}</${tag}>`, a, b, 'end'); ta.dispatchEvent(new Event('input')); ta.focus(); return;
+    const ta = x.closest('form')?.querySelector('textarea') || $('#bText'); const tag = x.dataset.fmt; const [a, b] = [ta.selectionStart, ta.selectionEnd];
+    ta.setRangeText(`<${tag}>${ta.value.slice(a, b) || 'matn'}</${tag}>`, a, b, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); ta.focus(); return;
   }
   if ((x = t.closest('[data-block]'))) {
     const block = x.dataset.block === '1';
@@ -1645,6 +1741,7 @@ document.addEventListener('submit', async (e) => {
     catch (e2) { if (e2.message !== 'Sessiya tugadi') { err.textContent = e2.message; err.hidden = false; } }
     return;
   }
+  if (f.id === 'dmform') return sendDm(f);
   if (f.id === 'balform') {
     const r = await act(() => api(`/users/${f.dataset.uid}/balance`, { delta: fd.delta, note: fd.note, cur: fd.cur, paid: !!$('#balpaid')?.checked }), 'Balans yangilandi');
     if (r) openUser(f.dataset.uid, 'info');

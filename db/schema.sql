@@ -234,6 +234,21 @@ CREATE TABLE IF NOT EXISTS ref_clicks (
   PRIMARY KEY (user_id, channel_id)
 );
 
+-- private messages an admin sent to ONE customer from the user card (text, optional attachment / button); ok = Telegram accepted it
+CREATE TABLE IF NOT EXISTS admin_messages (
+  id          BIGSERIAL PRIMARY KEY,
+  user_id     BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+  text        TEXT NOT NULL DEFAULT '',
+  media_kind  TEXT CHECK (media_kind IN ('photo','video','document')),
+  media_name  TEXT,
+  button_text TEXT,
+  button_url  TEXT,
+  ok          BOOLEAN NOT NULL,
+  error       TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS admin_messages_user_idx ON admin_messages (user_id, id DESC);
+
 -- ============ SETTINGS / FILE CACHE ============
 CREATE TABLE IF NOT EXISTS settings   (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_cache (k TEXT PRIMARY KEY, file_id TEXT NOT NULL);

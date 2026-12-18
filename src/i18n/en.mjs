@@ -60,6 +60,7 @@ export default {
   ref_join_done: (inviter) => `✅ <b>Thank you!</b> ${inviter ? `<b>${esc(inviter)}</b> received the gift.` : 'Your friend received the gift.'} Welcome! 🎉`,
   btn_ref_check: '✅ Check',
   ref_missing: (titles) => `Not done yet: ${titles}. Open the link, join and tap "Check" again.`,
+  dm_header: '✉️ <b>Message from the admin</b>',
   ref_capped: "Your friend's daily limit is reached. Please tap \"Check\" again a bit later.",
   ref_retry: 'Telegram did not answer, so we could not check your membership. Tap "Check" again in a minute.',
   plugin_word: 'a plugin',
