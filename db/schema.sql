@@ -243,6 +243,7 @@ CREATE TABLE IF NOT EXISTS admin_messages (
   media_name  TEXT,
   button_text TEXT,
   button_url  TEXT,
+  buttons     TEXT,                                   -- JSON rows of the inline keyboard [[{kind,text,url?,product?}]]
   ok          BOOLEAN NOT NULL,
   error       TEXT,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()

@@ -129,9 +129,9 @@ ok('grant plugin once');
   // validation: empty, too long, half a button, http button, unknown customer, media flag without a file
   assert.equal((await call('/users/2003/message', { text: '   ' })).status, 400);
   assert.equal((await call('/users/2003/message', { text: 'x'.repeat(4001) })).status, 400);
-  assert.equal((await call('/users/2003/message', { text: 'hi', btnText: 'Ochish' })).body.field, 'btnUrl');
+  assert.equal((await call('/users/2003/message', { text: 'hi', btnText: 'Ochish' })).body.field, 'buttons');
   assert.equal((await call('/users/2003/message', { text: 'hi', btnText: 'Ochish', btnUrl: 'http://x.uz' })).status, 400);
-  assert.equal((await call('/users/2003/message', { text: 'hi', btnUrl: 'https://x.uz' })).body.field, 'btnText');
+  assert.equal((await call('/users/2003/message', { text: 'hi', btnUrl: 'https://x.uz' })).body.field, 'buttons');
   assert.equal((await call('/users/99999/message', { text: 'hi' })).status, 404);
   assert.equal((await call('/users/2003/message', { text: 'hi', media: true })).body.field, 'media');
   assert.equal((await fetch(url + '/telegram-plugin/api/users/2003/message', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{"text":"x"}' })).status, 403, 'CSRF header required');
@@ -145,7 +145,7 @@ ok('grant plugin once');
   assert.match(m.params.text, /Salom, Ali &lt;&amp;&gt;! <b>Rahmat<\/b>/, '{ism} is the escaped first name');
   assert.match(m.params.text, /^✉️ <b>Сообщение от администрации<\/b>\n\n/, 'header line first');
   assert.deepEqual(m.params.reply_markup, { inline_keyboard: [[{ text: 'Ochish', url: 'https://t.me/x' }]] });
-  assert.equal(rr.body.message.ok, true); assert.equal(rr.body.message.button_text, 'Ochish');
+  assert.equal(rr.body.message.ok, true); assert.deepEqual(rr.body.message.buttons, [[{ kind: 'url', text: 'Ochish', url: 'https://t.me/x' }]]);
   // without header
   rr = await call('/users/2003/message', { text: 'Oddiy' }); m = sent().pop();
   assert.equal(m.params.text, 'Oddiy'); assert.equal(m.params.disable_notification, undefined);
@@ -173,8 +173,27 @@ ok('grant plugin once');
   rr = await call('/users/2003/message', { text: '<b>ochiq teg' }); assert.equal(rr.body.ok, true);
   assert.equal(calls.filter((c) => c.params?.chat_id === 2003).pop().params.parse_mode, undefined);
   tg.call = origCall;
+  // a full keyboard: 3 rows - links, the Mini App, a product page (web_app buttons on PUBLIC_URL)
+  const kbRows = [[{ kind: 'url', text: 'Kanal', url: 'https://t.me/kanal' }, { kind: 'url', text: 'Sayt', url: 'https://example.uz' }], [{ kind: 'app', text: "Do'kon" }], [{ kind: 'product', text: 'Plagin', product: 'stickman-studio' }]];
+  rr = await call('/users/2003/message', { text: 'Klaviatura', buttons: kbRows }); m = sent().pop();
+  assert.equal(rr.body.ok, true);
+  assert.deepEqual(m.params.reply_markup.inline_keyboard, [[{ text: 'Kanal', url: 'https://t.me/kanal' }, { text: 'Sayt', url: 'https://example.uz' }], [{ text: "Do'kon", web_app: { url: 'https://shop.example.test' } }], [{ text: 'Plagin', web_app: { url: 'https://shop.example.test/?p=stickman-studio' } }]]);
+  // validation of the keyboard: messages name the row / button
+  const bad = async (buttons, re) => { const x = await call('/users/2003/message', { text: 'x', buttons }); assert.equal(x.status, 400); assert.equal(x.body.field, 'buttons'); if (re) assert.match(x.body.error, re); };
+  await bad([[{ kind: 'url', text: 'A', url: 'http://x.uz' }]], /1-qator, 1-tugma/);
+  await bad([[{ kind: 'url', text: 'A', url: 'https://x.uz' }, { kind: 'url', text: '', url: 'https://y.uz' }]], /1-qator, 2-tugma/);
+  await bad([[{ kind: 'url', text: 'A', url: 'javascript:alert(1)' }]]);
+  await bad([[{ kind: 'product', text: 'P', product: 'nope' }]], /mahsulot/);
+  await bad([Array.from({ length: 4 }, () => ({ kind: 'url', text: 'A', url: 'https://x.uz' }))], /3 ta/);
+  await bad(Array.from({ length: 9 }, () => [{ kind: 'url', text: 'A', url: 'https://x.uz' }]), /8 qator/);
+  await bad(Array.from({ length: 5 }, () => Array.from({ length: 3 }, () => ({ kind: 'url', text: 'A', url: 'https://x.uz' }))), /12 ta/);
+  await bad([[{ kind: 'url', text: 'x'.repeat(41), url: 'https://x.uz' }]], /1-40/);
+  await bad(['nope']);
+  assert.equal((await call('/users/2003/message', { text: 'tg link', buttons: [[{ kind: 'url', text: 'Chat', url: 'tg://resolve?domain=kanal' }]] })).body.ok, true, 'tg:// links allowed');
   // history in the user card: newest first, with status and reason
   const det = (await call('/users/2003')).body;
+  assert.deepEqual(det.messages[1].buttons, kbRows, 'the keyboard is stored with the message');
+  det.messages.splice(0, 2);
   assert.equal(det.messages.length, 5);
   assert.equal(det.messages[0].text, '<b>ochiq teg'); assert.equal(det.messages[1].ok, false); assert.match(det.messages[1].error, /bloklagan/);
   assert.equal(det.messages[2].media_kind, 'photo'); assert.ok(det.messages.every((x) => typeof x.created_at === 'number'));
@@ -260,6 +279,17 @@ assert.equal((await call('/broadcast', { text: 'Tugmali', seg: 'nobuyers', btnTe
 await new Promise((res) => setTimeout(res, 400));
 const bm = calls.find((c) => c.method === 'sendMessage' && c.params.text === 'Tugmali');
 if (bm) { assert.equal(bm.params.reply_markup.inline_keyboard[0][0].url, 'https://t.me/bot'); assert.equal(bm.params.disable_notification, true); }
+{ // multi-row keyboard in a broadcast
+  while ((await call('/broadcast')).body.running) await new Promise((res) => setTimeout(res, 50));
+  calls.length = 0;
+  const r2 = await call('/broadcast', { text: 'Klaviatura', seg: 'all', buttons: [[{ kind: 'app', text: "Do'kon" }, { kind: 'url', text: 'Kanal', url: 'https://t.me/k' }], [{ kind: 'product', text: 'Plagin', product: 'stickman-studio' }]] });
+  assert.equal(r2.status, 200);
+  while ((await call('/broadcast')).body.running) await new Promise((res) => setTimeout(res, 50));
+  const tm = calls.find((c) => c.method === 'sendMessage' && c.params.text === 'Klaviatura');
+  assert.equal((await call('/broadcast')).body.history[0].buttons, 3, 'history counts the buttons');
+  assert.deepEqual(tm.params.reply_markup.inline_keyboard, [[{ text: "Do'kon", web_app: { url: 'https://shop.example.test' } }, { text: 'Kanal', url: 'https://t.me/k' }], [{ text: 'Plagin', web_app: { url: 'https://shop.example.test/?p=stickman-studio' } }]]);
+  assert.equal((await call('/broadcast', { text: 'x', buttons: [[{ kind: 'url', text: 'A', url: 'http://a.uz' }]] })).body.field, 'buttons');
+}
 ok('dashboard and broadcast (audience, button, silent, history)');
 
 // ---------- Stars wallet in the admin panel + Mini App API ----------

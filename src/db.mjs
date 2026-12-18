@@ -250,6 +250,7 @@ export async function createDb(conn, opts = {}) {
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     )`);
     await query('CREATE INDEX IF NOT EXISTS admin_messages_user_idx ON admin_messages (user_id, id DESC)');
+    await query('ALTER TABLE admin_messages ADD COLUMN IF NOT EXISTS buttons TEXT');   // JSON rows of the inline keyboard
     await query(`CREATE TABLE IF NOT EXISTS product_views (
       product_id TEXT NOT NULL,
       user_id    BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
@@ -1272,14 +1273,16 @@ export async function createDb(conn, opts = {}) {
     },
     // ---- private admin -> customer messages (user card) ----
     async addAdminMessage(m) {
-      const r = await query(`INSERT INTO admin_messages (user_id, text, media_kind, media_name, button_text, button_url, ok, error)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id, extract(epoch from created_at)::bigint AS created_at`,
-      [m.userId, m.text || '', m.mediaKind || null, m.mediaName || null, m.buttonText || null, m.buttonUrl || null, !!m.ok, m.error || null]);
+      const first = m.buttons?.[0]?.[0];
+      const r = await query(`INSERT INTO admin_messages (user_id, text, media_kind, media_name, button_text, button_url, buttons, ok, error)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, extract(epoch from created_at)::bigint AS created_at`,
+      [m.userId, m.text || '', m.mediaKind || null, m.mediaName || null, first?.text || null, first?.url || null, m.buttons?.length ? JSON.stringify(m.buttons) : null, !!m.ok, m.error || null]);
       return { id: Number(r[0].id), created_at: Number(r[0].created_at) };
     },
     async adminMessages(userId, limit = 50) {
-      return (await query(`SELECT id, text, media_kind, media_name, button_text, button_url, ok, error, extract(epoch from created_at)::bigint AS created_at
-        FROM admin_messages WHERE user_id = $1 ORDER BY id DESC LIMIT $2`, [userId, limit])).map((r) => ({ ...r, id: Number(r.id), created_at: Number(r.created_at) }));
+      const parse = (r) => { try { const b = r.buttons ? JSON.parse(r.buttons) : null; if (Array.isArray(b)) return b; } catch { /* fall through */ } return r.button_text ? [[{ kind: 'url', text: r.button_text, url: r.button_url }]] : []; };
+      return (await query(`SELECT id, text, media_kind, media_name, button_text, button_url, buttons, ok, error, extract(epoch from created_at)::bigint AS created_at
+        FROM admin_messages WHERE user_id = $1 ORDER BY id DESC LIMIT $2`, [userId, limit])).map((r) => ({ id: Number(r.id), text: r.text, media_kind: r.media_kind, media_name: r.media_name, buttons: parse(r), ok: r.ok, error: r.error, created_at: Number(r.created_at) }));
     },
     async adminOrders({ status = null, undelivered = false, limit = 25, offset = 0, q = '' }) {
       const conds = [];

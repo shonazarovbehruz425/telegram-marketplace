@@ -171,10 +171,50 @@ export function createAdmin({ db, core, tg, env, root }) {
   const bc = { running: false, total: 0, sent: 0, failed: 0, cancelled: false, seg: 'all', startedAt: 0 };
   const SEGS = ['all', 'buyers', 'nobuyers', 'lang_uz', 'lang_en', 'lang_ru'];
   const loadHist = () => { try { return JSON.parse(db.getSetting('bc_history') || '[]'); } catch { return []; } };
+  // ---- inline keyboard under a message (broadcast + private message) ----
+  // rows = [[{ kind: 'url' | 'app' | 'product', text, url?, product? }]]: a link, the Mini App, or one product's page in the Mini App
+  const KB = { rows: 8, perRow: 3, total: 12, text: 40 };
+  const KB_URL = /^(https:\/\/|tg:\/\/)[^\s]{3,500}$/i;
+  function parseButtons(b) {
+    let rows = Array.isArray(b.buttons) ? b.buttons : null;
+    if (!rows && (String(b.btnText || '').trim() || String(b.btnUrl || '').trim())) rows = [[{ kind: 'url', text: b.btnText, url: b.btnUrl }]];   // the old single button
+    if (!rows) return { rows: [] };
+    if (!rows.every(Array.isArray)) return { error: 'Tugmalar noto\'g\'ri', field: 'buttons' };
+    rows = rows.filter((r) => r.length);
+    if (rows.length > KB.rows) return { error: `Ko'pi bilan ${KB.rows} qator tugma`, field: 'buttons' };
+    if (rows.reduce((a, r) => a + r.length, 0) > KB.total) return { error: `Ko'pi bilan ${KB.total} ta tugma`, field: 'buttons' };
+    const out = [];
+    for (const [i, r] of rows.entries()) {
+      if (r.length > KB.perRow) return { error: `${i + 1}-qator: bir qatorda ko'pi bilan ${KB.perRow} ta tugma`, field: 'buttons' };
+      const row = [];
+      for (const [j, x] of r.entries()) {
+        const at = `${i + 1}-qator, ${j + 1}-tugma`;
+        const kind = ['url', 'app', 'product'].includes(x?.kind) ? x.kind : 'url';
+        const text = String(x?.text ?? '').trim();
+        if (!text || Array.from(text).length > KB.text) return { error: `${at}: matn 1-${KB.text} belgi bo'lsin`, field: 'buttons' };
+        if (kind === 'url') {
+          const url = String(x.url ?? '').trim();
+          if (!KB_URL.test(url)) return { error: `${at}: havola https:// (yoki tg://) bilan boshlansin`, field: 'buttons' };
+          row.push({ kind, text, url });
+        } else {
+          if (!core.httpsUrl()) return { error: `${at}: Mini App tugmasi uchun PUBLIC_URL (https) sozlanmagan`, field: 'buttons' };
+          if (kind === 'product') {
+            const p = core.product(String(x.product || ''));
+            if (!p || !p.listed) return { error: `${at}: mahsulot topilmadi yoki sotuvda emas`, field: 'buttons' };
+            row.push({ kind, text, product: p.id });
+          } else row.push({ kind, text });
+        }
+      }
+      out.push(row);
+    }
+    return { rows: out };
+  }
+  const kbMarkup = (rows) => rows.map((r) => r.map((x) => (x.kind === 'url' ? { text: x.text, url: x.url }
+    : { text: x.text, web_app: { url: x.kind === 'product' ? `${core.httpsUrl()}/?p=${encodeURIComponent(x.product)}` : core.httpsUrl() } })));
   const msgExtra = (o) => ({
     link_preview_options: { is_disabled: true },
     ...(o.silent ? { disable_notification: true } : {}),
-    ...(o.button ? { reply_markup: { inline_keyboard: [[{ text: o.button.text, url: o.button.url }]] } } : {}),
+    ...(o.buttons?.length ? { reply_markup: { inline_keyboard: kbMarkup(o.buttons) } } : {}),
   });
   // one pending attachment (photo | video | document); Telegram file_id is cached after the first delivery
   let bcMedia = null;
@@ -217,7 +257,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       }
       bc.running = false;
       if (o.media && bcMedia === o.media) bcMedia = null;
-      const h = [{ at: bc.startedAt, seg: o.seg, total: bc.total, sent: bc.sent, failed: bc.failed, cancelled: bc.cancelled, media: o.media?.kind || null, text: o.text.slice(0, 160) }, ...loadHist()].slice(0, 10);
+      const h = [{ at: bc.startedAt, seg: o.seg, total: bc.total, sent: bc.sent, failed: bc.failed, cancelled: bc.cancelled, media: o.media?.kind || null, buttons: (o.buttons || []).reduce((a, r) => a + r.length, 0), text: o.text.slice(0, 160) }, ...loadHist()].slice(0, 10);
       await db.setSetting('bc_history', JSON.stringify(h)).catch(() => {});
     })().catch((e) => { console.error('[broadcast]', e); bc.running = false; });
     return true;
@@ -257,6 +297,13 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (x.e && badHtml(x.e)) x = await go(false);
     if (x.e || cap) return x;
     return dmSend(uid, { ...o, media: null });
+  }
+
+  // the bot's @username for the "Botga o'tish" preset (asked once)
+  let botName = null;
+  async function botUser() {
+    if (botName === null) { try { botName = (await tg.call('getMe'))?.username || ''; } catch { return ''; } }
+    return botName;
   }
 
   // ---------- referral helpers ----------
@@ -301,7 +348,7 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (req.method !== 'GET' && req.headers['x-admin'] !== '1') return json(res, 403, { error: 'csrf' });
 
     if (route === 'POST /logout') return json(res, 200, { ok: true }, { 'Set-Cookie': `tp_admin=; HttpOnly; SameSite=Strict; Path=${BASE}; Max-Age=0` });
-    if (route === 'GET /me') return json(res, 200, { ok: true, publicUrl: core.publicUrl(), storage: core.storage.mode, ephemeral: core.storage.mode === 'local' && !!env.RENDER, stockKey: { configured: db.sealer.configured, weak: db.sealer.weak, ...(await db.stockHealth()) } });
+    if (route === 'GET /me') return json(res, 200, { ok: true, publicUrl: core.publicUrl(), appUrl: core.httpsUrl(), botUser: await botUser(), storage: core.storage.mode, ephemeral: core.storage.mode === 'local' && !!env.RENDER, stockKey: { configured: db.sealer.configured, weak: db.sealer.weak, ...(await db.stockHealth()) } });
     // seals stock that was added before STOCK_KEY existed (counts only in the answer and the log, never values)
     if (route === 'POST /stock/seal') {
       if (!db.sealer.configured) return json(res, 409, { error: 'STOCK_KEY sozlanmagan - avval serverda STOCK_KEY ni kiriting' });
@@ -357,22 +404,18 @@ export function createAdmin({ db, core, tg, env, root }) {
       const media = b.media ? dmMediaOf(uid) : null;
       if (b.media && !media) return json(res, 400, { error: 'Biriktirilgan fayl topilmadi - qayta biriktiring', field: 'media' });
       if ((!raw && !media) || raw.length > 4000) return json(res, 400, { error: 'Matn 1-4000 belgi bo\'lsin (yoki fayl biriktiring)', field: 'text' });
-      let button = null;
-      const bt = String(b.btnText || '').trim(), bu = String(b.btnUrl || '').trim();
-      if (bt || bu) {
-        if (!bt || bt.length > 32) return json(res, 400, { error: 'Tugma matni 1-32 belgi bo\'lsin', field: 'btnText' });
-        if (!/^https:\/\/[^\s]{3,500}$/i.test(bu)) return json(res, 400, { error: 'Tugma havolasi https:// bilan boshlansin', field: 'btnUrl' });
-        button = { text: bt, url: bu };
-      }
+      const kb = parseButtons(b);
+      if (kb.error) return json(res, 400, { error: kb.error, field: kb.field });
+      const buttons = kb.rows;
       // {ism} = the customer's first name; the optional header line is in the customer's language
       const body = raw.replace(/\{ism\}/gi, esc(user.first_name || ''));
       const text = b.header ? (body ? `${tr(user.lang).dm_header}\n\n${body}` : tr(user.lang).dm_header) : body;
-      const x = await dmSend(uid, { text, button, silent: !!b.silent, media });
+      const x = await dmSend(uid, { text, buttons, silent: !!b.silent, media });
       const error = x.e ? dmError(x.e) : null;
       if (x.e) console.error('[dm]', uid, x.e.message);
-      const row = await db.addAdminMessage({ userId: uid, text, mediaKind: media?.kind, mediaName: media?.filename, buttonText: button?.text, buttonUrl: button?.url, ok: !x.e, error });
+      const row = await db.addAdminMessage({ userId: uid, text, mediaKind: media?.kind, mediaName: media?.filename, buttons, ok: !x.e, error });
       if (!x.e && media) dmMedia.delete(uid);
-      const message = { ...row, text, media_kind: media?.kind || null, media_name: media?.filename || null, button_text: button?.text || null, button_url: button?.url || null, ok: !x.e, error };
+      const message = { ...row, text, media_kind: media?.kind || null, media_name: media?.filename || null, buttons, ok: !x.e, error };
       return json(res, 200, x.e ? { ok: false, error, message } : { ok: true, message });
     }
 
@@ -775,15 +818,10 @@ export function createAdmin({ db, core, tg, env, root }) {
       const text = String(b.text || '').trim();
       if ((!text && !(b.media && bcMedia)) || text.length > 4000) return json(res, 400, { error: 'Matn 1-4000 belgi bo\'lsin (yoki fayl biriktiring)' });
       const seg = SEGS.includes(b.seg) ? b.seg : 'all';
-      let button = null;
-      const bt = String(b.btnText || '').trim(), bu = String(b.btnUrl || '').trim();
-      if (bt || bu) {
-        if (!bt || bt.length > 32) return json(res, 400, { error: 'Tugma matni 1-32 belgi bo\'lsin' });
-        if (!/^https:\/\/[^\s]{3,500}$/i.test(bu)) return json(res, 400, { error: 'Tugma havolasi https:// bilan boshlansin' });
-        button = { text: bt, url: bu };
-      }
+      const kb = parseButtons(b);
+      if (kb.error) return json(res, 400, { error: kb.error, field: kb.field });
       const useMedia = !!b.media && !!bcMedia;
-      const o = { text, seg, button, silent: !!b.silent, media: useMedia ? bcMedia : null };
+      const o = { text, seg, buttons: kb.rows, silent: !!b.silent, media: useMedia ? bcMedia : null };
       if (route.endsWith('/test')) {
         const to = core.adminIds(); let n = 0;
         for (const id of to) if (await sendOne(id, o)) n++;
