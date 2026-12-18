@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 // (write-through) so the sync helpers used while building keyboards stay cheap. Everything else is async.
 import { isLang, fromTelegram } from './i18n.mjs';
 import { createSealer } from './secrets.mjs';
-import { isRepeatableSection, cleanItemFields, ITEM_REQUIRED } from './sections.mjs';
+import { isRepeatable, cleanItemFields, ITEM_REQUIRED } from './sections.mjs';
 
 // Reserved stock of a customer's receipt that waits for the admin (card orders in "review") is held for a day, not for the 2 h payment window.
 export const STOCK_REVIEW_HOLD_SEC = 24 * 3600;
@@ -60,7 +60,19 @@ export async function createDb(conn, opts = {}) {
   const touchStock = () => refreshStock().catch((e) => console.error('[stock refresh]', e.message));
   // a product whose sales consume one stock row each
   const needsStock = (row) => !!row && !!row.delivery && row.delivery !== 'file' && row.stock_mode === 'unique';
-  const isRepeatableProduct = (productId) => isRepeatableSection(cache.products.get(productId)?.section);
+  // AI products with their own item per sale (not a shared payload) may be bought again; see sections.isRepeatable
+  const isRepeatableProduct = (productId) => { const r = cache.products.get(productId); return !!r && isRepeatable(r.section, r.stock_mode); };
+  // Double-tap guard for repeatable wallet purchases. The one-paid-order unique index does not cover them, so inside the buying
+  // transaction (after a per-customer+product advisory lock) a purchase of the same product from the same wallet (currency) within
+  // REBUY_GUARD_SEC is the same tap.
+  const REBUY_GUARD_SEC = 5;
+  const duplicateTap = () => Object.assign(new Error('duplicate purchase'), { code: 'DUPLICATE' });
+  async function guardRebuy(q, userId, productId, currency) {
+    await q('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rebuy:${userId}:${productId}`]);
+    const recent = await q(`SELECT 1 FROM orders WHERE user_id = $1 AND product_id = $2 AND status = 'paid' AND method = 'balance' AND currency = $4
+      AND paid_at > now() - make_interval(secs => $3) LIMIT 1`, [userId, productId, REBUY_GUARD_SEC, currency]);
+    if (recent.length) throw duplicateTap();
+  }
 
   async function reload() {
     cache.products = new Map((await query('SELECT * FROM products')).map((r) => [r.id, r]));
@@ -406,6 +418,7 @@ export async function createDb(conn, opts = {}) {
       const stocked = needsStock(cache.products.get(productId));
       try {
         const r = await tx(async (q) => {
+          if (repeatable) await guardRebuy(q, userId, productId, 'XTR');
           const o = (await q(`INSERT INTO orders (user_id, product_id, method, amount, currency, status, repeatable) VALUES ($1,$2,'balance',$3,'XTR','pending',$4) RETURNING *`, [userId, productId, stars, repeatable]))[0];
           if (stocked && !(await takeStock(q, o.id, productId))) throw noStock();
           await q(`SELECT credit_stars($1, $2, 'purchase', $3, $4)`, [userId, -stars, o.id, `Xarid: ${productId}`]);
@@ -419,6 +432,7 @@ export async function createDb(conn, opts = {}) {
         return r;
       } catch (e) {
         if (e.code === 'NO_STOCK') return { error: 'soldout' };
+        if (e.code === 'DUPLICATE') return { error: 'duplicate' };
         if (e.code === 'P0001') return { error: 'insufficient' };
         if (e.code === '23505') return { error: 'owned' };
         throw e;
@@ -447,6 +461,7 @@ export async function createDb(conn, opts = {}) {
       await reload();
     },
     getProduct: (id) => cache.products.get(id) || null,
+    isRepeatable: (id) => isRepeatableProduct(id),
     allProducts: () => [...cache.products.values()].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || a.id.localeCompare(b.id)),
     // admin panel: create / update / delete
     async createProduct(p) {
@@ -818,6 +833,7 @@ export async function createDb(conn, opts = {}) {
       const stocked = needsStock(cache.products.get(productId));
       try {
         const r = await tx(async (q) => {
+          if (repeatable) await guardRebuy(q, userId, productId, 'UZS');
           const o = (await q(`INSERT INTO orders (user_id, product_id, method, amount, currency, status, repeatable) VALUES ($1,$2,'balance',$3,'UZS','pending',$4) RETURNING *`, [userId, productId, amountUzs, repeatable]))[0];
           if (stocked && !(await takeStock(q, o.id, productId))) throw noStock();
           await q(`SELECT credit_balance($1, $2, 'purchase', $3, $4)`, [userId, -amountUzs, o.id, `Xarid: ${productId}`]);
@@ -831,6 +847,7 @@ export async function createDb(conn, opts = {}) {
         return r;
       } catch (e) {
         if (e.code === 'NO_STOCK') return { error: 'soldout' };
+        if (e.code === 'DUPLICATE') return { error: 'duplicate' };
         if (e.code === 'P0001') return { error: 'insufficient' };
         if (e.code === '23505') return { error: 'owned' };
         throw e;

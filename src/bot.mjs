@@ -811,6 +811,7 @@ export function createBot({ db, tg, core, env }) {
       return serial(`${uid}:${p.id}`, async () => {
         const r = await payFreeingOwnHold(uid, p, async () => (await db.starsBalance(uid)) >= p.price_stars, () => db.payWithStarsBalance(uid, p.id, p.price_stars));
         if (r.error === 'insufficient') return answer(cb.id, t.a_wallet_low, true);
+        if (r.error === 'duplicate') return answer(cb.id, t.a_dup, true);
         if (r.error === 'owned') return answer(cb.id, t.a_owned, true);
         if (r.error === 'soldout') return answer(cb.id, t.a_soldout, true);
         await answer(cb.id, t.a_paid_wallet);
@@ -861,6 +862,7 @@ export function createBot({ db, tg, core, env }) {
       return serial(`${uid}:${p.id}`, async () => {
         const r = await payFreeingOwnHold(uid, p, async () => ((await db.getUser(uid))?.balance_uzs ?? 0) >= p.price_uzs, () => db.payWithBalance(uid, p.id, p.price_uzs));
         if (r.error === 'insufficient') return answer(cb.id, t.a_balance_low, true);
+        if (r.error === 'duplicate') return answer(cb.id, t.a_dup, true);
         if (r.error === 'owned') return answer(cb.id, t.a_owned, true);
         if (r.error === 'soldout') return answer(cb.id, t.a_soldout, true);
         await answer(cb.id, t.a_paid_balance);

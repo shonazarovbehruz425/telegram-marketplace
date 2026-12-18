@@ -34,7 +34,10 @@ the Mini App stays neo-brutalism + liquid-glass (sun-yellow `--yellow`, `--ink`,
 - `stock_mode` (only when `delivery != 'file'`): `'unique'` (each sale consumes one stock item) | `'shared'` (one payload for everybody, unlimited).
 - Item fields (`ITEM_FIELDS`): account `{login,password,note}`, link `{link,note}`, text `{text,note}`; required: account login+password, link link, text text.
   Max 2000 chars per field. Same shape for shared payloads.
-- Repeatable: `isRepeatableSection('ai')` = true - a customer may buy the same AI product several times (each purchase = own order + own item).
+- Repeatable: `isRepeatable(section, stockMode)` = `section === 'ai' && stockMode !== 'shared'` - a customer may buy the same AI product several times (each purchase = own order + own item).
+  A SHARED AI product (one link / text for everybody) is one-per-customer like programs and plugins: a second purchase would only deliver the identical content.
+- Double-tap guard: for repeatable products, `payWithBalance` / `payWithStarsBalance` take a per-(customer, product) advisory lock and refuse (`{ error: 'duplicate' }`, HTTP 409 `code: 'duplicate'`)
+  a purchase from the same wallet (currency) made within 5 s of the previous one - that is the same tap, not a new purchase. Nothing is debited or reserved.
   Plugins/programs: one purchase per customer (as today).
 
 ## 2. Database (backend owns; `db/schema.sql` AND `migrate()` in `src/db.mjs` get the SAME statements; both idempotent)

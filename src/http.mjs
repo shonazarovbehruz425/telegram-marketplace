@@ -243,6 +243,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
       const r = await db.payWithBalance(user.id, p.id, p.price_uzs);
       if (r.error === 'insufficient') return json(res, 409, { error: t.e_balance_low });
+      if (r.error === 'duplicate') return json(res, 409, { error: t.e_dup, code: 'duplicate' });
       if (r.error === 'owned') return json(res, 409, { error: t.e_owned });
       if (r.error === 'soldout') return soldOut(res, t);
       core.finishBalancePurchase(r).catch((e) => console.error('[balance deliver]', e.message));
@@ -254,6 +255,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
       const r = await db.payWithStarsBalance(user.id, p.id, p.price_stars);
       if (r.error === 'insufficient') return json(res, 409, { error: t.e_wallet_low });
+      if (r.error === 'duplicate') return json(res, 409, { error: t.e_dup, code: 'duplicate' });
       if (r.error === 'owned') return json(res, 409, { error: t.e_owned });
       if (r.error === 'soldout') return soldOut(res, t);
       core.finishBalancePurchase(r).catch((e) => console.error('[wallet deliver]', e.message));

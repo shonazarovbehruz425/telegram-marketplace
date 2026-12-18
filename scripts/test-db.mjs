@@ -142,6 +142,8 @@ const mkUser = async (uzs = 200000, stars = 2000) => {
   return id;
 };
 const mkProd = async (id, o = {}) => { await dbk.createProduct({ id, name: id, price_stars: 10, price_uzs: 5000, category: 'T', version: '', tagline: '', description: '', features: [], section: 'ai', delivery: 'text', stock_mode: 'unique', ...o }); return id; };
+// a "later" purchase: the double-tap guard only looks at the last few seconds
+const age = (uid) => conn.query("UPDATE orders SET paid_at = paid_at - interval '1 minute' WHERE user_id = $1 AND status = 'paid'", [uid]);
 const keys = (n, prefix = 'K') => Array.from({ length: n }, (_, i) => ({ text: `${prefix}-${i + 1}` }));
 const stockRows = (pid) => conn.query('SELECT id, status, order_id, enc, data, reserved_until, sold_at FROM product_stock WHERE product_id = $1 ORDER BY id', [pid]);
 // the invariants that must hold after ANY sequence of operations: nobody gets one item twice, nobody shares an item
@@ -343,7 +345,7 @@ ok('addStock: fingerprint dedupe (login + password), validation, only unique-sto
   await mkProd('rep-prog', { section: 'program', delivery: 'text' }); await dbk.addStock('rep-prog', keys(3, 'PG'));
   const u = await mkUser(); const v = await mkUser();
   const items = [];
-  for (let i = 0; i < 3; i++) { const r = await dbk.payWithBalance(u, 'rep-ai', 5000); assert.ok(!r.error, `AI purchase ${i + 1}`); items.push((await dbk.itemFor(r.order)).fields.text); assert.equal(r.order.repeatable, true); }
+  for (let i = 0; i < 3; i++) { if (i) await age(u); const r = await dbk.payWithBalance(u, 'rep-ai', 5000); assert.ok(!r.error, `AI purchase ${i + 1}`); items.push((await dbk.itemFor(r.order)).fields.text); assert.equal(r.order.repeatable, true); }
   assert.equal(new Set(items).size, 3, 'each AI purchase = its own item'); assert.equal((await dbk.userPaid(u)).filter((o) => o.product_id === 'rep-ai').length, 3);
   assert.ok(!(await dbk.payWithStarsBalance(u, 'rep-ai', 10)).error, 'wallet too');
   // program: once
@@ -365,6 +367,40 @@ ok('addStock: fingerprint dedupe (login + password), validation, only unique-sto
   ok('repeatable: AI products can be bought again (own order + own item each), programs / plugins stay one-per-customer, a refused repeat consumes nothing');
 }
 
+// ---------- double-tap guard (repeatable wallet purchases) + shared AI = one per customer ----------
+{
+  await mkProd('tap-ai'); await dbk.addStock('tap-ai', keys(6, 'TP'));
+  await mkProd('tap-shared', { delivery: 'link', stock_mode: 'shared', shared: { link: 'https://join.example/shared' } });
+  const u = await mkUser();
+  // two taps at once: exactly one purchase, one item, one debit; the other tap is told it was a duplicate
+  const bal0 = (await dbk.getUser(u)).balance_uzs;
+  const taps = await Promise.all([dbk.payWithBalance(u, 'tap-ai', 5000), dbk.payWithBalance(u, 'tap-ai', 5000), dbk.payWithBalance(u, 'tap-ai', 5000)]);
+  assert.equal(taps.filter((r) => !r.error).length, 1, JSON.stringify(taps.map((r) => r.error || 'paid')));
+  assert.deepEqual(taps.filter((r) => r.error).map((r) => r.error), ['duplicate', 'duplicate']);
+  assert.equal((await dbk.getUser(u)).balance_uzs, bal0 - 5000, 'debited once');
+  assert.equal(dbk.stockCounts('tap-ai').sold, 1, 'one item consumed'); assert.equal((await dbk.userPaid(u)).filter((o) => o.product_id === 'tap-ai').length, 1);
+  // an immediate second tap (sequential) is the same tap too
+  assert.deepEqual(await dbk.payWithBalance(u, 'tap-ai', 5000), { error: 'duplicate' });
+  // the other wallet is another purchase, not the same tap
+  assert.ok(!(await dbk.payWithStarsBalance(u, 'tap-ai', 10)).error, 'Stars wallet right after the UZS balance is allowed');
+  assert.deepEqual(await dbk.payWithStarsBalance(u, 'tap-ai', 10), { error: 'duplicate' });
+  // someone else is not affected
+  const v = await mkUser(); assert.ok(!(await dbk.payWithBalance(v, 'tap-ai', 5000)).error, 'another customer buys at the same moment');
+  // a real second purchase later goes through
+  await age(u); assert.ok(!(await dbk.payWithBalance(u, 'tap-ai', 5000)).error, 'after the window a repeat is a new purchase');
+  assert.equal((await dbk.userPaid(u)).filter((o) => o.product_id === 'tap-ai').length, 3);
+  // a duplicate leaves nothing behind: no pending order, no reservation
+  assert.equal(Number((await conn.query(`SELECT count(*) AS c FROM orders WHERE user_id = $1 AND status = 'pending'`, [u]))[0].c), 0);
+  await invariants('tap-ai', 'tap-ai');
+  // shared AI product: the same content for everybody, so it is one per customer (not repeatable)
+  assert.equal(dbk.isRepeatable('tap-ai'), true); assert.equal(dbk.isRepeatable('tap-shared'), false); assert.equal(dbk.isRepeatable('geoglobe'), false);
+  const s1 = await dbk.payWithBalance(u, 'tap-shared', 5000); assert.ok(!s1.error); assert.equal(s1.order.repeatable, false);
+  assert.deepEqual(await dbk.payWithBalance(u, 'tap-shared', 5000), { error: 'owned' }); assert.deepEqual(await dbk.payWithStarsBalance(u, 'tap-shared', 10), { error: 'owned' });
+  const o2 = await dbk.createOrder(u, 'tap-shared', 'stars', 10, 'XTR', 'pending'); assert.equal((await dbk.getOrder(o2)).repeatable, false);
+  assert.equal(await code(dbk.markPaid(o2, 'dup1')), '23505', 'the unique index covers a shared AI product');
+  ok('double-tap guard: parallel taps buy once, other wallet / customer / later purchase unaffected, nothing left behind; shared AI is one-per-customer');
+}
+
 // ---------- shared mode ----------
 {
   await mkProd('shr-link', { delivery: 'link', stock_mode: 'shared', shared: { link: 'https://join.example/abc', note: 'welcome' } });
@@ -373,7 +409,7 @@ ok('addStock: fingerprint dedupe (login + password), validation, only unique-sto
   for (const u of buyers) { const r = await dbk.payWithBalance(u, 'shr-link', 5000); assert.ok(!r.error, 'shared: never sold out'); orders.push(r.order); }
   assert.equal((await dbk.listStock('shr-link')).counts.total, 0, 'no rows are consumed'); assert.equal((await stockRows('shr-link')).length, 0);
   for (const o of orders) assert.deepEqual((await dbk.itemFor(o)).fields, { link: 'https://join.example/abc', note: 'welcome' });
-  const r2 = await dbk.payWithStarsBalance(buyers[0], 'shr-link', 10); assert.ok(!r2.error, 'repeatable: the same customer again'); assert.equal(r2.order.repeatable, true);
+  assert.deepEqual(await dbk.payWithStarsBalance(buyers[0], 'shr-link', 10), { error: 'owned' }, 'shared content: the same customer cannot buy it twice');
   // editing the shared payload applies to every re-delivery
   await dbk.updateProduct('shr-link', { shared: { link: 'https://join.example/new' } });
   assert.deepEqual((await dbk.itemFor(orders[0])).fields, { link: 'https://join.example/new' });

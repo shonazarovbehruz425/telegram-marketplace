@@ -36,6 +36,7 @@ export default {
 
     // ---- answers / errors ----
     a_soldout: "Tugagan - hozircha zaxirada yo'q",
+    a_dup: "Xarid hozirgina amalga oshirildi. Yana olish uchun bir necha soniya kuting.",
     pre_soldout: "Afsuski, mahsulot tugab qoldi. To'lov qilmang - keyinroq qayta urinib ko'ring.",
     pre_owned: 'Siz buni allaqachon sotib olgansiz.',
     a_owned_sending: 'Siz allaqachon sotib olgansiz - yuborilmoqda',
@@ -69,6 +70,7 @@ export default {
     purchases_head: (n, page = 0, pages = 1) => `🧾 <b>Your purchases</b> · ${n}${pages > 1 ? ` · ${page + 1}/${pages}` : ''}\n<i>Pick one to get it again:</i>`,
 
     a_soldout: 'Sold out - nothing in stock right now',
+    a_dup: 'Just purchased. Wait a few seconds if you want to buy it again.',
     pre_soldout: 'Sorry, this item has just sold out. Please do not pay - try again later.',
     pre_owned: 'You already bought this.',
     a_owned_sending: 'You already own this - sending it',
@@ -101,6 +103,7 @@ export default {
     purchases_head: (n, page = 0, pages = 1) => `🧾 <b>Ваши покупки</b> · ${n}${pages > 1 ? ` · ${page + 1}/${pages}` : ''}\n<i>Выберите, чтобы получить снова:</i>`,
 
     a_soldout: 'Закончилось - сейчас нет в наличии',
+    a_dup: 'Покупка только что оформлена. Подождите несколько секунд, чтобы купить ещё раз.',
     pre_soldout: 'К сожалению, товар только что закончился. Не оплачивайте - попробуйте позже.',
     pre_owned: 'Вы уже купили это.',
     a_owned: 'Вы уже купили это',

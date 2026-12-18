@@ -14,6 +14,9 @@ export const isDelivery = (d) => DELIVERIES.includes(d);
 export const isStockDelivery = (delivery) => delivery !== 'file';
 // a customer may buy the same product again (each purchase = its own order and its own stock item)
 export const isRepeatableSection = (section) => section === 'ai';
+// The real rule: only AI products with their OWN item per sale are repeatable. A shared payload (one link / text for everybody)
+// gives a second purchase the identical content, so it is one-per-customer like programs and plugins.
+export const isRepeatable = (section, stockMode) => isRepeatableSection(section) && stockMode !== 'shared';
 
 // fields a stock item / shared payload may carry, per delivery kind (first = required)
 export const ITEM_FIELDS = { account: ['login', 'password', 'note'], link: ['link', 'note'], text: ['text', 'note'] };

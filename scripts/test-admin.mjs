@@ -897,7 +897,12 @@ ok('broadcast attachments (validation, caption, file_id reuse, long text split)'
   const shared = msgs(U1).concat(msgs(U2)).filter((m) => /x\.test\/join/.test(m.text || '')); assert.equal(shared.length, 2); assert.ok(shared.every((m) => m.protect_content));
   assert.equal((await U(U2, '/api/item', { orderId: b.body.orderId })).body.fields.link, 'https://x.test/join?t=1'); assert.equal((await U(U2, '/api/item', { orderId: b.body.orderId })).body.fields.note, 'hi');
   assert.equal((await U(U3, '/api/state')).body.products.find((p) => p.id === 'shared-link').soldOut, false, 'shared products never sell out');
-  assert.equal((await U(U1, '/api/buy/balance', { id: 'shared-link' })).status, 200, 'repeatable (AI): the same customer may buy again');
+  {
+    const again = await U(U1, '/api/buy/balance', { id: 'shared-link' });
+    assert.equal(again.status, 409, 'a shared AI payload is the same content for everybody: one per customer'); assert.ok(again.body.error);
+    const sl = (await U(U1, '/api/state')).body.products.find((p) => p.id === 'shared-link');
+    assert.equal(sl.owned, true); assert.equal(sl.repeatable, false); assert.deepEqual(sl.purchases, [], 'purchases[] is for repeatable products only');
+  }
   b = await U(U1, '/api/buy/balance', { id: 'prog-shared' }); assert.equal(b.status, 200); assert.equal((await U(U1, '/api/buy/balance', { id: 'prog-shared' })).status, 409, 'programs: one per customer'); assert.equal((await U(U1, '/api/buy/wallet', { id: 'prog-shared' })).status, 409);
   assert.equal((await U(U1, '/api/buy/stars', { id: 'prog-shared' })).status, 409); assert.equal((await U(U1, '/api/buy/card', { id: 'prog-shared' })).status, 409);
   assert.equal((await U(U1, '/api/state')).body.products.find((p) => p.id === 'prog-shared').purchases.length, 0, 'purchases[] is for repeatable products only'); assert.equal((await U(U1, '/api/state')).body.products.find((p) => p.id === 'prog-shared').owned, true);

@@ -8,7 +8,7 @@ import { LIMITS, keyKind, isUploadKey } from './storage.mjs';
 import { serveFile } from './http.mjs';
 import { aspectOf } from './imgsize.mjs';
 import { FORMATS } from './format.mjs';
-import { isSection, SECTION_DELIVERIES, STOCK_MODES, isStockDelivery, isRepeatableSection, cleanItemFields, parseStockText, STOCK_MAX_ENTRIES } from './sections.mjs';
+import { isSection, SECTION_DELIVERIES, STOCK_MODES, isStockDelivery, cleanItemFields, parseStockText, STOCK_MAX_ENTRIES } from './sections.mjs';
 
 const BASE = '/telegram-plugin';
 const SESSION_TTL = 12 * 3600;
@@ -308,7 +308,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (m[2] === 'block') { await db.setBlocked(uid, !!b.blocked); return json(res, 200, { ok: true }); }
       const p = core.product(String(b.product));
       if (!p) return json(res, 400, { error: 'Mahsulot topilmadi' });
-      if (!isRepeatableSection(p.section) && await db.paidOrderFor(uid, p.id)) return json(res, 409, { error: 'Foydalanuvchida bu mahsulot allaqachon bor' });
+      if (!p.repeatable && await db.paidOrderFor(uid, p.id)) return json(res, 409, { error: 'Foydalanuvchida bu mahsulot allaqachon bor' });
       const id = await db.createOrder(uid, p.id, 'grant', 0, 'XTR', 'pending');
       let o;
       try { o = await core.completeOrder(id, null); } catch (e) { if (e.code === 'NO_STOCK') return json(res, 409, { error: 'Zaxira tugagan' }); throw e; }

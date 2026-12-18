@@ -42,6 +42,7 @@ const labels = {
 export default {
   uz: {
     e_soldout: "Hozircha tugagan - zaxirada qolmadi",
+    e_dup: "Xarid hozirgina amalga oshirildi. Yana olish uchun bir necha soniya kuting.",
     e_unreadable: "Ma'lumotni ochib bo'lmadi. Admin bilan bog'laning.",
     e_item_unknown: 'Topilmadi',
     item_labels: labels.uz,
@@ -57,6 +58,7 @@ export default {
   },
   en: {
     e_soldout: 'Sold out - nothing left in stock right now',
+    e_dup: 'Just purchased. Wait a few seconds if you want to buy it again.',
     e_unreadable: 'The details could not be opened. Please contact the admin.',
     e_item_unknown: 'Not found',
     item_labels: labels.en,
@@ -72,6 +74,7 @@ export default {
   },
   ru: {
     e_soldout: 'Закончилось - сейчас нет в наличии',
+    e_dup: 'Покупка только что оформлена. Подождите несколько секунд, чтобы купить ещё раз.',
     e_unreadable: 'Не удалось открыть данные. Свяжитесь с админом.',
     e_item_unknown: 'Не найдено',
     item_labels: labels.ru,

@@ -5,7 +5,7 @@ import { FORMATS, guessFormat } from './format.mjs';
 
 import { esc, fmt } from './util.mjs';
 import { tr } from './i18n.mjs';
-import { isSection, SECTION_DELIVERIES, isStockDelivery, isRepeatableSection } from './sections.mjs';
+import { isSection, SECTION_DELIVERIES, isStockDelivery, isRepeatable } from './sections.mjs';
 export { esc, fmt };
 const DOC_LIMIT = 49 * 1024 * 1024;
 export const ORDER_TTL_SEC = 2 * 60 * 60; // unpaid orders are cancelled after 2 hours
@@ -122,7 +122,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
       duration: row.duration || '',
       instructions: row.instructions || '',
       hasShared,
-      repeatable: isRepeatableSection(section),
+      repeatable: isRepeatable(section, stockMode),
       stock: counts ? { available: counts.available, reserved: counts.reserved, sold: counts.sold } : null,
       unreadable: stockBased ? (stockMode === 'shared' ? (hasShared && !sharedOk ? 1 : 0) : db.unreadableCount(id)) : 0,   // items / payload the current STOCK_KEY cannot open (not for sale)
       size: meta.size || 0,
@@ -156,8 +156,8 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
   // products customers can see (sold-out subscriptions included), sorted; section = 'plugin' | 'program' | 'ai' (omit = all)
   const listedProducts = (section) => allProducts().filter((p) => p.listed && (!section || p.section === section));
   const cardText = () => db.getSetting('card_text');
-  // repeatable (AI) products can be bought again and again: nobody "owns" them in the one-purchase sense
-  const owns = async (userId, productId) => !isRepeatableSection(db.getProduct(productId)?.section) && !!(await db.paidOrderFor(userId, productId));
+  // repeatable (AI, own item per sale) products can be bought again and again: nobody "owns" them in the one-purchase sense
+  const owns = async (userId, productId) => !db.isRepeatable(productId) && !!(await db.paidOrderFor(userId, productId));
   // the `files` argument of sendPhoto for a product's cover image, or null (async: the image may live in object storage)
   async function coverUpload(p) {
     if (!p?.hasCover) return null;

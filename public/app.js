@@ -1020,6 +1020,8 @@ async function waitOwned(id, prevOrder = null) {
 function payFail(e, btn) {
   btn.disabled = false;
   if (e.code === 'soldout') { closePay(); toast(e.message || _t('soldout_msg'), true); tg?.HapticFeedback?.notificationOccurred('error'); refresh().catch(() => {}); return; }
+  // a double tap: the first tap already bought it - show that purchase instead of an error
+  if (e.code === 'duplicate') { closePay(); toast(e.message); refresh().catch(() => {}); return; }
   toast(e.message, true);
 }
 const paidMsg = (p, k) => _t(stockBased(p) ? k + '_i' : k);

@@ -279,6 +279,15 @@ assert.match(dm.params.text, /user1@x\.test/); assert.equal(dm.params.protect_co
 ok('AI balance purchase: protected delivery, escaped credentials, no credentials to admin, pay buttons stay, same item re-sent');
 
 // ---------- 5. buy the same AI product twice, Xaridlarim, re-delivery ----------
+// a second tap right after the first purchase is a double tap: refused politely, nothing debited, no new item
+{
+  const bal = (await db.getUser(1001)).balance_uzs, paid0 = (await db.userPaid(1001)).filter((o) => o.product_id === 'ai-acc').length;
+  clear(); await cbq(alice, 'bb:ai-acc', { message_id: 93, chat: { id: 1001 }, photo: [{}] });
+  assert.ok(answers().some((a) => /hozirgina/.test(a.text || '')), 'double tap: told it was just bought');
+  assert.equal((await db.getUser(1001)).balance_uzs, bal); assert.equal((await db.userPaid(1001)).filter((o) => o.product_id === 'ai-acc').length, paid0);
+  assert.ok(!log.some((l) => l.method === 'sendMessage' && /Login/.test(l.params.text || '')), 'no second item sent');
+}
+await conn.query("UPDATE orders SET paid_at = paid_at - interval '1 minute' WHERE user_id = 1001 AND status = 'paid'");   // a real repeat purchase comes later
 clear();
 await cbq(alice, 'bb:ai-acc', { message_id: 94, chat: { id: 1001 }, photo: [{}] });
 assert.ok(!answers().some((a) => /allaqachon/.test(a.text || '')), 'repeat purchase is not "owned"');
@@ -313,7 +322,11 @@ ok('same AI product twice (balance + wallet), Xaridlarim per order with date, dm
 
 // ---------- 6. paging of Xaridlarim ----------
 {
-  for (let i = 0; i < 24; i++) { const oid = await db.createOrder(1001, 'ai-link', 'grant', 0, 'XTR', 'pending'); await core.completeOrder(oid, null); }
+  // 24 purchases of one repeatable AI product (own item each); a shared payload would be one-per-customer
+  await db.createProduct({ ...base, id: 'ai-many', name: 'Many Keys', section: 'ai', delivery: 'text', stock_mode: 'unique', tagline: '', description: 'd', sort_order: 330 });
+  await db.addStock('ai-many', Array.from({ length: 24 }, (_, i) => ({ text: 'MANY-' + i })));
+  for (let i = 0; i < 24; i++) { const oid = await db.createOrder(1001, 'ai-many', 'grant', 0, 'XTR', 'pending'); await core.completeOrder(oid, null); }
+  await db.updateProduct('ai-many', { active: false });
   clear(); await cbq(alice, 'my', { message_id: 110, chat: { id: 1001 }, text: 'menu' });
   let e = log.find((l) => l.method === 'editMessageText'); let bb = kb(e);
   assert.equal(bb.filter((x) => /^dm:/.test(x.callback_data)).length, 20); assert.ok(bb.some((x) => x.callback_data === 'mp:1'));
@@ -409,6 +422,7 @@ ok('sold-out card without pay buttons + alert on bs / bw / bb / bc, SOLD_OUT fro
   const oid2 = Number(/^o:(\d+)$/.exec(log.find((l) => l.method === 'sendInvoice').params.payload)[1]);
   await db.releaseStock(oid2);   // e.g. expired hold
   await db.creditBalance(4004, 50000, 'admin', 't');
+  await conn.query("UPDATE orders SET paid_at = paid_at - interval '1 minute' WHERE user_id = 4004 AND status = 'paid'");   // a later purchase, not the same tap
   await cbq(dina, 'bb:ai-one', { message_id: 143, chat: { id: 4004 }, photo: [{}] });
   assert.ok(sent(4004, /ONE-CODE-3/));
   pc = await pre(carl, oid2, 30);   // pre-checkout would have caught it... unless the item got free again; here none left
@@ -423,7 +437,7 @@ ok('sold-out card without pay buttons + alert on bs / bw / bb / bc, SOLD_OUT fro
   await db.addStock('ai-one', [{ text: 'ONE-CODE-4' }]);
   clear(); await cbq(carl, 'bs:ai-one', { message_id: 144, chat: { id: 3003 }, photo: [{}] });
   const oid3 = Number(/^o:(\d+)$/.exec(log.find((l) => l.method === 'sendInvoice').params.payload)[1]);
-  await db.releaseStock(oid3); await db.creditBalance(4004, 50000, 'admin', 't'); await cbq(dina, 'bb:ai-one', { message_id: 145, chat: { id: 4004 }, photo: [{}] });
+  await db.releaseStock(oid3); await db.creditBalance(4004, 50000, 'admin', 't'); await conn.query("UPDATE orders SET paid_at = paid_at - interval '1 minute' WHERE user_id = 4004 AND status = 'paid'"); await cbq(dina, 'bb:ai-one', { message_id: 145, chat: { id: 4004 }, photo: [{}] });
   refundOk = false; clear(); await pay(carl, oid3, 'chg_carl2'); refundOk = true;
   assert.equal((await db.getOrder(oid3)).status, 'review'); assert.ok(sent(3003, /Admin siz bilan/) && sent(9001, /Stars qaytarilmadi/));
   ok('Stars flow: reservation, pre-checkout via canPay, delivery, NO_STOCK -> refund / parked, handled quietly');
@@ -442,7 +456,7 @@ ok('sold-out card without pay buttons + alert on bs / bw / bb / bc, SOLD_OUT fro
   const apCb = kb(rv).find((x) => /^ap:/.test(x.callback_data)).callback_data;
   // somebody else takes everything meanwhile
   await db.releaseStock(order.id);
-  await cbq(dina, 'bb:ai-two', { message_id: 151, chat: { id: 4004 }, photo: [{}] }); await cbq(dina, 'bb:ai-two', { message_id: 152, chat: { id: 4004 }, photo: [{}] });
+  await cbq(dina, 'bb:ai-two', { message_id: 151, chat: { id: 4004 }, photo: [{}] }); await conn.query("UPDATE orders SET paid_at = paid_at - interval '1 minute' WHERE user_id = 4004 AND status = 'paid'"); await cbq(dina, 'bb:ai-two', { message_id: 152, chat: { id: 4004 }, photo: [{}] });
   assert.equal(core.product('ai-two').stock.available, 0);
   clear(); await cbq(admin, apCb, { message_id: 153, chat: { id: 9001 }, caption: 'c', photo: [{}] });
   const al = answers().at(-1); assert.equal(al.show_alert, true); assert.match(al.text, /Zaxira tugagan/);
@@ -638,8 +652,9 @@ ok('sold-out card without pay buttons + alert on bs / bw / bb / bc, SOLD_OUT fro
 
   // (f) profile: names with commas stay whole, repeats collapse, the list is capped
   const lou = U(6109, 'Lou'); await prep(lou); await db.creditBalance(lou.id, 1e9, 'admin', 't');
-  await db.createProduct({ ...aiBase, id: 'ai-comma', name: 'ChatGPT Plus, 1 oy', stock_mode: 'shared', shared: { text: 'K' }, sort_order: 315 });
-  for (let i = 0; i < 3; i++) await cbq(lou, 'bb:ai-comma');
+  await db.createProduct({ ...aiBase, id: 'ai-comma', name: 'ChatGPT Plus, 1 oy', stock_mode: 'unique', sort_order: 315 });
+  await db.addStock('ai-comma', [{ text: 'C-1' }, { text: 'C-2' }, { text: 'C-3' }]);
+  for (let i = 0; i < 3; i++) { if (i) await conn.query("UPDATE orders SET paid_at = paid_at - interval '1 minute' WHERE user_id = 6109 AND status = 'paid'"); await cbq(lou, 'bb:ai-comma'); }
   clear(); await msg(lou, '/profile');
   let prof = lastOf('sendMessage', lou.id).params.text;
   assert.match(prof, /• ChatGPT Plus, 1 oy ×3/); assert.doesNotMatch(prof, /• 1 oy/); assert.equal((prof.match(/•/g) || []).length, 1);

@@ -130,6 +130,12 @@ for (const m of sentTexts().filter((m) => m.chat_id === 9001)) assert.ok(!/pw[12
 s = (await U(U1, '/api/state')).body; assert.notEqual(s.sig, sig1, 'sig changes with stock');
 const gv2 = s.products.find((p) => p.id === 'chatgpt-plus'); assert.equal(gv2.stock, 2); assert.equal(gv2.purchases.length, 1); assert.equal(gv2.owned, true);
 b = await U(U1, '/api/buy/wallet', { id: 'chatgpt-plus' }); assert.equal(b.status, 200, JSON.stringify(b.body)); const oid2 = b.body.orderId;
+{ // a double tap right after: the same wallet within a few seconds is the same tap - refused, nothing taken
+  const stockBefore = (await U(U1, '/api/state')).body.products.find((p) => p.id === 'chatgpt-plus').stock;
+  const taps = await Promise.all([U(U1, '/api/buy/wallet', { id: 'chatgpt-plus' }), U(U1, '/api/buy/wallet', { id: 'chatgpt-plus' })]);
+  for (const t of taps) { assert.equal(t.status, 409, JSON.stringify(t.body)); assert.equal(t.body.code, 'duplicate'); assert.ok(t.body.error); }
+  assert.equal((await U(U1, '/api/state')).body.products.find((p) => p.id === 'chatgpt-plus').stock, stockBefore, 'the double tap consumed nothing');
+}
 await sleep(200);
 const i1 = (await U(U1, '/api/item', { orderId: oid1 })).body, i2 = (await U(U1, '/api/item', { orderId: oid2 })).body;
 assert.equal(i1.ok, true); assert.equal(i1.kind, 'account'); assert.notEqual(i1.fields.login, i2.fields.login); assert.equal(i1.product.id, 'chatgpt-plus');
