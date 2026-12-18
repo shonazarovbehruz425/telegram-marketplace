@@ -250,6 +250,20 @@ export async function createDb(conn, opts = {}) {
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     )`);
     await query('CREATE INDEX IF NOT EXISTS admin_messages_user_idx ON admin_messages (user_id, id DESC)');
+    await query(`CREATE TABLE IF NOT EXISTS product_views (
+      product_id TEXT NOT NULL,
+      user_id    BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+      first_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (product_id, user_id)
+    )`);
+    // once: the product pages people opened before this table existed (the events log keeps 20 days)
+    if (!(await query(`SELECT 1 FROM settings WHERE k = 'pv_backfill'`)).length) {
+      await query(`INSERT INTO product_views (product_id, user_id, first_at)
+        SELECT e.target, e.user_id, min(e.ts) FROM events e JOIN users u ON u.telegram_id = e.user_id
+         WHERE e.name = 'product' AND e.target <> '' GROUP BY e.target, e.user_id
+        ON CONFLICT DO NOTHING`);
+      await query(`INSERT INTO settings (k, v) VALUES ('pv_backfill', '1') ON CONFLICT (k) DO NOTHING`);
+    }
     await query(`INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING`);
     await query(`CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
@@ -1133,6 +1147,16 @@ export async function createDb(conn, opts = {}) {
       await query(`INSERT INTO events (ts, user_id, sid, src, name, target)
         SELECT now() - (x.ago * interval '1 millisecond'), $1, $2, 'app', x.n, x.t FROM unnest($3::text[], $4::text[], $5::int[]) AS x(n, t, ago)`,
       [userId, sid, events.map((e) => e.n), events.map((e) => e.t), events.map((e) => e.ago)]);
+    },
+    // product page opened: the first time per person counts (returns how many NEW views were added)
+    async addProductViews(userId, ids) {
+      const list = [...new Set((ids || []).map((x) => String(x || '').slice(0, 64)).filter(Boolean))].slice(0, 20);
+      if (!list.length) return 0;
+      return (await query(`INSERT INTO product_views (product_id, user_id) SELECT unnest($2::text[]), $1 ON CONFLICT DO NOTHING RETURNING 1 AS x`, [userId, list])).length;
+    },
+    // product id -> people who opened it
+    async productViewCounts() {
+      return new Map((await query('SELECT product_id, count(*) AS n FROM product_views GROUP BY product_id')).map((r) => [r.product_id, Number(r.n)]));
     },
     trackBot: (userId, name, target = '') => query(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'bot', $2, $3)`, [userId, name, String(target).slice(0, 64)]),
     async analytics(days = 7) {

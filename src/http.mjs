@@ -159,6 +159,15 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     for (const id of paidMap.keys()) { const p = have.has(id) ? null : core.product(id); if (p) { list.push(p); have.add(id); } }
     return list;
   };
+  // views per product, refreshed at most every 5 minutes (the Mini App polls: counts must not change the list every few seconds)
+  const VIEWS_TTL = Number.isFinite(Number(env.VIEWS_TTL_SEC)) && env.VIEWS_TTL_SEC !== undefined && env.VIEWS_TTL_SEC !== '' ? Number(env.VIEWS_TTL_SEC) * 1000 : 5 * 60 * 1000;
+  let viewCache = { at: 0, map: new Map(), loading: null };
+  async function viewCounts() {
+    if (Date.now() - viewCache.at < VIEWS_TTL) return viewCache.map;
+    viewCache.loading ||= db.productViewCounts().then((map) => { viewCache = { at: Date.now(), map, loading: null }; return map; })
+      .catch((e) => { console.error('[views]', e.message); viewCache.loading = null; return viewCache.map; });
+    return viewCache.loading;
+  }
   const soldOut = (res, t) => json(res, 409, { error: t.e_soldout, code: 'soldout' });
 
   async function api(req, res, url) {
@@ -174,7 +183,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     const route = `${req.method} ${url.pathname}`;
 
     if (route === 'GET /api/state') {
-      const [paid, prof, history, refChannels] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id), core.refChannels()]);
+      const [paid, prof, history, refChannels, views] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id), core.refChannels(), viewCounts()]);
       const paidMap = new Map();
       for (const o of paid) { const l = paidMap.get(o.product_id); if (l) l.push(o); else paidMap.set(o.product_id, [o]); }   // userPaid() is newest first
       const state = {
@@ -193,7 +202,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
           },
         },
         history,
-        products: shownProducts(paidMap).map((p) => view(p, paidMap)),
+        products: shownProducts(paidMap).map((p) => ({ ...view(p, paidMap), views: views.get(p.id) || 0 })),
       };
       // polling: when nothing changed since the client's last copy, answer with a tiny "unchanged"
       const sig = crypto.createHash('sha1').update(JSON.stringify(state)).digest('hex').slice(0, 16);
@@ -214,6 +223,8 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         ev.push({ n, t: String(e.t ?? '').replace(/[\u0000-\u001f]/g, '').slice(0, 64), ago: Math.max(0, Math.min(3600000, Math.round(Number(e.ago) || 0))) });
       }
       await db.trackApp(user.id, sid, ev).catch((err) => console.error('[track]', err.message));
+      const opened = ev.filter((e) => e.n === 'product' && core.product(e.t)).map((e) => e.t);   // a product page = one view per person
+      if (opened.length) await db.addProductViews(user.id, opened).catch((err) => console.error('[views]', err.message));
       return json(res, 200, { ok: true, n: ev.length });
     }
     if (url.pathname === '/api/lang') {

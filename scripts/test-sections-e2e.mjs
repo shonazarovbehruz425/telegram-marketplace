@@ -29,7 +29,7 @@ const tg = { token: '1:test', call: async (method, params = {}, files) => {
   if (method === 'sendPhoto') return { photo: [{ file_id: 'small' }, { file_id: 'big' }] };
   return { message_id: 1 };
 } };
-const env = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001' };
+const env = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', VIEWS_TTL_SEC: '0' };
 const core = createCore({ db, tg, env, root, storage }); await core.init();
 const bot = createBot({ db, tg, core, env }); await bot.init();
 const admin = createAdmin({ db, core, tg, env, root });
@@ -302,5 +302,31 @@ r = await A('/products/my-prog', { clear_poster: true }); assert.equal(r.status,
 ok('program/file: optional media, delivery text, instructions follow-up, media 404 rules, cover upload / clear');
 
 assert.ok(core.stockSummary().some((x) => x.id === 'one-ai' && typeof x.available === 'number'));
+// ---------- views: people who opened a product page (catalog order + "N ko'rish") ----------
+{
+  const st0 = (await U(6101, '/api/state')).body.products;
+  const listed = st0.filter((p) => p.listed);
+  assert.ok(listed.length >= 3 && listed.every((p) => Number.isInteger(p.views)), 'every product carries views');
+  const [a, b, c] = listed.slice(-3).map((p) => p.id);
+  const v0 = Object.fromEntries(st0.map((p) => [p.id, p.views]));
+  const T = (uid, events) => U(uid, '/api/track', { sid: `s${uid}`, events });
+  // a: 3 people (one of them twice, also via a repeated event in one batch), b: 1 person, c: nobody; unknown ids / other events never count
+  await T(6101, [{ n: 'product', t: a, ago: 0 }, { n: 'product', t: a, ago: 10 }, { n: 'view', t: 'catalog', ago: 0 }]);
+  await T(6101, [{ n: 'product', t: a, ago: 0 }]);
+  await T(6102, [{ n: 'product', t: a, ago: 0 }, { n: 'product', t: b, ago: 0 }]);
+  await T(6103, [{ n: 'product', t: a, ago: 0 }, { n: 'product', t: 'no-such-product', ago: 0 }, { n: 'buy', t: c, ago: 0 }]);
+  const st1 = (await U(6104, '/api/state')).body.products;
+  const v = (id) => st1.find((p) => p.id === id).views;
+  assert.equal(v(a) - v0[a], 3, 'unique people, not page loads'); assert.equal(v(b) - v0[b], 1); assert.equal(v(c), v0[c], "'buy' is not a view");
+  assert.ok(!st1.some((p) => p.id === 'no-such-product'));
+  assert.equal((await db.productViewCounts()).get('no-such-product'), undefined, 'unknown ids are not stored');
+  // the bot's product card is a view too (callback p:<id>)
+  await db.touchUser({ id: 6105, first_name: 'V' });
+  await bot.handle({ update_id: 1, callback_query: { id: 'cbv', from: { id: 6105, first_name: 'V' }, data: `p:${c}`, message: { message_id: 1, chat: { id: 6105, type: 'private' } } } }).catch(() => {});
+  await sleep(50);
+  assert.equal(((await db.productViewCounts()).get(c) || 0) - v0[c], 1, 'bot card opened = a view');
+}
+ok("views: one per person per product (Mini App product page + bot card), unknown ids / other events ignored, served in /api/state");
+
 console.log('ALL SECTION E2E CHECKS PASSED');
 process.exit(0);

@@ -2,6 +2,12 @@
 // A function value takes arguments; a missing key falls back to Uzbek.
 // Russian plural form: 1 программа, 2 программы, 5 программ
 const ruPl = (n, one, few, many) => { const a = Math.abs(n) % 100, b = a % 10; return a > 10 && a < 20 ? many : b > 1 && b < 5 ? few : b === 1 ? one : many; };
+// compact count like YouTube: 950, 1,2 ming / 1.2K, 12 ming, 1,5 mln
+const cnt = (n, dot, k, m) => {
+  n = Math.max(0, Math.floor(Number(n) || 0));
+  const one = (x) => (x >= 10 ? String(Math.floor(x)) : String(Math.floor(x * 10) / 10).replace('.', dot));
+  return n < 1000 ? String(n) : n < 1e6 ? one(n / 1000) + k : one(n / 1e6) + m;
+};
 window.I18N = {
   uz: {
     name: "O'zbekcha", flag: '🇺🇿', uzs: "so'm", cats: {},
@@ -14,7 +20,7 @@ window.I18N = {
     search_ph: 'Plagin, AI yoki kategoriya qidiring…', search_aria: 'Qidirish', chips_aria: "Bo'limlar",
     no_result: 'Hech narsa topilmadi', no_result_t: "Boshqa kalit so'z yoki kategoriya tanlab ko'ring.",
     catalog: 'Katalog', plugins_n: (n) => `${n} ta plagin`,
-    mine: 'Xaridlarim', mine_n: (n) => `${n} ta`, mine_hint: "Plaginni bosing - yuklab olish sahifasi ochiladi.", mine_times: (n) => `${n} marta olingan`, mine_none_plugin: "Hali plagin olmagansiz", mine_none_program: "Hali dastur olmagansiz", mine_none_ai: "Hali AI obuna olmagansiz", mine_none_t: "Katalogdan tanlang - sotib olganingiz shu yerda turadi.", mine_shop_plugin: "Plaginlarni ko'rish", mine_shop_program: "Dasturlarni ko'rish", mine_shop_ai: "AI obunalarni ko'rish",
+    mine: 'Xaridlarim', mine_n: (n) => `${n} ta`, mine_hint: "Plaginni bosing - yuklab olish sahifasi ochiladi.", mine_times: (n) => `${n} marta olingan`, views: (n) => `${cnt(n, ',', ' ming', ' mln')} marta ko'rilgan`, views_s: (n) => `${cnt(n, ',', ' ming', ' mln')} ko'rish`, mine_none_plugin: "Hali plagin olmagansiz", mine_none_program: "Hali dastur olmagansiz", mine_none_ai: "Hali AI obuna olmagansiz", mine_none_t: "Katalogdan tanlang - sotib olganingiz shu yerda turadi.", mine_shop_plugin: "Plaginlarni ko'rish", mine_shop_program: "Dasturlarni ko'rish", mine_shop_ai: "AI obunalarni ko'rish",
     mine_empty: "Hali xaridlar yo'q", mine_empty_t: "Katalogdan namuna videolarni ko'rib tanlang.", goto_catalog: "Katalogga o'tish",
     // profile
     user_default: 'Foydalanuvchi', copy: 'Nusxalash', balance_l: 'BALANS', stars_l: 'STARS HISOB', topup_btn: "To'ldirish",
@@ -113,7 +119,7 @@ window.I18N = {
     search_ph: 'Search plugins, AI or category…', search_aria: 'Search', chips_aria: 'Sections',
     no_result: 'Nothing found', no_result_t: 'Try another keyword or category.',
     catalog: 'Catalog', plugins_n: (n) => `${n} ${n === 1 ? 'plugin' : 'plugins'}`,
-    mine: 'My purchases', mine_n: (n) => `${n}`, mine_hint: 'Tap a plugin - its download page opens.', mine_times: (n) => `bought ${n} times`, mine_none_plugin: 'No plugins yet', mine_none_program: 'No programs yet', mine_none_ai: 'No AI subscriptions yet', mine_none_t: 'Pick one in the catalog - your purchases will be here.', mine_shop_plugin: 'Browse plugins', mine_shop_program: 'Browse programs', mine_shop_ai: 'Browse AI subscriptions',
+    mine: 'My purchases', mine_n: (n) => `${n}`, mine_hint: 'Tap a plugin - its download page opens.', mine_times: (n) => `bought ${n} times`, views: (n) => `${cnt(n, '.', 'K', 'M')} ${n === 1 ? 'view' : 'views'}`, views_s: (n) => `${cnt(n, '.', 'K', 'M')} ${n === 1 ? 'view' : 'views'}`, mine_none_plugin: 'No plugins yet', mine_none_program: 'No programs yet', mine_none_ai: 'No AI subscriptions yet', mine_none_t: 'Pick one in the catalog - your purchases will be here.', mine_shop_plugin: 'Browse plugins', mine_shop_program: 'Browse programs', mine_shop_ai: 'Browse AI subscriptions',
     mine_empty: 'No purchases yet', mine_empty_t: 'Watch the sample videos in the catalog and pick one.', goto_catalog: 'Go to the catalog',
     user_default: 'User', copy: 'Copy', balance_l: 'BALANCE', stars_l: 'STARS BALANCE', topup_btn: 'Top up',
     phone: 'Phone', not_linked: 'not linked', purchases: 'Purchases', share_phone: 'Share phone number', phone_hint: 'Link it in the bot via /profile', phone_sent: 'Number sent',
@@ -200,7 +206,7 @@ window.I18N = {
     search_ph: 'Поиск плагинов, AI или категории…', search_aria: 'Поиск', chips_aria: 'Разделы',
     no_result: 'Ничего не найдено', no_result_t: 'Попробуйте другое слово или категорию.',
     catalog: 'Каталог', plugins_n: (n) => `${n} ${ruPl(n, 'плагин', 'плагина', 'плагинов')}`,
-    mine: 'Мои покупки', mine_n: (n) => `${n}`, mine_hint: 'Нажмите на плагин - откроется страница загрузки.', mine_times: (n) => `куплено ${n} раз`, mine_none_plugin: 'Плагинов пока нет', mine_none_program: 'Программ пока нет', mine_none_ai: 'ИИ-подписок пока нет', mine_none_t: 'Выберите в каталоге - покупки появятся здесь.', mine_shop_plugin: 'Смотреть плагины', mine_shop_program: 'Смотреть программы', mine_shop_ai: 'Смотреть ИИ-подписки',
+    mine: 'Мои покупки', mine_n: (n) => `${n}`, mine_hint: 'Нажмите на плагин - откроется страница загрузки.', mine_times: (n) => `куплено ${n} раз`, views: (n) => `${cnt(n, ',', ' тыс.', ' млн')} ${n >= 1000 ? 'просмотров' : ruPl(n, 'просмотр', 'просмотра', 'просмотров')}`, views_s: (n) => `${cnt(n, ',', ' тыс.', ' млн')} ${n >= 1000 ? 'просм.' : ruPl(n, 'просмотр', 'просмотра', 'просмотров')}`, mine_none_plugin: 'Плагинов пока нет', mine_none_program: 'Программ пока нет', mine_none_ai: 'ИИ-подписок пока нет', mine_none_t: 'Выберите в каталоге - покупки появятся здесь.', mine_shop_plugin: 'Смотреть плагины', mine_shop_program: 'Смотреть программы', mine_shop_ai: 'Смотреть ИИ-подписки',
     mine_empty: 'Покупок пока нет', mine_empty_t: 'Посмотрите демо-видео в каталоге и выберите плагин.', goto_catalog: 'Перейти в каталог',
     user_default: 'Пользователь', copy: 'Копировать', balance_l: 'БАЛАНС', stars_l: 'СЧЁТ STARS', topup_btn: 'Пополнить',
     phone: 'Телефон', not_linked: 'не привязан', purchases: 'Покупки', share_phone: 'Поделиться номером', phone_hint: 'Привяжите в боте через /profile', phone_sent: 'Номер отправлен',

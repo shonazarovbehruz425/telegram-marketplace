@@ -101,6 +101,19 @@ function toast(msg, err = false) {
 
 // ---------- derived data ----------
 const owned = () => state.products.filter((p) => p.owned);
+// "N marta ko'rilgan" (people who opened the product page); nothing for 0
+const viewsTxt = (p, short = false) => (p.views > 0 ? _t(short ? 'views_s' : 'views', p.views) : '');
+const viewsChip = (p) => (p.views > 0 ? `<span class="vw tnum">${ic('eye', 'sm')}${esc(_t('views_s', p.views))}</span>` : '');
+// the catalog order: most viewed first. Fixed when the app opens, so the background refresh never shuffles cards under the finger;
+// products added later go after the ranked ones (by their own views)
+let rank = null;
+function rankProducts() {
+  const byViews = (a, b) => (b.views || 0) - (a.views || 0);
+  if (!rank) { rank = new Map(); [...state.products].sort(byViews).forEach((p, i) => rank.set(p.id, i)); }
+  const extra = state.products.filter((p) => !rank.has(p.id)).sort(byViews);
+  extra.forEach((p) => rank.set(p.id, rank.size));
+  state.products.sort((a, b) => rank.get(a.id) - rank.get(b.id));
+}
 // sections by what the plugin makes (Long / Shorts / Moslashuvchan) + categories
 const KINDS = ['long', 'shorts', 'adaptive'];
 const KIND_ICON = { long: 'wide', shorts: 'tall', adaptive: 'flex' };
@@ -153,7 +166,7 @@ function shortsCard(p, i = 0) {
   const nopic = !p.poster;
   return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="--i:${Math.min(i, 10)}${nopic ? `;${xGrad(p)};background:linear-gradient(135deg,hsl(var(--h1) 82% 70%),hsl(var(--h2) 78% 58%))` : ''}">
     ${nopic ? genCover(p) : `<img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">`}<span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
-    <div class="txt"><div class="fm"><i class="k-${kindOf(p)}">${esc(_t('kshort_' + kindOf(p)))}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)}</span></div></article>`;
+    <div class="txt"><div class="fm"><i class="k-${kindOf(p)}">${esc(_t('kshort_' + kindOf(p)))}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)}</span>${viewsChip(p)}</div></article>`;
 }
 // ---- program / AI cards: the cover on top (a generated gradient + icon + initial when there is none), the details below ----
 const DL_KEY = { file: 'dl_file', account: 'dl_account', link: 'dl_link', text: 'dl_text' };
@@ -171,13 +184,14 @@ function xcCard(p, i = 0) {
   const meta = sec === 'ai'
     ? `<div class="xc-chips">${p.duration ? `<i class="dur">${ic('clock', 'sm')}${esc(p.duration)}</i>` : ''}${dlChip(p)}</div>`
     : `<span class="xc-m">${esc(catL(p.category))}${p.version ? ` · v${esc(p.version)}` : ''}</span>`;
+  const vws = p.views > 0 ? `<span class="xc-v tnum">${ic('eye', 'sm')}${esc(_t('views_s', p.views))}</span>` : '';
   return `<article class="xc xc-${sec}${sold ? ' sold' : ''}${p.owned ? ' own' : ''}" data-open="${esc(p.id)}" style="--i:${Math.min(i, 10)}">
     <div class="xc-cv" style="--h1:${h1};--h2:${h2}"${p.video ? ` data-vid="${esc(p.video)}"` : ''}>
       ${p.poster ? `<img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">` : genCover(p)}
       ${p.video ? `<span class="pl">${ic('play')}</span>` : ''}${corner}
       ${sold ? `<span class="xc-rib">${esc(_t('soldout'))}</span>` : left !== null ? `<span class="xc-left">${esc(_t('stock_left', left))}</span>` : ''}
     </div>
-    <div class="xc-b"><b>${esc(p.name)}</b>${meta}</div></article>`;
+    <div class="xc-b"><b>${esc(p.name)}</b>${meta}${vws}</div></article>`;
 }
 const emptyBox = (icon, title, text) => `<div class="empty glass">${ic(icon)}<b>${esc(title)}</b><span>${esc(text)}</span></div>`;
 const searchBar = (sec = state.sec) => `<form class="search glass-pill" role="search" onsubmit="return false"><svg class="ic"><use href="#i-search"/></svg><input id="q" type="search" placeholder="${esc(_t(sec === 'plugin' ? 'search_ph' : 'search_ph_' + sec))}" value="${esc(state.q)}" autocomplete="off" aria-label="${esc(_t('search_aria'))}"></form>`;
@@ -207,7 +221,7 @@ function otherHint(sec, q = state.q) {
 const LONG_W = 236, LONG_GAP = 12, LONG_SPEED = 19;   // px, px, px per second (slow drift)
 function longCard(p) {
   return `<article class="sh lg" data-open="${esc(p.id)}"><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async"><span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
-    <div class="txt"><div class="fm"><i class="k-long">${esc(_t('kshort_long'))}</i><i class="mono">${p.aspect ? aspectText(p.aspect) : '16:9'}</i></div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)}</span></div></article>`;
+    <div class="txt"><div class="fm"><i class="k-long">${esc(_t('kshort_long'))}</i><i class="mono">${p.aspect ? aspectText(p.aspect) : '16:9'}</i></div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)}${p.views > 0 ? ` · ${esc(_t('views_s', p.views))}` : ''}</span></div></article>`;
 }
 function longRows(items) {
   const head = `<div class="mq-h"><b>${_t('kind_long')}</b><span class="mono">16:9</span></div>`;
@@ -235,7 +249,7 @@ function ytfCard(p, i = 0) {
       <span class="yt-badge l mono">${p.aspect ? aspectText(p.aspect) : '16:9'}</span>
       ${p.owned ? `<span class="yt-badge r mint">${_t('badge_yours')}</span>` : `<span class="yt-badge r tnum">${STAR} ${fmt(p.price_stars)}</span>`}
     </div>
-    <div class="yt-meta">${avatar(p)}<div class="yt-txt"><h3>${esc(p.name)}</h3><p>Plugin Market · ${esc(catL(p.category))}${p.version ? ` · v${esc(p.version)}` : ''}</p>${p.tagline ? `<p class="ytf-tl">${esc(p.tagline)}</p>` : ''}</div></div>
+    <div class="yt-meta">${avatar(p)}<div class="yt-txt"><h3>${esc(p.name)}</h3><p>Plugin Market · ${esc(catL(p.category))}</p><p class="tnum">${esc([viewsTxt(p), p.version ? `v${p.version}` : ''].filter(Boolean).join(' · '))}</p>${p.tagline ? `<p class="ytf-tl">${esc(p.tagline)}</p>` : ''}</div></div>
   </article>`;
 }
 function listHtml(items, sec = state.sec, cat = state.cat) {
@@ -255,7 +269,7 @@ function initMarquee() {
     if (el._mq) return;
     const copies = Number(el.dataset.copies) || 8;
     const period = el.scrollWidth / copies;
-    const r = { el, period, speed: Number(el.dataset.speed) || LONG_SPEED, pos: period * (2 + (i ? 0.6 : 0.15)), touching: false, lastUser: 0, mouse: null, noclick: 0 };
+    const r = { el, period, speed: Number(el.dataset.speed) || LONG_SPEED, pos: period * 2, touching: false, lastUser: 0, mouse: null, noclick: 0 };
     el.scrollLeft = r.pos; el._mq = r; mqRows.push(r);
     // any scroll we did not cause = the viewer: pause the drift until the (native) momentum has died down
     el.addEventListener('scroll', () => { if (Math.abs(el.scrollLeft - r.pos) > 2) { r.lastUser = performance.now(); r.pos = el.scrollLeft; } }, { passive: true });
@@ -837,7 +851,7 @@ function pageHtmlX(p) {
     : `<div class="xhero" style="${xGrad(p)}">${p.poster ? `<img src="${esc(p.poster)}" alt="" decoding="async">` : genCover(p)}${outOfStock(p) ? `<span class="xc-rib">${esc(_t('soldout'))}</span>` : ''}</div>`;
   const desc = [p.description, ...(p.features?.length ? ['', ...p.features.map((f) => '✓ ' + f)] : [])].filter((x) => x !== undefined).join('\n').trim();
   const rel = inSec(sec).filter((x) => x.id !== p.id).sort((a, b) => (b.category === p.category) - (a.category === p.category)).slice(0, 6);
-  const meta = [esc(catL(p.category)), p.version && sec !== 'ai' ? `v${esc(p.version)}` : '', !stockBased(p) && p.size ? mb(p.size) : '', p.owned ? `<b>${_t('yours_b')}</b>` : ''].filter(Boolean).join(' · ');
+  const meta = [p.views > 0 ? esc(viewsTxt(p)) : '', esc(catL(p.category)), p.version && sec !== 'ai' ? `v${esc(p.version)}` : '', !stockBased(p) && p.size ? mb(p.size) : '', p.owned ? `<b>${_t('yours_b')}</b>` : ''].filter(Boolean).join(' · ');
   return `<div class="watch xpage">
     ${hero}
     <div class="pad">
@@ -964,7 +978,7 @@ function openProduct(id) {
   $('#sBody').innerHTML = secOf(p) !== 'plugin' ? pageHtmlX(p) : `<div class="watch">
     ${p.video ? `<div class="pwrap ${ar < 1 ? 'vert' : ''}" id="pwrap"><div class="player vp" id="pbox" style="--ar:${ar}">${playerHtml(p)}</div></div>` : `<div class="xhero" style="${xGrad(p)}">${genCover(p)}</div>`}
     <div class="pad">
-      <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${esc(catL(p.category))} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ` · <b>${_t('yours_b')}</b>` : ''}</p>
+      <div><h1>${esc(p.name)}</h1><p class="meta-l tnum">${p.views > 0 ? `${esc(viewsTxt(p))} · ` : ''}${esc(catL(p.category))} · v${esc(p.version)} · ${mb(p.size)}${p.owned ? ` · <b>${_t('yours_b')}</b>` : ''}</p>
         <div class="fm lg"><i class="k-${kindOf(p)}">${esc(_t('kind_' + kindOf(p)))}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div>
         <p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p></div>
       <div class="acts">
@@ -974,7 +988,7 @@ function openProduct(id) {
       </div>${hiddenNote(p)}
       <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${_t('plugins_in', inSec('plugin').length, esc(catL(p.category)))}</span></div></div>
       <div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">${_t('more')}</div></div>
-      <div class="rel"><h4>${_t('next_plugins')}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(catL(r.category))}</p><p class="pr tnum">${r.owned ? _t('owned_check') : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
+      <div class="rel"><h4>${_t('next_plugins')}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(catL(r.category))}${r.views > 0 ? ` · ${esc(_t('views_s', r.views))}` : ''}</p><p class="pr tnum">${r.owned ? _t('owned_check') : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
     </div></div>`;
   buyBar(p);
   showAnimated($('#sheet')); document.body.classList.add('lock'); $('#sBody').scrollTop = 0;
@@ -1039,6 +1053,7 @@ async function refresh({ quiet = false } = {}) {
   const prev = { loaded: state.loaded, balance: state.me.balance, stars: state.me.stars || 0, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)), orders: new Map(state.products.map((p) => [p.id, p.orderId])) };
   if (d.me?.lang && !state.langBusy && d.me.lang !== LANG && LANGS.includes(d.me.lang)) applyLang(d.me.lang);   // changed in the bot chat
   Object.assign(state, { history: d.history || [], topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true, sig: d.sig });
+  rankProducts();
   if (state.cat !== 'Hammasi' && !cats().includes(state.cat)) state.cat = 'Hammasi';
   if (quiet && prev.loaded) notifyChanges(prev);
   if (state.open) {

@@ -809,7 +809,11 @@ export function createBot({ db, tg, core, env }) {
 
     if (cb.data !== 'noop') {   // usage statistics: which buttons are pressed
       db.trackBot(uid, 'btn', kind).catch(() => {});
-      if (kind === 'p') db.trackBot(uid, 'product', arg.split(':')[0]).catch(() => {});
+      if (kind === 'p') {
+        const pid = arg.split(':')[0];
+        db.trackBot(uid, 'product', pid).catch(() => {});
+        if (core.product(pid)) db.addProductViews(uid, [pid]).catch(() => {});   // the product card in the chat is a view too
+      }
     }
     if (cb.data === 'noop') return answer(cb.id);
     if (cb.data === 'home') { await answer(cb.id); return editOrSend(cb, homeView(cb.from.first_name, t)); }

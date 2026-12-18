@@ -249,6 +249,14 @@ CREATE TABLE IF NOT EXISTS admin_messages (
 );
 CREATE INDEX IF NOT EXISTS admin_messages_user_idx ON admin_messages (user_id, id DESC);
 
+-- who opened which product page (Mini App or bot card): one row per person per product = the "views" shown on the cards (catalog order)
+CREATE TABLE IF NOT EXISTS product_views (
+  product_id TEXT NOT NULL,
+  user_id    BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+  first_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (product_id, user_id)
+);
+
 -- ============ SETTINGS / FILE CACHE ============
 CREATE TABLE IF NOT EXISTS settings   (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_cache (k TEXT PRIMARY KEY, file_id TEXT NOT NULL);
