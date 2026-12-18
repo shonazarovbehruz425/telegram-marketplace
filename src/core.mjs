@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { aspectOf } from './imgsize.mjs';
 import { FORMATS, guessFormat } from './format.mjs';
 
@@ -174,7 +175,6 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
   // stock overview for the admin (dashboard): unique-stock products only
   const stockSummary = () => allProducts().filter((p) => p.stockBased && p.stockMode === 'unique')
     .map((p) => ({ id: p.id, name: p.name, section: p.section, available: p.stock.available, reserved: p.stock.reserved, sold: p.stock.sold }));
-  const refPercent = () => Number(db.getSetting('referral_percent') ?? 10);
 
   const tgSafe = async (method, params, files) => {
     try { return await tg.call(method, params, files); } catch (e) { console.error('[tg]', e.message); return null; }
@@ -314,7 +314,11 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     return rows;
   }
   function startSweeper() {
-    const run = () => sweepExpired().catch((e) => console.error('[sweeper]', e.message));
+    let tick = 0;
+    const run = () => {
+      sweepExpired().catch((e) => console.error('[sweeper]', e.message));
+      if (tick++ % 5 === 4) sweepReferrals().catch((e) => console.error('[ref sweep]', e.message));   // every 5th minute
+    };
     run();
     setInterval(run, 60000).unref();
   }
@@ -424,14 +428,132 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     for (const id of adminIds()) await tgSafe('sendMessage', { chat_id: id, text, parse_mode: 'HTML', ...extra });
   }
 
-  // after an order turned paid: tell the inviter about the bonus
-  async function afterPaid(r) {
-    if (r?.bonus > 0 && r.referrerId) {
-      const o = r.order;
-      const p = o && product(o.product_id);
-      const t = tr(await langOf(r.referrerId));
-      await tgSafe('sendMessage', { chat_id: r.referrerId, parse_mode: 'HTML', text: t.ref_bonus(p ? p.name : t.plugin_word, r.bonus) });
+  // after an order turned paid. The old 10 % so'm referral commission is gone (pay_referral_bonus always returns 0), so there is nothing to announce;
+  // the hook stays because every purchase path calls it.
+  async function afterPaid() {}
+
+  // ---------- referral v2: N Stars (default 35) per invited friend who joined every active channel (REFERRAL_SPEC.md) ----------
+  const settingInt = (k, lo, hi, def) => { const n = Number(db.getSetting(k)); return Number.isInteger(n) && n >= lo && n <= hi ? n : def; };
+  const refStars = () => settingInt('ref_stars', 1, 10000, 35);
+  const refDailyCap = () => settingInt('ref_daily_cap', 0, 1000000, 0);   // 0 = unlimited
+  const refChannels = () => db.refChannels({ activeOnly: true });
+
+  // /go/<channelId>?u=<userId>&s=<sig>: sig = HMAC-SHA256(key derived from BOT_TOKEN, "channelId:userId"), base64url, first 16 characters
+  const goKey = crypto.createHash('sha256').update(`ref-go:${env.BOT_TOKEN || ''}`).digest();
+  const goSig = (channelId, userId) => crypto.createHmac('sha256', goKey).update(`${channelId}:${userId}`).digest('base64url').slice(0, 16);
+  const verifyGo = (channelId, userId, sig) => {
+    const a = Buffer.from(goSig(channelId, userId)); const b = Buffer.from(String(sig ?? ''));   // compare BYTES: a multi-byte signature is a plain mismatch, never a throw
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
+  // the link of a channel for THIS friend: Telegram channels open directly, everything else through our click-tracking redirect
+  const trackedUrl = (ch, userId) => (ch.kind === 'telegram' || !publicUrl() ? ch.url : `${publicUrl()}/go/${ch.id}?u=${userId}&s=${goSig(ch.id, userId)}`);
+
+  // "t.me/name", "https://t.me/name", "@name", "name", "-100123" -> '@name' | '-100123' | null
+  function parseChatRef(input) {
+    let s = String(input ?? '').trim();
+    if (!s) return null;
+    s = s.replace(/^https?:\/\//i, '').replace(/^(www\.)?(t|telegram)\.me\//i, '').replace(/^@/, '').split(/[/?#]/)[0];
+    if (/^-100\d+$/.test(s)) return s;
+    return /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(s) ? `@${s}` : null;
+  }
+  // Checks a Telegram channel / group the admin typed in: the chat exists, and whether the bot is an admin there (then membership can be verified).
+  // -> { chat_id, title, url, check_state } | throws Error with .code 'BAD_REF' (unparsable) / 'NOT_FOUND'
+  async function verifyTelegramChannel(input) {
+    const ref = parseChatRef(input);
+    if (!ref) throw Object.assign(new Error('bad chat reference'), { code: 'BAD_REF' });
+    let chat;
+    try { chat = await tg.call('getChat', { chat_id: ref }); }
+    catch (e) {   // only Telegram's "chat not found" family is NOT_FOUND; a network failure / 429 is TG_ERROR (state = what the error says about the bot, or null)
+      const st = refErrorState(e.message);
+      throw Object.assign(new Error(e.message), st === 'not_found' ? { code: 'NOT_FOUND' } : { code: 'TG_ERROR', state: st });
     }
+    if (!chat || chat.type === 'private' || chat.type === 'bot') throw Object.assign(new Error('not a channel or group'), { code: 'NOT_FOUND' });
+    const url = chat.username ? `https://t.me/${chat.username}` : '';
+    const chatId = chat.id !== undefined && chat.id !== null ? String(chat.id) : ref;   // the numeric id survives a username change
+    let state = 'unknown';
+    try {
+      const meId = Number(String(env.BOT_TOKEN || '').split(':')[0]) || (await tg.call('getMe')).id;
+      const m = await tg.call('getChatMember', { chat_id: chatId, user_id: meId });
+      state = m?.status === 'administrator' || m?.status === 'creator' ? 'ok' : 'not_admin';
+    } catch (e) { state = refErrorState(e.message) || 'unknown'; }
+    return { chat_id: chatId, title: String(chat.title || chat.username || ref).slice(0, 120), url, check_state: state };
+  }
+  const refErrorState = (msg) => (/chat not found|channel_invalid|invalid chat|peer_id_invalid/i.test(msg || '') ? 'not_found'
+    : /not enough rights|administrator|member list is inaccessible|forbidden|kicked|rights/i.test(msg || '') ? 'not_admin' : null);
+
+  // misconfigured channel: admins hear about it ONCE per channel per 6 hours (the channel counts as done meanwhile)
+  const warnedAt = new Map();
+  async function warnChannel(ch, why) {
+    if (Date.now() - (warnedAt.get(ch.id) || 0) < 6 * 3600 * 1000) return;
+    warnedAt.set(ch.id, Date.now());
+    await notifyAdmins(`⚠️ <b>Referal kanali tekshirilmayapti</b>: ${esc(ch.title)}\nSabab: ${esc(String(why).slice(0, 160))}\nBot kanalda ADMIN bo'lishi kerak (Sozlamalar - Referal). Hozircha bu kanal "bajarildi" deb hisoblanadi.`);
+  }
+  // Telegram channel done = member / administrator / creator, or restricted with is_member. A FAILING call (bot not admin, chat not found, network)
+  // counts as DONE: a misconfigured channel must never block customers.
+  async function telegramDone(ch, userId) {
+    if (!ch.chat_id) return true;
+    try {
+      const m = await tg.call('getChatMember', { chat_id: ch.chat_id, user_id: userId });
+      if (!m || typeof m.status !== 'string') throw new Error('unexpected answer');
+      if (ch.check_state !== 'ok') { ch.check_state = 'ok'; db.updateRefChannel(ch.id, { check_state: 'ok' }).catch(() => {}); }
+      return m.status === 'member' || m.status === 'administrator' || m.status === 'creator' || (m.status === 'restricted' && m.is_member === true);
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (/user not found|participant_id_invalid/i.test(msg)) return false;   // about the friend, not about the channel: not a member
+      const st = refErrorState(msg);
+      if (st && st !== ch.check_state) db.updateRefChannel(ch.id, { check_state: st }).catch(() => {});
+      await warnChannel(ch, msg);
+      return true;
+    }
+  }
+  // the active channels with this friend's progress: [{ id, kind, title, url (this friend's own link), done }]
+  async function channelProgress(userId) {
+    const list = await refChannels();
+    if (!list.length) return [];
+    const clicks = list.some((c) => c.kind !== 'telegram') ? await db.refClicks(userId) : new Set();
+    const tracked = !!publicUrl();   // without a public address nothing can be tracked: those channels count as done
+    return Promise.all(list.map(async (c) => ({
+      id: c.id, kind: c.kind, title: c.title, url: trackedUrl(c, userId),
+      done: c.kind === 'telegram' ? await telegramDone(c, userId) : !tracked || clicks.has(c.id),
+    })));
+  }
+  // { pending: has a referral still waiting for its reward, channels: [{ id, kind, title, url, done }] }
+  async function refStatus(userId) {
+    if (!(await db.pendingReferral(userId))) return { pending: false, channels: [] };
+    return { pending: true, channels: await channelProgress(userId) };
+  }
+  // The friend asks "did I finish?" (also used right after /start). Rewards the inviter exactly once when every active channel is done.
+  //   -> { rewarded: true, stars, referrerId }
+  //    | { rewarded: false, missing: [channel], reason: 'pending' (channels left) | 'none' (no pending referral: nothing to do / already rewarded) | 'capped' (inviter's daily limit) }
+  async function checkReferral(userId, opts = {}) {
+    const pend = await db.pendingReferral(userId);
+    if (!pend) return { rewarded: false, missing: [], reason: 'none' };
+    const missing = (await channelProgress(userId)).filter((c) => !c.done);
+    if (!opts.quiet) db.trackBot(userId, 'ref_check', missing.length ? 'missing' : 'ok').catch(() => {});
+    if (missing.length) return { rewarded: false, missing, reason: 'pending' };
+    // one at a time per inviter: the daily-cap count and the payment must not interleave
+    return serial(`refcap:${pend.referrer_id}`, async () => {
+      const cap = refDailyCap();
+      if (cap > 0 && (await db.rewardsToday(pend.referrer_id)) >= cap) return { rewarded: false, missing: [], reason: 'capped' };
+      const stars = refStars();
+      const referrerId = await db.rewardReferral(userId, stars);
+      if (referrerId === null) return { rewarded: false, missing: [], reason: 'none' };   // another call paid it a moment ago
+      db.trackBot(userId, 'ref_reward', String(stars)).catch(() => {});
+      const [friend, balance, lang] = await Promise.all([db.getUser(userId), db.starsBalance(referrerId), langOf(referrerId)]);
+      await tgSafe('sendMessage', { chat_id: referrerId, parse_mode: 'HTML', text: tr(lang).ref_rewarded(friend?.first_name || (friend?.username ? `@${friend.username}` : String(userId)), stars, balance) });
+      return { rewarded: true, stars, referrerId };
+    });
+  }
+
+  // A friend whose inviter hit the daily cap stays pending and may never come back: every few minutes a handful of pending friends (inviter under the cap)
+  // are re-checked and paid when everything is done. Returns how many were paid.
+  async function sweepReferrals(limit = 20) {
+    let paid = 0;
+    for (const uid of await db.refSweepCandidates(refDailyCap(), limit)) {
+      try { if ((await checkReferral(uid, { quiet: true })).rewarded) paid++; } catch (e) { console.error('[ref sweep]', e.message); }
+    }
+    if (paid) console.log(`[referral] sweeper paid ${paid} pending referral(s)`);
+    return paid;
   }
 
   // After the sale of a unique-stock item: tell the admins when the shelf is (almost) empty. Never mentions an item's content.
@@ -519,8 +641,9 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
   }
 
   return {
-    catalog, init, product, products, allProducts, listedProducts, coverUpload, stockSummary, canPay, STOCK_TTL_SEC, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns, refPercent,
+    catalog, init, product, products, allProducts, listedProducts, coverUpload, stockSummary, canPay, STOCK_TTL_SEC, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
+    refStars, refDailyCap, refChannels, refStatus, checkReferral, verifyTelegramChannel, trackedUrl, verifyGo,
     redeemPromo, starsOrderFor, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
-    onDuplicateOwned, notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, startSweeper, ORDER_TTL_SEC, langOf,
+    onDuplicateOwned, notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, sweepReferrals, startSweeper, ORDER_TTL_SEC, langOf,
   };
 }

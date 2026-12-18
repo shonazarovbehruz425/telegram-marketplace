@@ -44,7 +44,7 @@ export default {
     profile_more: (k) => `... va yana ${k} ta (to'liq ro'yxat: Xaridlarim)`,
 
     // ---- home / profile of the bot ----
-    home: (name, pct) => `👋 Salom, <b>${esc(name)}</b>!\n\n🛍 <b>Raqamli mahsulotlar do'koni</b>\n<blockquote>🧩 <b>Plaginlar</b> - Claude, Codex va Antigravity uchun tayyor AI video plaginlar\n💻 <b>Dasturlar</b> - tayyor dasturlar\n🤖 <b>AI obunalar</b> - akkaunt, havola yoki kalit</blockquote>\n\n⭐ <i>Telegram Stars yoki karta bilan to'lang - mahsulot darhol keladi.</i>\n👥 <i>Do'st taklif qiling: u xarid qilsa, balansingizga ${pct}% tushadi.</i>`,
+    home: (name, stars) => `👋 Salom, <b>${esc(name)}</b>!\n\n🛍 <b>Raqamli mahsulotlar do'koni</b>\n<blockquote>🧩 <b>Plaginlar</b> - Claude, Codex va Antigravity uchun tayyor AI video plaginlar\n💻 <b>Dasturlar</b> - tayyor dasturlar\n🤖 <b>AI obunalar</b> - akkaunt, havola yoki kalit</blockquote>\n\n⭐ <i>Telegram Stars yoki karta bilan to'lang - mahsulot darhol keladi.</i>\n👥 <i>Do'st taklif qiling: kanallarga a'zo bo'lsa, har biri uchun ${stars} ⭐ olasiz.</i>`,
     cmd: { start: 'Boshlash', catalog: 'Katalog', about: 'Plagin nima?', profile: 'Profil, balans, referal', my: 'Xaridlarim', lang: 'Til / Language', help: 'Yordam' },
     bot_desc: "Plaginlar, dasturlar va AI obunalar do'koni. Stars yoki karta bilan to'lang - mahsulot darhol yuboriladi.",
     bot_short: "Plaginlar, dasturlar, AI obunalar 🛍",
@@ -77,7 +77,7 @@ export default {
     receipt_nostock: (id, name) => `🕓 <b>Receipt received</b>\n🆔 Payment ID: <code>${esc(id)}</code>\n\n😔 Sorry, <b>"${esc(name)}"</b> has just sold out. The admin will review the receipt: if stock is added your purchase is sent automatically, otherwise the admin will contact you or refund the money.`,
     profile_more: (k) => `... and ${k} more (full list: My purchases)`,
 
-    home: (name, pct) => `👋 Hi, <b>${esc(name)}</b>!\n\n🛍 <b>Digital products store</b>\n<blockquote>🧩 <b>Plugins</b> - ready-made AI video plugins for Claude, Codex and Antigravity\n💻 <b>Programs</b> - ready-made programs\n🤖 <b>AI subscriptions</b> - an account, a link or a key</blockquote>\n\n⭐ <i>Pay with Telegram Stars or by card - your purchase arrives instantly.</i>\n👥 <i>Invite a friend: when they buy, ${pct}% goes to your balance.</i>`,
+    home: (name, stars) => `👋 Hi, <b>${esc(name)}</b>!\n\n🛍 <b>Digital products store</b>\n<blockquote>🧩 <b>Plugins</b> - ready-made AI video plugins for Claude, Codex and Antigravity\n💻 <b>Programs</b> - ready-made programs\n🤖 <b>AI subscriptions</b> - an account, a link or a key</blockquote>\n\n⭐ <i>Pay with Telegram Stars or by card - your purchase arrives instantly.</i>\n👥 <i>Invite a friend: when they join our channels you get ${stars} ⭐ for each one.</i>`,
     cmd: { start: 'Start', catalog: 'Catalog', about: 'What is a plugin?', profile: 'Profile, balance, referrals', my: 'My purchases', lang: 'Til / Language', help: 'Help' },
     bot_desc: 'Store of plugins, programs and AI subscriptions. Pay with Stars or by card - your purchase is sent instantly.',
     bot_short: 'Plugins, programs, AI subscriptions 🛍',
@@ -111,7 +111,7 @@ export default {
     receipt_nostock: (id, name) => `🕓 <b>Чек получен</b>\n🆔 ID платежа: <code>${esc(id)}</code>\n\n😔 К сожалению, <b>«${esc(name)}»</b> только что закончился. Админ проверит чек: если товар пополнят, покупка придёт автоматически, иначе админ свяжется с вами или вернёт деньги.`,
     profile_more: (k) => `... и ещё ${k} (весь список: Мои покупки)`,
 
-    home: (name, pct) => `👋 Привет, <b>${esc(name)}</b>!\n\n🛍 <b>Магазин цифровых товаров</b>\n<blockquote>🧩 <b>Плагины</b> - готовые плагины для AI-видео (Claude, Codex, Antigravity)\n💻 <b>Программы</b> - готовые программы\n🤖 <b>ИИ-подписки</b> - аккаунт, ссылка или ключ</blockquote>\n\n⭐ <i>Платите Telegram Stars или картой - покупка придёт сразу.</i>\n👥 <i>Пригласите друга: когда он купит, ${pct}% поступит на ваш баланс.</i>`,
+    home: (name, stars) => `👋 Привет, <b>${esc(name)}</b>!\n\n🛍 <b>Магазин цифровых товаров</b>\n<blockquote>🧩 <b>Плагины</b> - готовые плагины для AI-видео (Claude, Codex, Antigravity)\n💻 <b>Программы</b> - готовые программы\n🤖 <b>ИИ-подписки</b> - аккаунт, ссылка или ключ</blockquote>\n\n⭐ <i>Платите Telegram Stars или картой - покупка придёт сразу.</i>\n👥 <i>Пригласите друга: когда он подпишется на каналы, вы получите ${stars} ⭐ за каждого.</i>`,
     cmd: { start: 'Начать', catalog: 'Каталог', about: 'Что такое плагин?', profile: 'Профиль, баланс, рефералы', my: 'Мои покупки', lang: 'Til / Language', help: 'Помощь' },
     bot_desc: 'Магазин плагинов, программ и ИИ-подписок. Платите Stars или картой - покупка приходит сразу.',
     bot_short: 'Плагины, программы, ИИ-подписки 🛍',

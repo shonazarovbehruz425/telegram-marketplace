@@ -28,7 +28,7 @@ export default {
   purchases_head: (n) => `🧾 <b>Your purchases</b> · ${n}\n<i>Pick one to get the file again:</i>`,
 
   btn_shop: '🛒 Open the shop', btn_profile: '👤 Profile', btn_my: '🧾 My purchases', btn_about: '❓ What is a plugin?',
-  home: (name, pct) => `👋 Hi, <b>${esc(name)}</b>!\n\n🎬 <b>AI video plugin store</b>\n<blockquote>Ready-made <b>plugins</b> for Claude, Codex and Antigravity - updated all the time.\nEvery one has a <i>sample video</i> - watch it first, then buy.</blockquote>\n\n⭐ <i>Pay with Telegram Stars or by card - the file arrives instantly.</i>\n👥 <i>Invite a friend: when they buy, ${pct}% goes to your balance.</i>`,
+  home: (name, stars) => `👋 Hi, <b>${esc(name)}</b>!\n\n🎬 <b>AI video plugin store</b>\n<blockquote>Ready-made <b>plugins</b> for Claude, Codex and Antigravity - updated all the time.\nEvery one has a <i>sample video</i> - watch it first, then buy.</blockquote>\n\n⭐ <i>Pay with Telegram Stars or by card - the file arrives instantly.</i>\n👥 <i>Invite a friend: when they join our channels you get ${stars} ⭐ for each one.</i>`,
   about: `❓ <b>What is a plugin?</b>\n\n<blockquote>A <b>plugin</b> is a ready-made <i>add-on</i> for your AI agent (Claude, Codex, Antigravity and others). It gives the agent a new skill, for example <b>making a full video with a single command</b>.</blockquote>\n\n<b>Example:</b>\n<blockquote>After installing "Stickman Studio", tell the agent <i>"make a video about football"</i> - it writes the script, draws the animation, adds the voice and hands you a finished video.</blockquote>\n\n<b>How it works:</b>\n1️⃣ Pick a plugin and watch its <b>sample video</b>\n2️⃣ Pay with Stars, card or balance\n3️⃣ The file (ZIP) arrives in this chat\n4️⃣ <b>Extract the ZIP</b> (right click - Extract), show the <code>INSTALL.md</code> from the extracted folder to your AI agent - it installs itself\n5️⃣ Tell the agent your video idea - the plugin starts working\n\n<b>What you need:</b>\n• An AI agent (Claude Code / Claude Desktop, Codex or Antigravity)\n• A computer (Windows or Mac)\n• Some plugins ask for a separate key for voice - the instructions are inside the ZIP\n\n<i>A plugin is bought once. You can download the file again at any time from "My purchases".</i>`,
 
   profile_missing: 'Profile not found. /start',
@@ -39,9 +39,10 @@ export default {
     + `📱 ${p.phone ? `<code>${esc(p.phone)}</code>${p.verified ? ' ✅' : ''}` : '<i>phone not linked</i>'}</blockquote>\n\n`
     + `💰 <b>Balance: ${fmt(p.balUzs)} UZS</b>\n⭐ <b>Stars balance: ${fmt(p.balStars)}</b>\n\n`
     + `🛍 <b>Purchases</b> (${p.purchases})\n<blockquote>${p.plugins.length ? p.plugins.map((n) => `• ${esc(n)}`).join('\n') : '<i>none yet</i>'}</blockquote>\n\n`
-    + `👥 <b>Referrals</b>: ${p.refs} friends · ${fmt(p.refEarned)} UZS\n`
+    + `👥 <b>Referrals</b>: ${p.refs} friends · ✅ ${p.refRewarded}${p.refPending ? ` · ⏳ ${p.refPending}` : ''}\n`
+    + `⭐ Earned: <b>${fmt(p.refStars)} ⭐</b>${p.refEarned > 0 ? ` (+ ${fmt(p.refEarned)} UZS - old bonus)` : ''}\n`
     + `<blockquote><code>${p.link}</code></blockquote>\n`
-    + `<i>When a friend buys a plugin through this link, you get a ${p.pct}% bonus.</i>`,
+    + `<i><b>${fmt(p.perFriend)} ⭐</b> for every friend: it is added to your account when they open the bot through this link and join our channels.</i>`,
   btn_topup: '⭐ Top up with Stars', btn_promo: '🎁 Promo code',
   btn_phone: (has) => (has ? '📱 Update phone number' : '📱 Share phone number'),
   btn_invite: '🔗 Send to friends', share_text: 'AI video plugin store 🎬 - watch the sample videos:',
@@ -49,12 +50,17 @@ export default {
 
   refs: (p, list, hist) => {
     const types = { topup: 'Top-up', referral: 'Referral', purchase: 'Purchase', refund: 'Refund', admin: 'Admin', promo: 'Promo code' };
-    const names = list.length ? list.map((r) => `• ${esc(r.first_name || 'User')}${r.username ? ' @' + esc(r.username) : ''} - <b>${fmt(r.total_bonus)}</b> UZS`).join('\n') : '<i>Nobody yet</i>';
-    const h = hist.length ? hist.map((t) => `${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} - ${types[t.type] || t.type}`).join('\n') : '<i>No activity</i>';
-    return `👥 <b>Referrals</b>: ${p.refs} · total <b>${fmt(p.refEarned)} UZS</b>\n<blockquote>${names}</blockquote>\n\n🧮 <b>Balance history</b>\n<blockquote>${h}</blockquote>\n\n💰 <b>Current balance: ${fmt(p.balUzs)} UZS</b>`;
+    const mark = (r) => (r.status === 'rewarded' ? `✅ +${fmt(r.bonus_stars)} ⭐` : r.status === 'pending' ? '⏳ pending' : r.total_bonus > 0 ? `<b>${fmt(r.total_bonus)}</b> UZS` : '');
+    const names = list.length ? list.map((r) => `• ${esc(r.first_name || 'User')}${r.username ? ' @' + esc(r.username) : ''}${mark(r) ? ' - ' + mark(r) : ''}`).join('\n') : '<i>Nobody yet</i>';
+    const h = hist.length ? hist.map((t) => `${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} ${t.currency === 'XTR' ? '⭐' : 'UZS'} - ${types[t.type] || t.type}`).join('\n') : '<i>No activity</i>';
+    return `👥 <b>Referrals</b>: ${p.refs} (✅ ${p.refRewarded}${p.refPending ? ` · ⏳ ${p.refPending}` : ''})\n⭐ Earned: <b>${fmt(p.refStars)} ⭐</b>${p.refEarned > 0 ? ` · old bonus: ${fmt(p.refEarned)} UZS` : ''}\n<i>${fmt(p.perFriend)} ⭐ for every friend (when they join the channels)</i>\n<blockquote>${names}</blockquote>\n\n🧮 <b>Balance history</b>\n<blockquote>${h}</blockquote>\n\n💰 <b>Balance: ${fmt(p.balUzs)} UZS</b>\n⭐ <b>Stars balance: ${fmt(p.balStars)}</b>`;
   },
-  ref_joined: (name, pct) => `🎉 A new friend joined: <b>${esc(name)}</b>. When they buy, you get a ${pct}% bonus on your balance.`,
-  ref_bonus: (plugin, amount) => `💸 <b>Referral bonus!</b>\n<blockquote>Your friend bought <b>${esc(plugin)}</b>.</blockquote>\n<b>+${fmt(amount)} UZS</b> was added to your balance.`,
+  ref_joined: (name, stars) => `🎉 A new friend joined: <b>${esc(name)}</b>. Once they join the channels, <b>+${fmt(stars)} ⭐</b> is added to your account.`,
+  ref_join: (inviter, stars) => `🎁 <b>Give your friend a ${fmt(stars)} ⭐ gift!</b>\n\n${inviter ? `You were invited by <b>${esc(inviter)}</b>. ` : ''}Join the channels below (open the links) and tap <b>"✅ Check"</b> - the friend who invited you gets <b>${fmt(stars)} ⭐</b>.`,
+  ref_join_done: (inviter) => `✅ <b>Thank you!</b> ${inviter ? `<b>${esc(inviter)}</b> received the gift.` : 'Your friend received the gift.'} Welcome! 🎉`,
+  btn_ref_check: '✅ Check',
+  ref_missing: (titles) => `Not done yet: ${titles}. Open the link, join and tap "Check" again.`,
+  ref_capped: "Your friend's daily limit is reached. Please tap \"Check\" again a bit later.",
   plugin_word: 'a plugin',
 
   promo_err: {

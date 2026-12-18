@@ -202,12 +202,44 @@ CREATE TABLE IF NOT EXISTS referrals (
 );
 CREATE INDEX IF NOT EXISTS referrals_referrer_idx ON referrals (referrer_id);
 
+-- Referral v2 (35 Stars per invited friend). Every row that exists BEFORE this block is 'legacy' (old 10 % so'm scheme, never paid in Stars);
+-- the default then flips to 'pending' for new rows. One DO block = one transaction, and every statement is safe to run any number of times.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'referrals' AND column_name = 'status') THEN
+    ALTER TABLE referrals ADD COLUMN status TEXT NOT NULL DEFAULT 'legacy' CHECK (status IN ('legacy','pending','rewarded'));
+  END IF;
+  ALTER TABLE referrals ALTER COLUMN status SET DEFAULT 'pending';
+END $$;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS bonus_stars BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS rewarded_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS referrals_rewarded_idx ON referrals (referrer_id, rewarded_at) WHERE status = 'rewarded';
+
+-- channels a friend must join before the inviter is rewarded (managed in the admin panel)
+CREATE TABLE IF NOT EXISTS ref_channels (
+  id          BIGSERIAL PRIMARY KEY,
+  kind        TEXT NOT NULL CHECK (kind IN ('telegram','youtube','instagram','other')),
+  title       TEXT NOT NULL,
+  url         TEXT NOT NULL CHECK (url ~* '^https?://'),
+  chat_id     TEXT,                                   -- telegram only: '@username' or '-100...'
+  active      BOOLEAN NOT NULL DEFAULT TRUE,
+  sort_order  INT NOT NULL DEFAULT 0,
+  check_state TEXT NOT NULL DEFAULT 'unknown' CHECK (check_state IN ('ok','not_admin','not_found','unknown')),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- non-telegram channels cannot be verified by API: the friend must open our tracked link (/go/...)
+CREATE TABLE IF NOT EXISTS ref_clicks (
+  user_id    BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+  channel_id BIGINT NOT NULL REFERENCES ref_channels(id) ON DELETE CASCADE,
+  clicked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, channel_id)
+);
+
 -- ============ SETTINGS / FILE CACHE ============
 CREATE TABLE IF NOT EXISTS settings   (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_cache (k TEXT PRIMARY KEY, file_id TEXT NOT NULL);
 
-INSERT INTO settings (k, v) VALUES ('referral_percent', '10')
-ON CONFLICT (k) DO NOTHING;   -- % of each referred friend's purchase credited to the inviter's balance
+INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING;       -- Stars per invited friend (admin-editable)
+INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING;    -- max rewards per inviter per 24 h (0 = unlimited)
 
 -- ============ FUNCTIONS ============
 -- Atomic balance change + ledger row. Raises if the balance would go negative.
@@ -244,7 +276,7 @@ BEGIN
   RETURN v_new;
 END $$;
 
--- Attach a new user to an inviter by referral code. Only for users without paid orders, no cycles, once.
+-- Attach a NEW user to an inviter by referral code: the user row is at most 10 minutes old and has no order at all (any status); no self, no A<->B cycle, once.
 CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
 RETURNS BOOLEAN LANGUAGE plpgsql AS $$
 DECLARE v_ref BIGINT;
@@ -254,34 +286,39 @@ BEGIN
   IF EXISTS (SELECT 1 FROM users WHERE telegram_id = v_ref AND referred_by = p_user) THEN RETURN FALSE; END IF;  -- no A<->B cycle
   UPDATE users SET referred_by = v_ref, updated_at = now()
    WHERE telegram_id = p_user AND referred_by IS NULL
-     AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = p_user AND o.status = 'paid');
+     AND created_at > now() - interval '10 minutes'
+     AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = p_user);
   IF NOT FOUND THEN RETURN FALSE; END IF;
-  INSERT INTO referrals (referred_id, referrer_id) VALUES (p_user, v_ref) ON CONFLICT DO NOTHING;
+  INSERT INTO referrals (referred_id, referrer_id, status) VALUES (p_user, v_ref, 'pending') ON CONFLICT DO NOTHING;
   RETURN TRUE;
 END $$;
 
--- Call after an order becomes paid. Credits referral_percent of the price (in so'm) to the inviter. Idempotent.
+-- The old 10 % so'm commission is gone. Kept (same signature) because purchase transactions still call it: it always returns 0.
 CREATE OR REPLACE FUNCTION pay_referral_bonus(p_order BIGINT)
 RETURNS BIGINT LANGUAGE plpgsql AS $$
-DECLARE o orders%ROWTYPE; v_ref BIGINT; v_pct INT; v_base BIGINT; v_amount BIGINT;
 BEGIN
-  SELECT * INTO o FROM orders WHERE id = p_order AND status = 'paid';
-  IF NOT FOUND OR o.method = 'grant' THEN RETURN 0; END IF;
-  SELECT referred_by INTO v_ref FROM users WHERE telegram_id = o.user_id;
-  IF v_ref IS NULL THEN RETURN 0; END IF;
-  IF EXISTS (SELECT 1 FROM balance_tx WHERE type = 'referral' AND order_id = p_order) THEN RETURN 0; END IF;
-  SELECT COALESCE(NULLIF(v, '')::INT, 10) INTO v_pct FROM settings WHERE k = 'referral_percent';
-  v_pct := COALESCE(v_pct, 10);
-  v_base := CASE WHEN o.currency = 'UZS' THEN o.amount ELSE (SELECT price_uzs FROM products WHERE id = o.product_id) END;
-  v_amount := (v_base * v_pct) / 100;
-  IF v_amount <= 0 THEN RETURN 0; END IF;
-  PERFORM credit_balance(v_ref, v_amount, 'referral', p_order, 'Referal bonusi (' || v_pct || '%)');
-  UPDATE referrals SET total_bonus = total_bonus + v_amount WHERE referred_id = o.user_id;
-  RETURN v_amount;
+  RETURN 0;
+END $$;
+
+-- Pays the inviter of p_user p_stars Stars, exactly once (a second / concurrent call finds no 'pending' row and returns NULL).
+-- Returns the inviter's id, or NULL when nothing was paid.
+CREATE OR REPLACE FUNCTION reward_referral(p_user BIGINT, p_stars BIGINT)
+RETURNS BIGINT LANGUAGE plpgsql AS $$
+DECLARE v_ref BIGINT;
+BEGIN
+  IF p_stars IS NULL OR p_stars <= 0 THEN RETURN NULL; END IF;
+  UPDATE referrals SET status = 'rewarded', bonus_stars = p_stars, rewarded_at = now()
+   WHERE referred_id = p_user AND status = 'pending'
+   RETURNING referrer_id INTO v_ref;
+  IF v_ref IS NULL THEN RETURN NULL; END IF;
+  PERFORM credit_stars(v_ref, p_stars, 'referral', NULL, 'Referal: do''st ' || p_user);
+  RETURN v_ref;
 END $$;
 
 -- ============ VIEWS ============
-CREATE OR REPLACE VIEW user_overview AS
+-- DROP + CREATE (never CREATE OR REPLACE with changed columns: an older database may hold the view with other columns / types)
+DROP VIEW IF EXISTS user_overview;
+CREATE VIEW user_overview AS
 SELECT u.telegram_id, u.first_name, u.last_name, u.username, u.phone, u.phone_verified,
        u.balance_uzs, u.referral_code, u.referred_by, u.created_at, u.last_seen,
        (SELECT count(*) FROM referrals r WHERE r.referrer_id = u.telegram_id)                      AS referrals_count,
@@ -290,7 +327,10 @@ SELECT u.telegram_id, u.first_name, u.last_name, u.username, u.phone, u.phone_ve
        (SELECT string_agg(p.name, ', ' ORDER BY o.paid_at)
           FROM orders o JOIN products p ON p.id = o.product_id
          WHERE o.user_id = u.telegram_id AND o.status = 'paid')                                      AS purchased_plugins,
-       u.balance_stars
+       u.balance_stars,
+       (SELECT COALESCE(sum(r.bonus_stars), 0)::BIGINT FROM referrals r WHERE r.referrer_id = u.telegram_id)  AS referral_stars,
+       (SELECT count(*) FROM referrals r WHERE r.referrer_id = u.telegram_id AND r.status = 'rewarded')       AS referrals_rewarded,
+       (SELECT count(*) FROM referrals r WHERE r.referrer_id = u.telegram_id AND r.status = 'pending')        AS referrals_pending
 FROM users u;
 
 CREATE OR REPLACE VIEW purchases AS

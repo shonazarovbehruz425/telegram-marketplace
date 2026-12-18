@@ -389,6 +389,21 @@ body.lock{overflow:hidden}
 .ref-link code{flex:1;min-width:0;font:600 11.5px/16px var(--f-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ref-link button{flex:none;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--ink);color:var(--yellow)}
 .ref-link button:active{transform:scale(.92)}
+/* referral v2: Stars per friend, three stats, channel chips */
+.ref-card .ref-h{flex-wrap:wrap}.ref-card .ref-h h3{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.ref-tag{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-weight:700}.ref-tag .star{width:1.05em;height:1.05em}
+.ref-stats.three{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.ref-stats.three>div{padding:7px 8px;min-width:0}
+.ref-stats b{overflow-wrap:anywhere}.ref-stats b .star{width:.95em;height:.95em;vertical-align:-.15em}
+.ref-stats.three span{overflow-wrap:break-word}@media (max-width:360px){.ref-stats.three{gap:5px}.ref-stats.three>div{padding:6px}.ref-stats.three span{font-size:10.5px;letter-spacing:-.1px}}
+.ref-pend,.ref-legacy{margin:0;padding:6px 10px;border-radius:12px;font:600 12px/16px var(--f-body)}
+.ref-pend{background:rgba(255,255,255,.6);border:1.5px dashed var(--ink)}
+.ref-legacy{color:var(--var);background:rgba(13,13,13,.06)}
+.ref-new{font-size:11.5px;line-height:16px;opacity:.9}
+.ref-chs{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.ref-ch{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;padding:3px 10px 3px 7px;border:1.5px solid var(--ink);border-radius:999px;background:rgba(255,255,255,.7);font:700 12px/16px var(--f-body)}
+.ref-ch i{font-style:normal;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ref-ch .ic{flex:none;width:15px;height:15px}
+.ref-ch.k-telegram .ic{color:#1B8FD6}.ref-ch.k-youtube .ic{color:#E02424}.ref-ch.k-instagram .ic{color:#C13584}.ref-ch.k-other .ic{color:var(--var)}
 
 /* ---------- one profile card: identity + balance + phone / purchases ---------- */
 .mecard{gap:12px;padding:14px}

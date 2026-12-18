@@ -31,7 +31,7 @@ export default {
 
   // ---- home / about ----
   btn_shop: "🛒 Do'konni ochish", btn_profile: '👤 Profil', btn_my: '🧾 Xaridlarim', btn_about: '❓ Plagin nima?',
-  home: (name, pct) => `👋 Salom, <b>${esc(name)}</b>!\n\n🎬 <b>AI video plaginlar do'koni</b>\n<blockquote>Claude, Codex va Antigravity uchun <b>tayyor plaginlar</b> - doimiy yangilanib boradi.\nHar birining <i>namuna videosi</i> bor - ko'ring, keyin sotib oling.</blockquote>\n\n⭐ <i>Telegram Stars yoki karta bilan to'lang - fayl darhol keladi.</i>\n👥 <i>Do'st taklif qiling: u xarid qilsa, balansingizga ${pct}% tushadi.</i>`,
+  home: (name, stars) => `👋 Salom, <b>${esc(name)}</b>!\n\n🎬 <b>AI video plaginlar do'koni</b>\n<blockquote>Claude, Codex va Antigravity uchun <b>tayyor plaginlar</b> - doimiy yangilanib boradi.\nHar birining <i>namuna videosi</i> bor - ko'ring, keyin sotib oling.</blockquote>\n\n⭐ <i>Telegram Stars yoki karta bilan to'lang - fayl darhol keladi.</i>\n👥 <i>Do'st taklif qiling: kanallarga a'zo bo'lsa, har biri uchun ${stars} ⭐ olasiz.</i>`,
   about: `❓ <b>Plagin nima?</b>\n\n<blockquote><b>Plagin</b> - AI agentingizga (Claude, Codex, Antigravity va boshqalar) qo'shiladigan tayyor <i>qo'shimcha</i>. U agentga yangi qobiliyat beradi: masalan, <b>bitta buyruq bilan to'liq video yasash</b>.</blockquote>\n\n<b>Misol:</b>\n<blockquote>"Stickman Studio" o'rnatilgach agentga <i>"futbol haqida video yasa"</i> desangiz - u stsenariy yozadi, animatsiyani chizadi, ovoz qo'shadi va tayyor video beradi.</blockquote>\n\n<b>Qanday ishlaydi:</b>\n1️⃣ Plaginni tanlang va <b>namuna videosini</b> ko'ring\n2️⃣ Stars, karta yoki balans bilan to'lang\n3️⃣ Fayl (ZIP) shu chatga keladi\n4️⃣ ZIPni <b>arxivdan chiqaring</b> (o'ng tugma - Extract), chiqqan papkadagi <code>INSTALL.md</code> ni AI agentingizga ko'rsating - u o'zi o'rnatadi\n5️⃣ Agentga video g'oyangizni ayting - plagin ishga tushadi\n\n<b>Nimalar kerak:</b>\n• AI agent (Claude Code / Claude Desktop, Codex yoki Antigravity)\n• Kompyuter (Windows yoki Mac)\n• Ba'zi plaginlar ovoz uchun alohida kalit so'raydi - ko'rsatma ZIP ichida\n\n<i>Plagin bir marta sotib olinadi. Faylni istalgan payt "Xaridlarim" bo'limidan qayta yuklab olasiz.</i>`,
 
   // ---- profile ----
@@ -43,9 +43,10 @@ export default {
     + `📱 ${p.phone ? `<code>${esc(p.phone)}</code>${p.verified ? ' ✅' : ''}` : '<i>telefon ulanmagan</i>'}</blockquote>\n\n`
     + `💰 <b>Balans: ${fmt(p.balUzs)} so'm</b>\n⭐ <b>Stars hisob: ${fmt(p.balStars)}</b>\n\n`
     + `🛍 <b>Xaridlar</b> (${p.purchases})\n<blockquote>${p.plugins.length ? p.plugins.map((n) => `• ${esc(n)}`).join('\n') : "<i>hali yo'q</i>"}</blockquote>\n\n`
-    + `👥 <b>Referal</b>: ${p.refs} do'st · ${fmt(p.refEarned)} so'm\n`
+    + `👥 <b>Referal</b>: ${p.refs} do'st · ✅ ${p.refRewarded}${p.refPending ? ` · ⏳ ${p.refPending}` : ''}\n`
+    + `⭐ Ishlangan: <b>${fmt(p.refStars)} ⭐</b>${p.refEarned > 0 ? ` (+ ${fmt(p.refEarned)} so'm - eski bonus)` : ''}\n`
     + `<blockquote><code>${p.link}</code></blockquote>\n`
-    + `<i>Do'stingiz shu havola orqali plagin sotib olsa, siz ${p.pct}% bonus olasiz.</i>`,
+    + `<i>Har bir do'st uchun <b>${fmt(p.perFriend)} ⭐</b>: u shu havola orqali botni ochib, kanallarga a'zo bo'lganda hisobingizga tushadi.</i>`,
   btn_topup: "⭐ Stars bilan hisobni to'ldirish", btn_promo: '🎁 Promokod',
   btn_phone: (has) => (has ? '📱 Raqamni yangilash' : '📱 Raqamni ulashish'),
   btn_invite: "🔗 Do'stlarga yuborish", share_text: "AI video plaginlar do'koni 🎬 - namuna videolarni ko'ring:",
@@ -54,12 +55,17 @@ export default {
   // ---- referrals ----
   refs: (p, list, hist) => {
     const types = { topup: "To'ldirish", referral: 'Referal', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin', promo: 'Promokod' };
-    const names = list.length ? list.map((r) => `• ${esc(r.first_name || 'Foydalanuvchi')}${r.username ? ' @' + esc(r.username) : ''} - <b>${fmt(r.total_bonus)}</b> so'm`).join('\n') : "<i>Hali hech kim yo'q</i>";
-    const h = hist.length ? hist.map((t) => `${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} - ${types[t.type] || t.type}`).join('\n') : "<i>Harakatlar yo'q</i>";
-    return `👥 <b>Referallar</b>: ${p.refs} ta · jami <b>${fmt(p.refEarned)} so'm</b>\n<blockquote>${names}</blockquote>\n\n🧮 <b>Balans tarixi</b>\n<blockquote>${h}</blockquote>\n\n💰 <b>Hozirgi balans: ${fmt(p.balUzs)} so'm</b>`;
+    const mark = (r) => (r.status === 'rewarded' ? `✅ +${fmt(r.bonus_stars)} ⭐` : r.status === 'pending' ? '⏳ kutilmoqda' : r.total_bonus > 0 ? `<b>${fmt(r.total_bonus)}</b> so'm` : '');
+    const names = list.length ? list.map((r) => `• ${esc(r.first_name || 'Foydalanuvchi')}${r.username ? ' @' + esc(r.username) : ''}${mark(r) ? ' - ' + mark(r) : ''}`).join('\n') : "<i>Hali hech kim yo'q</i>";
+    const h = hist.length ? hist.map((t) => `${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} ${t.currency === 'XTR' ? '⭐' : "so'm"} - ${types[t.type] || t.type}`).join('\n') : "<i>Harakatlar yo'q</i>";
+    return `👥 <b>Referallar</b>: ${p.refs} ta (✅ ${p.refRewarded}${p.refPending ? ` · ⏳ ${p.refPending}` : ''})\n⭐ Ishlangan: <b>${fmt(p.refStars)} ⭐</b>${p.refEarned > 0 ? ` · eski bonus: ${fmt(p.refEarned)} so'm` : ''}\n<i>Har bir do'st uchun ${fmt(p.perFriend)} ⭐ (kanallarga a'zo bo'lganda)</i>\n<blockquote>${names}</blockquote>\n\n🧮 <b>Balans tarixi</b>\n<blockquote>${h}</blockquote>\n\n💰 <b>Balans: ${fmt(p.balUzs)} so'm</b>\n⭐ <b>Stars hisob: ${fmt(p.balStars)}</b>`;
   },
-  ref_joined: (name, pct) => `🎉 Yangi do'st qo'shildi: <b>${esc(name)}</b>. U xarid qilsa, balansingizga ${pct}% bonus tushadi.`,
-  ref_bonus: (plugin, amount) => `💸 <b>Referal bonus!</b>\n<blockquote>Do'stingiz <b>${esc(plugin)}</b> sotib oldi.</blockquote>\nBalansingizga <b>+${fmt(amount)} so'm</b> tushdi.`,
+  ref_joined: (name, stars) => `🎉 Yangi do'st qo'shildi: <b>${esc(name)}</b>. U kanallarga a'zo bo'lgach, hisobingizga <b>+${fmt(stars)} ⭐</b> tushadi.`,
+  ref_join: (inviter, stars) => `🎁 <b>Do'stingizga ${fmt(stars)} ⭐ sovg'a qiling!</b>\n\n${inviter ? `Sizni <b>${esc(inviter)}</b> taklif qildi. ` : ''}Quyidagi kanallarga a'zo bo'ling (havolalarni oching) va <b>«✅ Tekshirish»</b> tugmasini bosing - taklif qilgan do'stingiz <b>${fmt(stars)} ⭐</b> oladi.`,
+  ref_join_done: (inviter) => `✅ <b>Rahmat!</b> ${inviter ? `<b>${esc(inviter)}</b> sovg'asini oldi.` : "Do'stingiz sovg'asini oldi."} Xush kelibsiz! 🎉`,
+  btn_ref_check: '✅ Tekshirish',
+  ref_missing: (titles) => `Hali bajarilmadi: ${titles}. Havolani oching, a'zo bo'ling va yana «Tekshirish» ni bosing.`,
+  ref_capped: "Taklif qilgan do'stingizning kunlik limiti to'ldi. Biroz keyinroq «Tekshirish» ni qayta bosing.",
   plugin_word: 'plagin',
 
   // ---- promo ----

@@ -542,3 +542,34 @@ select.btn{width:auto}
 .pill + .pill{margin-left:6px}
 .icon-btn.alert{color:var(--bad);border-color:var(--bad);background:var(--bad-bg)}
 .icon-btn.alert:hover{color:var(--bad);border-color:var(--bad)}
+
+/* ---------- referral program (settings page) ---------- */
+.dstat small{display:block;font-size:11px;margin-top:1px}
+.rf-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px}
+.rf-stats .dstat span{white-space:nowrap}
+.rf-set{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px;margin-top:6px;align-items:start}
+.rf-set .field>.hint{margin:6px 0 0;font-weight:400;letter-spacing:0}
+.rf-save{grid-column:1/-1;margin-top:16px}
+.rc{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 12px;background:var(--elev);border:1px solid var(--line);border-radius:12px;margin-bottom:8px}
+.rc.off .rc-k,.rc.off .rc-m{opacity:.55}
+.rc-k{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;background:var(--surface);border:1px solid var(--line);font-size:17px;flex:none}
+.rc-m{flex:1 1 240px;min-width:0}
+.rc-m>b{font-weight:600;overflow-wrap:anywhere}
+.rc-u{min-width:0}.rc-u a,.rc-u span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--mut)}.rc-u a:hover{color:var(--acc)}
+.rc-b{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:5px;font-size:12px}
+.rc-a{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.rc-a .icon-btn:disabled{opacity:.35;cursor:not-allowed}
+.rc-a .icon-btn.spin .ic{animation:rfspin .9s linear infinite}
+@keyframes rfspin{to{transform:rotate(360deg)}}
+.rc-edit{align-items:flex-start}.rc-f{flex:1 1 280px;min-width:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}.rc-f .field{margin-top:0}
+.rf-add{margin-top:16px;padding:14px;border:1px dashed var(--line2);border-radius:12px}
+.rf-add .field{margin-top:10px}
+@media(max-width:720px){
+  .rf-set{grid-template-columns:1fr}
+  .rf-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.rf-stats .dstat:last-child:nth-child(odd){grid-column:1/-1}
+  .rc-m{flex-basis:calc(100% - 60px)}
+  .rc-a{width:100%;margin-left:0;justify-content:flex-start;gap:8px}.rc-a .switch{margin-right:auto}
+  .rc-a .icon-btn.sm{width:36px;height:36px}
+  .rc-f{grid-template-columns:1fr}.rc-f .field{margin-top:8px}.rc-edit .rc-a{justify-content:stretch}.rc-edit .rc-a .btn{flex:1}
+  .rf-add .two-f{grid-template-columns:1fr}
+}

@@ -1,7 +1,7 @@
 // Texts used by the server side of the Programs / AI-subscription sections (delivery messages, API errors).
 // Owned by the "backend" work-stream. Same shape as uz.mjs / en.mjs / ru.mjs; keys here win over the base tables.
 // Functions take RAW values and escape them here. Credentials are only ever rendered by deliver_item* (never logged).
-import { esc } from '../util.mjs';
+import { esc, fmt } from '../util.mjs';
 
 // Fit user text (admin instructions) into what is left of a Telegram message: cut the RAW text until its escaped form fits.
 function fit(raw, budget) {
@@ -41,6 +41,8 @@ const labels = {
 
 export default {
   uz: {
+    // referral v2: the inviter's message when a friend joined every channel (name = RAW first name)
+    ref_rewarded: (name, stars, balance) => `🎉 <b>${esc(name)}</b> shartlarni bajardi: <b>+${fmt(stars)} ⭐</b> hisobingizga qo'shildi.\nStars hisobingiz: <b>${fmt(balance)} ⭐</b>`,
     e_soldout: "Hozircha tugagan - zaxirada qolmadi",
     e_dup: "Xarid hozirgina amalga oshirildi. Yana olish uchun bir necha soniya kuting.",
     e_unreadable: "Ma'lumotni ochib bo'lmadi. Admin bilan bog'laning.",
@@ -57,6 +59,7 @@ export default {
     deliver_unreadable: (name, id) => `✅ <b>To'lov qabul qilindi - rahmat!</b>\n\n📦 <b>${esc(name)}</b>\n🆔 To'lov ID: <code>${esc(id)}</code>\n<blockquote>Ma'lumotni hozir yuborib bo'lmadi. Admin uni tez orada o'zi yuboradi - xavotir olmang, to'lovingiz saqlangan.</blockquote>`,
   },
   en: {
+    ref_rewarded: (name, stars, balance) => `🎉 <b>${esc(name)}</b> completed the steps: <b>+${fmt(stars)} ⭐</b> was added to your account.\nYour Stars balance: <b>${fmt(balance)} ⭐</b>`,
     e_soldout: 'Sold out - nothing left in stock right now',
     e_dup: 'Just purchased. Wait a few seconds if you want to buy it again.',
     e_unreadable: 'The details could not be opened. Please contact the admin.',
@@ -73,6 +76,7 @@ export default {
     deliver_unreadable: (name, id) => `✅ <b>Payment received - thank you!</b>\n\n📦 <b>${esc(name)}</b>\n🆔 Payment ID: <code>${esc(id)}</code>\n<blockquote>The details cannot be sent right now. The admin will send them shortly - do not worry, your payment is saved.</blockquote>`,
   },
   ru: {
+    ref_rewarded: (name, stars, balance) => `🎉 <b>${esc(name)}</b> выполнил(а) условия: <b>+${fmt(stars)} ⭐</b> зачислено на ваш счёт.\nВаш баланс Stars: <b>${fmt(balance)} ⭐</b>`,
     e_soldout: 'Закончилось - сейчас нет в наличии',
     e_dup: 'Покупка только что оформлена. Подождите несколько секунд, чтобы купить ещё раз.',
     e_unreadable: 'Не удалось открыть данные. Свяжитесь с админом.',

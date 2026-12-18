@@ -239,7 +239,7 @@ async function dash(el) {
       ${kpi('star', 'warn', 'Stars tushumi', s.stars, `${delta(sS)} <span>7 kun</span>`, sS, '#ffb84d')}
       ${kpi('clock', s.review ? 'warn' : 'ok', 'Chek kutmoqda', s.review, s.review ? '<span class="warn">Tekshirish kerak</span>' : "Hammasi joyida", null, '', s.review ? 'alert' : '')}
       ${kpi('phone', 'acc', 'Telefon ulagan', s.phones, `${s.users ? Math.round((s.phones / s.users) * 100) : 0}% mijozlar`, null, '')}
-      ${kpi('link', 'info', 'Referallar', s.referrals, 'taklif qilingan do\'stlar', null, '')}
+      ${kpi('link', 'info', 'Referallar', s.referrals, d.referral ? `${fmt(d.referral.rewarded)} ta shart bajargan · ⭐ ${fmt(d.referral.starsPaid)} berilgan` : 'taklif qilingan do\'stlar', null, '')}
       ${kpi('wallet', 'ok', 'Mijozlar balansi', s.balances, "jami so'm", null, '')}
       ${kpi('star', 'warn', 'Stars hisoblar', s.star_wallets || 0, "mijozlar hisobidagi ⭐ jami", null, '')}
       ${kpi('star', 'acc', "Stars to'ldirishlar", s.star_topups || 0, `${fmt(s.star_topup_n || 0)} ta to'ldirish`, null, '')}
@@ -254,7 +254,7 @@ async function dash(el) {
     <div class="grid cols-3">
       <div class="card"><div class="card-h"><h3>Eng ko'p sotilgan</h3></div>${s.perProduct.length ? s.perProduct.slice(0, 6).map((r) => `<div class="hbar-row"><span class="nm">${esc(names.get(r.product_id) || r.product_id)}</span><div class="hbar"><i style="width:${(Number(r.n) / topMax) * 100}%"></i></div><span class="v">${r.n}</span></div>`).join('') : emptyState("Hali sotuv yo'q")}</div>
       <div class="card"><div class="card-h"><h3>So'nggi buyurtmalar</h3><button class="btn sm" data-go="orders">Hammasi</button></div><div class="feed">${d.recent.length ? d.recent.map((o) => `<div class="feed-i" data-open-user="${o.user_id}" style="cursor:pointer">${avatar({ ...o, telegram_id: o.user_id })}<div class="t"><b>${esc(fullName(o))}</b><span>${esc(o.product_name)}</span></div><div class="r">${money(o)}<small>${pill(o.status)}</small></div></div>`).join('') : emptyState("Buyurtma yo'q")}</div></div>
-      <div class="card"><div class="card-h"><h3>Eng faol taklif qiluvchilar</h3></div><div class="feed">${d.inviters.length ? d.inviters.map((u) => `<div class="feed-i" data-open-user="${u.telegram_id}" style="cursor:pointer">${avatar(u)}<div class="t"><b>${esc(fullName(u))}</b><span>${u.username ? '@' + esc(u.username) : 'ID ' + u.telegram_id}</span></div><div class="r">${u.n} ta<small>${fmt(u.earned)} so'm</small></div></div>`).join('') : emptyState("Hali referal yo'q", "Do'stlarini taklif qilganlar shu yerda")}</div></div>
+      <div class="card"><div class="card-h"><h3>Eng faol taklif qiluvchilar</h3></div><div class="feed">${d.inviters.length ? d.inviters.map((u) => `<div class="feed-i" data-open-user="${u.telegram_id}" style="cursor:pointer">${avatar(u)}<div class="t"><b>${esc(fullName(u))}</b><span>${u.username ? '@' + esc(u.username) : 'ID ' + u.telegram_id}</span></div><div class="r">${u.n} ta<small>⭐ ${fmt(u.stars)}${Number(u.earned) > 0 ? ` · ${fmt(u.earned)} so'm` : ''}</small></div></div>`).join('') : emptyState("Hali referal yo'q", "Do'stlarini taklif qilganlar shu yerda")}</div></div>
     </div>`;
   renderChart(); animateCounts(el); updateKeyBars();
 }
@@ -277,12 +277,15 @@ function pendingRow(o) {
 
 // ---------- users ----------
 let uTimer;
+// referral status of one invited friend (legacy = invited under the old 10 % scheme)
+const refSt = (r) => (r.status === 'rewarded' ? `<span class="starv">+⭐ ${fmt(r.bonus_stars)}</span><small>shart bajargan</small>` : r.status === 'pending' ? `<span class="warn">Kutmoqda</span><small>shartni bajarmagan</small>` : `${fmt(r.total_bonus)} so'm<small>eski tizim</small>`);
+const refCell = (r) => `${r.referrals_count}${r.referral_stars ? ` <b class="starv" title="Referaldan topilgan Stars">⭐ ${fmt(r.referral_stars)}</b>` : ''}${r.referrals_pending ? ` <span class="tag warn" title="Shartni hali bajarmagan do'stlar">${fmt(r.referrals_pending)} kutmoqda</span>` : ''}`;
 async function users(el) {
   const { q, page } = st.users;
   const d = await api(`/users?q=${encodeURIComponent(q)}&page=${page}`);
   el.innerHTML = `<div class="toolbar"><label class="gsearch grow" style="width:auto">${ic('search')}<input id="uq" placeholder="Ism, @username, telefon yoki ID" value="${esc(q)}" autocomplete="off"></label><span class="muted">${fmt(d.total)} ta mijoz</span></div>
     <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Mijoz</th><th>Telefon</th><th class="num">Balans (so'm)</th><th class="num">Stars hisob</th><th class="num">Xaridlar</th><th class="num">Referal</th><th>Qo'shildi</th></tr></thead><tbody>
-    ${d.rows.map((r) => `<tr class="click" data-open-user="${r.telegram_id}"><td>${who(r)}</td><td>${r.phone ? `${esc(r.phone)} ${r.phone_verified ? `<span class="ok" title="Tasdiqlangan">${ic('check')}</span>` : ''}` : '<span class="dim">—</span>'}</td><td class="num"><b>${fmt(r.balance_uzs)}</b>${srcChips(r.src?.uzs)}</td><td class="num">${r.balance_stars ? `<b class="starv">⭐ ${fmt(r.balance_stars)}</b>${srcChips(r.src?.stars)}` : '<span class="dim">0</span>'}</td><td class="num">${r.purchases_count}</td><td class="num">${r.referrals_count}</td><td class="muted">${ago(epoch(r.created_at))} ${r.is_blocked ? '<span class="tag bad">blok</span>' : ''}${r.is_admin ? '<span class="tag acc">admin</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="7">${emptyState('Mijoz topilmadi', "Boshqa so'z bilan urinib ko'ring")}</td></tr>`}
+    ${d.rows.map((r) => `<tr class="click" data-open-user="${r.telegram_id}"><td>${who(r)}</td><td>${r.phone ? `${esc(r.phone)} ${r.phone_verified ? `<span class="ok" title="Tasdiqlangan">${ic('check')}</span>` : ''}` : '<span class="dim">—</span>'}</td><td class="num"><b>${fmt(r.balance_uzs)}</b>${srcChips(r.src?.uzs)}</td><td class="num">${r.balance_stars ? `<b class="starv">⭐ ${fmt(r.balance_stars)}</b>${srcChips(r.src?.stars)}` : '<span class="dim">0</span>'}</td><td class="num">${r.purchases_count}</td><td class="num">${refCell(r)}</td><td class="muted">${ago(epoch(r.created_at))} ${r.is_blocked ? '<span class="tag bad">blok</span>' : ''}${r.is_admin ? '<span class="tag acc">admin</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="7">${emptyState('Mijoz topilmadi', "Boshqa so'z bilan urinib ko'ring")}</td></tr>`}
     </tbody></table></div></div>${pager(d.page, d.total, d.per, 'users')}`;
   const inp = $('#uq');
   inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.users = { q: inp.value.trim(), page: 1 }; show('users').then(() => { const n = $('#uq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });
@@ -308,7 +311,7 @@ function grantOptions() {
 }
 function renderDrawer() {
   const { id, d, tab } = dstate; const p = d.profile; const u = d.user;
-  const tabs = [['info', 'Umumiy'], ['orders', `Buyurtmalar (${d.orders.length})`], ['balance', 'Balans'], ['refs', `Referal (${d.refs.length})`]];
+  const tabs = [['info', 'Umumiy'], ['orders', `Buyurtmalar (${d.orders.length})`], ['balance', 'Balans'], ['refs', `Referal (${p.referrals_count})`]];
   let body = '';
   if (tab === 'info') {
     body = `<h4>Ma'lumotlar</h4><dl class="kv"><dt>Telegram ID</dt><dd>${p.telegram_id}<button class="icon-btn sm" data-copy="${p.telegram_id}" title="Nusxalash">${ic('copy')}</button></dd>
@@ -332,11 +335,11 @@ function renderDrawer() {
       <div class="list-i" style="background:var(--warn-bg)"><div class="l"><b>Stars hisob</b><span>hozirgi hisob qayerdan kelgan</span>${srcChips(d.src?.stars)}</div><div class="r" style="font-size:18px">⭐ ${fmt(p.balance_stars)}</div></div>`
       + (d.tx.length ? d.tx.map((t) => `<div class="list-i"><div class="l"><b>${t.currency === 'XTR' ? '⭐ ' : ''}${t.paid_real ? '💳 ' : ''}${esc({ topup: "To'ldirish", referral: 'Referal bonus', purchase: 'Xarid', refund: 'Qaytarish', admin: 'Admin', promo: 'Promokod' }[t.type] || t.type)}</b><span>${esc(t.note || '')} · ${dt(t.created_at)}</span>${t.type === 'topup' && t.has_charge ? `<button class="btn sm" style="margin-top:6px" data-rtopup="${t.id}">↩ Telegram orqali qaytarish</button>` : ''}</div><div class="r ${t.delta > 0 ? 'ok' : 'bad'}">${t.delta > 0 ? '+' : '-'}${tm(t)}<small>qoldiq ${fmt(t.balance_after)}${t.currency === 'XTR' ? ' ⭐' : ''}</small></div></div>`).join('') : emptyState("Harakat yo'q"));
   } else {
-    body = `<div class="list-i" style="background:var(--acc-bg)"><div class="l"><b>Jami daromad</b><span>${p.referrals_count} ta taklif</span></div><div class="r">${fmt(p.referral_earned)} so'm</div></div>`
-      + (d.refs.length ? d.refs.map((r) => `<div class="list-i" data-open-user="${r.telegram_id}" style="cursor:pointer"><div class="l">${who(r)}</div><div class="r">${fmt(r.total_bonus)} so'm</div></div>`).join('') : emptyState("Hali hech kimni taklif qilmagan"));
+    body = `<div class="list-i" style="background:var(--warn-bg)"><div class="l"><b>Jami daromad</b><span>${p.referrals_count} ta taklif · ${fmt(p.referrals_rewarded)} ta shart bajargan${p.referrals_pending ? ` · ${fmt(p.referrals_pending)} ta kutmoqda` : ''}</span></div><div class="r" style="font-size:18px">⭐ ${fmt(p.referral_stars)}${Number(p.referral_earned) > 0 ? `<small>eski bonus: ${fmt(p.referral_earned)} so'm</small>` : ''}</div></div>`
+      + (d.refs.length ? d.refs.map((r) => `<div class="list-i" data-open-user="${r.telegram_id}" style="cursor:pointer"><div class="l">${who(r)}</div><div class="r">${refSt(r)}</div></div>`).join('') : emptyState("Hali hech kimni taklif qilmagan"));
   }
   $('#dbody').innerHTML = `<div class="dh">${avatar({ ...p }, 'lg')}<div><h2>${esc(fullName(p))}</h2><div class="muted">${p.username ? '@' + esc(p.username) : 'username yo\'q'} ${u.is_blocked ? '<span class="tag bad">bloklangan</span>' : ''}${u.is_admin ? '<span class="tag acc">admin</span>' : ''}</div></div></div>
-    <div class="dstats"><div class="dstat"><span>Balans (so'm)</span><b>${fmt(p.balance_uzs)}</b></div><div class="dstat star"><span>Stars hisob</span><b>⭐ ${fmt(p.balance_stars)}</b></div><div class="dstat"><span>Xaridlar</span><b>${p.purchases_count}</b></div><div class="dstat"><span>Referal</span><b>${p.referrals_count}</b></div></div>
+    <div class="dstats"><div class="dstat"><span>Balans (so'm)</span><b>${fmt(p.balance_uzs)}</b></div><div class="dstat star"><span>Stars hisob</span><b>⭐ ${fmt(p.balance_stars)}</b></div><div class="dstat"><span>Xaridlar</span><b>${p.purchases_count}</b></div><div class="dstat"><span>Referal</span><b>${p.referrals_count}</b>${p.referrals_count ? `<small class="muted">⭐ ${fmt(p.referral_stars)}${p.referrals_pending ? ` · ${fmt(p.referrals_pending)} kutmoqda` : ''}</small>` : ''}</div></div>
     <div class="tabs">${tabs.map(([k, l]) => `<button class="${k === tab ? 'on' : ''}" data-dtab="${k}">${l}</button>`).join('')}</div><div class="dsec">${body}</div>`;
 }
 
@@ -1274,16 +1277,150 @@ async function skClick(e) {
 // ---------- settings ----------
 const bubbleText = (t) => esc(t).replace(/&lt;(\/?)(b|i|u|s|code|blockquote|tg-spoiler)&gt;/g, (m, c, tg) => tg === 'tg-spoiler' ? `<${c}span class="spoil">` : `<${c}${tg}>`);
 async function settings(el) {
-  const s = await api('/settings');
+  const [s, rd] = await Promise.all([api('/settings'), api('/referral')]);
   el.innerHTML = `<form id="sform" class="two"><div class="card"><h3>Karta orqali to'lov</h3><p class="muted" style="margin:4px 0 0">Mijozga to'lov bosqichida ko'rsatiladi. Bo'sh qoldirsangiz karta to'lovi o'chadi.</p>
       <label class="field"><span>Rekvizitlar</span><textarea name="card_text" id="cardText" placeholder="Karta: 8600 0000 0000 0000&#10;Egasi: Ism Familiya">${esc(s.card_text)}</textarea></label>
-      <h3 style="margin-top:24px">Referal dasturi</h3><p class="muted" style="margin:4px 0 12px">Do'st xarid qilganda taklif qiluvchi balansiga tushadigan foiz.</p>
-      <div class="range"><input type="range" name="referral_percent" id="refRange" min="0" max="50" value="${s.referral_percent}"><output id="refOut">${s.referral_percent}%</output></div>
       <div style="margin-top:20px"><button class="btn primary">Saqlash</button></div></div>
-    <div><div class="muted" style="margin:0 0 8px;font-weight:600">Mijoz ko'radigan ko'rinish</div><div class="bubble-wrap"><div class="bubble" id="cardPrev"></div></div></div></form>`;
+    <div><div class="muted" style="margin:0 0 8px;font-weight:600">Mijoz ko'radigan ko'rinish</div><div class="bubble-wrap"><div class="bubble" id="cardPrev"></div></div></div></form>
+    <div class="card rf" id="rfCard" style="margin-top:18px"></div>`;
   const prev = () => { const t = $('#cardText').value.trim(); $('#cardPrev').innerHTML = `💳 <b>Karta orqali to'lov</b>\n\n<blockquote>${t ? esc(t) : '<i>Karta o\'chiq - mijozga ko\'rinmaydi</i>'}</blockquote>\n\n<b>Qanday to'lanadi:</b>\n1️⃣ Kartaga summani o'tkazing\n2️⃣ <b>Chek rasmini</b> shu chatga yuboring\n3️⃣ Admin tasdiqlaydi - mahsulot avtomatik keladi`; };
   $('#cardText').addEventListener('input', prev); prev();
-  $('#refRange').addEventListener('input', (e) => { $('#refOut').textContent = e.target.value + '%'; });
+  referralCard($('#rfCard'), rd);
+}
+
+// ---------- referral program: Stars per friend + the channels a friend must join ----------
+const RF_KIND = { telegram: ['✈️', 'Telegram kanal'], youtube: ['▶️', 'YouTube'], instagram: ['📸', 'Instagram'], other: ['🔗', 'Boshqa havola'] };
+const RF_MAX = 10;
+// check_state of a telegram channel -> [tag tone, label, tooltip]
+const RF_CHECK = {
+  ok: ['ok', 'Bot admin ✓', "Bot kanalda admin: a'zolik tekshiriladi"],
+  not_admin: ['warn', "Bot kanalda admin emas — a'zolikni tekshirib bo'lmaydi", "Botni kanalga ADMIN qilib qo'shing. Shu vaqtgacha do'st to'sib qo'yilmaydi: shart bajarilgan hisoblanadi."],
+  not_found: ['bad', 'Topilmadi', "Telegram bu kanalni topa olmadi (o'chirilgan, nomi o'zgargan yoki bot unda yo'q). Do'st to'sib qo'yilmaydi."],
+  unknown: ['', 'Tekshirilmagan', "Telegram javob bermadi. \"Qayta tekshirish\" tugmasini bosing."],
+};
+const rfBadge = (c) => {
+  if (c.kind !== 'telegram') return `<span class="tag info" title="${esc("YouTube / Instagram obunasini tekshirib bo'lmaydi: do'st havolani ochsa, shart bajarilgan hisoblanadi")}">Havolani ochdi</span>`;
+  const b = RF_CHECK[c.check_state] || RF_CHECK.unknown;
+  return `<span class="tag ${b[0]}" title="${esc(b[2])}">${esc(b[1])}</span>`;
+};
+function rfRow(c, i, n, editing) {
+  const k = RF_KIND[c.kind] || RF_KIND.other;
+  if (editing) return `<form class="rc rc-edit" data-rc-form="${c.id}" novalidate><span class="rc-k">${k[0]}</span>
+    <div class="rc-f"><label class="field"><span>Sarlavha</span><input name="title" value="${esc(c.title)}" maxlength="120" autocomplete="off"></label>
+    <label class="field"><span>${c.kind === 'telegram' ? 'Taklif havolasi' : 'Havola'}</span><input name="url" value="${esc(c.url)}" placeholder="https://" autocomplete="off"></label></div>
+    <div class="rc-a"><button class="btn primary sm">Saqlash</button><button type="button" class="btn sm" data-rc-cancel>Bekor qilish</button></div></form>`;
+  const link = isHttpUrl(c.url) ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer" title="${esc(c.url)}">${esc(c.url)}</a>` : `<span class="dim">havola yo'q</span>`;
+  return `<div class="rc ${c.active ? '' : 'off'}"><span class="rc-k" title="${esc(k[1])}">${k[0]}</span>
+    <div class="rc-m"><b>${esc(c.title)}</b>${c.active ? '' : ' <span class="tag">o\'chiq</span>'}<div class="rc-u">${link}</div><div class="rc-b"><span class="muted">${esc(k[1])}</span>${rfBadge(c)}</div></div>
+    <div class="rc-a"><label class="switch" title="Shartga kiradi / kirmaydi"><input type="checkbox" data-rc-act="${c.id}" ${c.active ? 'checked' : ''}><i></i></label>
+      <button class="icon-btn sm" data-rc-move="${c.id}:-1" title="Yuqoriga" ${i === 0 ? 'disabled' : ''}>↑</button><button class="icon-btn sm" data-rc-move="${c.id}:1" title="Pastga" ${i === n - 1 ? 'disabled' : ''}>↓</button>
+      ${c.kind === 'telegram' ? `<button class="icon-btn sm" data-rc-chk="${c.id}" title="Qayta tekshirish">${ic('refresh')}</button>` : ''}
+      <button class="icon-btn sm" data-rc-edit="${c.id}" title="Tahrirlash">${ic('edit')}</button><button class="icon-btn sm alert" data-rc-del="${c.id}" title="O'chirish">${ic('trash')}</button></div></div>`;
+}
+function referralCard(card, init) {
+  let d = init, editing = null;
+  const mark = (form, field, msg) => {
+    const x = form.elements[field]; if (!x || x.length) return false;
+    x.classList.add('invalid');
+    const box = x.closest('.field'); if (box && !box.querySelector('.ferr')) box.insertAdjacentHTML('beforeend', `<div class="ferr">${esc(msg)}</div>`);
+    try { x.focus(); } catch { /* hidden */ }
+    return true;
+  };
+  const clear = (form) => { $$('.invalid', form).forEach((x) => x.classList.remove('invalid')); $$('.ferr', form).forEach((x) => x.remove()); };
+  // runs a request for a form: disables its button, shows the server's error under the field it names (or as a toast)
+  const run = async (form, fn, okMsg) => {
+    clear(form);
+    const btn = form.querySelector('button:not([type=button])'); if (btn) btn.disabled = true;
+    try { const r = await fn(); if (okMsg) toast(okMsg); return r; }
+    catch (e) { if (e.message !== 'Sessiya tugadi' && !(e.field && mark(form, e.field, e.message))) toast(e.message, true); return null; }
+    finally { if (btn) btn.disabled = false; }
+  };
+  const reload = async () => { try { d = await api('/referral'); } catch (e) { if (e.message !== 'Sessiya tugadi') toast(e.message, true); } paint(); };
+  const stats = () => {
+    const s = d.stats; const cap = d.dailyCap;
+    return `<div class="rf-stats">${[['Taklif qilingan', fmt(s.invited), ''], ['Shart bajargan', fmt(s.rewarded), ''], ['Kutmoqda', fmt(s.pending), s.pending ? 'warn' : ''], ['Berilgan Stars', `⭐ ${fmt(s.starsPaid)}`, 'star'], ['Oxirgi 24 soat', `${fmt(s.today)} ta`, '']]
+      .map(([l, v, t]) => `<div class="dstat ${t === 'star' ? 'star' : ''}"><span>${l}</span><b class="${t === 'warn' ? 'warn' : ''}">${v}</b></div>`).join('')}</div>`
+      + (cap ? `<p class="hint" style="margin:8px 0 0">Kunlik chegara: oxirgi 24 soatda ${fmt(s.today)} / ${fmt(cap)} ta mukofot berilgan${s.today >= cap ? " — chegara to'ldi, yangi do'stlar keyingi kunni kutadi" : ''}.</p>` : '');
+  };
+  const list = () => {
+    const ch = d.channels;
+    return ch.length ? ch.map((c, i) => rfRow(c, i, ch.length, editing === c.id)).join('')
+      : `<div class="empty" style="padding:20px 10px">${ic('link')}<b>Kanal qo'shilmagan</b><span>Do'st botni ishga tushirishi bilan mukofot beriladi</span></div>`;
+  };
+  const paint = () => { $('#rfStats', card).innerHTML = stats(); $('#rfList', card).innerHTML = list(); $('#rfCount', card).textContent = `${d.channels.length} / ${RF_MAX}`; $('#rfAdd', card).hidden = d.channels.length >= RF_MAX; $('#rfFull', card).hidden = d.channels.length < RF_MAX; };
+  card.innerHTML = `<div class="card-h"><h3>Referal dasturi</h3><span class="tag acc" id="rfTag">+${fmt(d.stars)} ⭐ har bir do'st</span></div>
+    <p class="muted" style="margin:0 0 14px">Taklif qiluvchi har bir do'sti uchun hisobiga Stars oladi: do'st uning havolasi orqali botni ochsa va quyidagi kanallarning hammasiga a'zo bo'lsa. Kanal qo'shilmagan bo'lsa, mukofot do'st botni ishga tushirishi bilan beriladi.</p>
+    <div id="rfStats"></div>
+    <form id="rfForm" class="rf-set" novalidate><label class="field"><span>Har bir do'st uchun Stars</span><input name="stars" type="number" inputmode="numeric" step="1" value="${esc(d.stars)}"><span class="hint">1 dan 10 000 gacha</span></label>
+      <label class="field"><span>Kunlik chegara</span><input name="dailyCap" type="number" inputmode="numeric" step="1" value="${esc(d.dailyCap)}"><span class="hint">Bitta taklif qiluvchiga 24 soatda nechta mukofot. 0 = cheklanmagan (sukut bo'yicha o'chirilgan: ikkinchi akkaunt orqali suiiste'mol xavfi bor, 20-50 qo'yish tavsiya etiladi)</span></label>
+      <div class="rf-save"><button class="btn primary">Saqlash</button></div></form>
+    <div class="card-h" style="margin:26px 0 6px"><h3>Majburiy kanallar</h3><span class="muted" id="rfCount"></span></div>
+    <p class="hint" style="margin:0 0 12px;font-size:12.5px;line-height:1.55">Telegram kanalda a'zolikni tekshirish uchun bot o'sha kanalga <b>ADMIN</b> qilib qo'shilgan bo'lishi kerak. Bot admin bo'lmasa yoki Telegram javob bermasa, do'st to'sib qo'yilmaydi — shart bajarilgan hisoblanadi, sizga esa ogohlantirish keladi. YouTube va Instagram obunasini tekshirib bo'lmaydi: do'st havolani ochgan bo'lsa ("havolani ochdi"), shart bajarilgan hisoblanadi.</p>
+    <div id="rfList"></div>
+    <form id="rfAdd" class="rf-add" novalidate><h4 style="margin:0 0 4px;font-size:13px">Kanal qo'shish</h4>
+      <div class="two-f"><label class="field"><span>Turi</span><select name="kind" id="rfKind">${Object.entries(RF_KIND).map(([k, v]) => `<option value="${k}">${v[0]} ${v[1]}</option>`).join('')}</select></label>
+        <label class="field" id="rfChatF"><span>Kanal</span><input name="chat" placeholder="@kanal yoki t.me/kanal" autocomplete="off"></label></div>
+      <div class="two-f"><label class="field"><span id="rfUrlL">Taklif havolasi</span><input name="url" id="rfUrl" placeholder="https://t.me/+..." autocomplete="off"></label>
+        <label class="field"><span id="rfTitleL">Sarlavha</span><input name="title" maxlength="120" autocomplete="off"></label></div>
+      <p class="hint" id="rfAddHint" style="margin:8px 0 0"></p>
+      <div style="margin-top:14px"><button class="btn primary">${ic('plus')}Qo'shish</button></div></form>
+    <p class="muted" id="rfFull" hidden style="margin:14px 0 0">Kanallar soni ${RF_MAX} tadan oshmasin: yangisini qo'shish uchun avval bittasini o'chiring.</p>`;
+  const kindSync = () => {
+    const tg = $('#rfKind', card).value === 'telegram';
+    $('#rfChatF', card).hidden = !tg;
+    $('#rfUrlL', card).textContent = tg ? "Taklif havolasi (ixtiyoriy)" : 'Havola';
+    $('#rfUrl', card).placeholder = tg ? 'https://t.me/+...' : { youtube: 'https://youtube.com/@kanal', instagram: 'https://instagram.com/profil' }[$('#rfKind', card).value] || 'https://';
+    $('#rfTitleL', card).textContent = tg ? "Sarlavha (ixtiyoriy)" : "Sarlavha (do'stga ko'rinadi)";
+    $('#rfAddHint', card).textContent = tg ? "Ochiq kanal uchun faqat @kanal yetarli, sarlavha kanal nomidan olinadi. Shaxsiy kanal uchun taklif havolasi (https://t.me/+...) majburiy." : "Do'st shu havolani bot orqali ochganida shart bajarilgan hisoblanadi.";
+  };
+  kindSync(); paint();
+  card.addEventListener('change', async (e) => {
+    const t = e.target;
+    if (t.id === 'rfKind') return kindSync();
+    if (t.matches('[data-rc-act]')) {
+      t.disabled = true;
+      const r = await act(() => api(`/referral/channels/${t.dataset.rcAct}`, { active: t.checked }), t.checked ? "Shartga qo'shildi" : "Shartdan chiqarildi");
+      if (r) await reload(); else t.checked = !t.checked;
+      t.disabled = false;
+    }
+  });
+  card.addEventListener('click', async (e) => {
+    const t = e.target; let x;
+    if ((x = t.closest('[data-rc-move]'))) {
+      const [id, dir] = x.dataset.rcMove.split(':'); x.disabled = true;
+      await act(() => api(`/referral/channels/${id}/move`, { dir: Number(dir) })); return reload();
+    }
+    if ((x = t.closest('[data-rc-edit]'))) { editing = Number(x.dataset.rcEdit); paint(); const f = $('[data-rc-form]', card); if (f) f.elements.title.focus(); return; }
+    if (t.closest('[data-rc-cancel]')) { editing = null; return paint(); }
+    if ((x = t.closest('[data-rc-chk]'))) {
+      x.disabled = true; x.classList.add('spin');
+      const r = await act(() => api(`/referral/channels/${x.dataset.rcChk}/check`, {}));
+      if (r) { const st = r.unreachable ? '' : r.channel?.check_state; toast(st === 'ok' ? 'Bot kanalda admin ✓' : st === 'not_admin' ? "Bot kanalda admin emas: a'zolikni tekshirib bo'lmaydi" : st === 'not_found' ? 'Kanal topilmadi' : 'Telegram javob bermadi', st !== 'ok'); }
+      return reload();
+    }
+    if ((x = t.closest('[data-rc-del]'))) {
+      const c = d.channels.find((q) => q.id === Number(x.dataset.rcDel)); if (!c) return;
+      if (!(await confirmDlg("Kanal o'chirilsinmi?", `«${c.title}» ro'yxatdan olib tashlanadi: endi do'stlardan bu kanalga a'zo bo'lish talab qilinmaydi. Allaqachon berilgan mukofotlarga ta'sir qilmaydi.`, "O'chirish", true))) return;
+      x.disabled = true;
+      await act(() => api(`/referral/channels/${c.id}/delete`, {}), "O'chirildi"); if (editing === c.id) editing = null; return reload();
+    }
+  });
+  card.addEventListener('input', (e) => { if (e.target.classList?.contains('invalid')) { e.target.classList.remove('invalid'); e.target.closest('.field')?.querySelector('.ferr')?.remove(); } });
+  card.addEventListener('submit', async (e) => {
+    e.preventDefault(); const f = e.target; const fd = Object.fromEntries(new FormData(f));
+    if (f.id === 'rfForm') {
+      const r = await run(f, () => api('/referral/settings', { stars: fd.stars, dailyCap: fd.dailyCap }), 'Saqlandi');
+      if (r) { d.stars = r.stars; d.dailyCap = r.dailyCap; f.stars.value = r.stars; f.dailyCap.value = r.dailyCap; $('#rfTag', card).textContent = `+${fmt(r.stars)} ⭐ har bir do'st`; paint(); }
+    } else if (f.id === 'rfAdd') {
+      const tg = fd.kind === 'telegram';
+      const r = await run(f, () => api('/referral/channels', tg ? { kind: 'telegram', chat: fd.chat, url: fd.url, title: fd.title } : { kind: fd.kind, url: fd.url, title: fd.title }), "Kanal qo'shildi");
+      if (r) { f.chat.value = ''; f.url.value = ''; f.elements.title.value = ''; if (r.warning) toast(r.warning); await reload(); }
+    } else if (f.dataset.rcForm) {
+      const id = Number(f.dataset.rcForm);
+      const r = await run(f, () => api(`/referral/channels/${id}`, { title: fd.title, url: fd.url }), 'Saqlandi');
+      if (r) { editing = null; if (r.warning) toast(r.warning); await reload(); }
+    }
+  });
 }
 
 // ---------- broadcast ----------
@@ -1516,7 +1653,7 @@ document.addEventListener('submit', async (e) => {
     const r = await act(() => api(`/users/${f.dataset.uid}/grant`, { product: fd.product }));
     if (r) { toast(r.delivered ? 'Berildi va yuborildi' : 'Berildi, lekin yuborilmadi (mijoz botni boshlaganmi?)', !r.delivered); openUser(f.dataset.uid, 'orders'); }
   } else if (f.id === 'sform') {
-    await act(() => api('/settings', { card_text: fd.card_text, referral_percent: fd.referral_percent }), 'Saqlandi');
+    await act(() => api('/settings', { card_text: fd.card_text }), 'Saqlandi');
   } else if (f.id === 'bform') {
     const seg = $('#bSeg .on')?.dataset.bseg || 'all';
     if (!(await confirmDlg('Xabar yuborilsinmi?', `${BC_SEG[seg]} yuboriladi (${$('#bAud').textContent}). Bekor qilib bo'lmaydi - avval "O'zimga test" bilan tekshiring.`, 'Yuborish'))) return;

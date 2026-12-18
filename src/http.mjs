@@ -174,7 +174,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     const route = `${req.method} ${url.pathname}`;
 
     if (route === 'GET /api/state') {
-      const [paid, prof, history] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id)]);
+      const [paid, prof, history, refChannels] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id), core.refChannels()]);
       const paidMap = new Map();
       for (const o of paid) { const l = paidMap.get(o.product_id); if (l) l.push(o); else paidMap.set(o.product_id, [o]); }   // userPaid() is newest first
       const state = {
@@ -185,7 +185,12 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         topup: { min: core.TOPUP_MIN, max: core.TOPUP_MAX, presets: core.TOPUP_PRESETS },
         me: {
           lang: row.lang, lang_chosen: !!row.lang_chosen, balance: prof?.balance_uzs || 0, stars: prof?.balance_stars || 0, phone: prof?.phone || null, phone_verified: !!prof?.phone_verified,
-          referral: { code: prof?.referral_code, link: bot.me ? bot.refLink(prof?.referral_code) : '', count: prof?.referrals_count || 0, earned: prof?.referral_earned || 0, percent: core.refPercent() },
+          // Stars per friend; channel titles only (the tracked links carry a signature of ONE friend and are never shown here)
+          referral: {
+            code: prof?.referral_code, link: bot.me ? bot.refLink(prof?.referral_code) : '', count: prof?.referrals_count || 0, rewarded: prof?.referrals_rewarded || 0,
+            pending: prof?.referrals_pending || 0, stars: prof?.referral_stars || 0, earnedUzs: prof?.referral_earned || 0, perFriend: core.refStars(),
+            channels: refChannels.map((c) => ({ kind: c.kind, title: c.title })),
+          },
         },
         history,
         products: shownProducts(paidMap).map((p) => view(p, paidMap)),
@@ -331,6 +336,20 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         const loc = core.storage.locate(isVideo ? p.previewKey : p.posterKey, { expires: 3600, type: isVideo ? 'video/mp4' : 'image/jpeg' });
         if (loc.file) return serveFile(req, res, loc.file, { type: isVideo ? 'video/mp4' : 'image/jpeg', cache: 'public, max-age=3600' });
         return res.writeHead(302, { Location: loc.redirect, 'Cache-Control': 'public, max-age=600' }).end();
+      }
+
+      // referral: a friend opens a YouTube / Instagram / other channel through this link -> the click is recorded, then 302 to the channel.
+      // /go/<channelId>?u=<userId>&s=<sig>; anything not signed for exactly this friend and channel is a plain 404
+      m = /^\/go\/(\d{1,15})$/.exec(url.pathname);
+      if (m && req.method === 'GET') {
+        const nf = () => res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end('Not found');
+        const uid = url.searchParams.get('u') || '';
+        if (!/^\d{1,15}$/.test(uid) || !core.verifyGo(m[1], uid, url.searchParams.get('s'))) return nf();   // forged requests cost one HMAC and never touch a shared bucket
+        if (limited(`go:${uid}`, 60)) return res.writeHead(429, { 'Cache-Control': 'no-store' }).end('Too many requests');   // per signed friend: behind the proxy remoteAddress is the same for everyone
+        const ch = await db.getRefChannel(Number(m[1]));
+        if (!ch || !ch.active || ch.kind === 'telegram' || !/^https?:\/\//i.test(ch.url)) return nf();
+        await db.recordRefClick(Number(uid), ch.id);
+        return res.writeHead(302, { Location: ch.url, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).end();
       }
 
       m = /^\/dl\/([\w-]{20,64})$/.exec(url.pathname);

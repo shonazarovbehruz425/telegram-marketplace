@@ -10,10 +10,11 @@
   "scripts": {
     "prepare-assets": "node scripts/prepare.mjs",
     "start": "node src/server.mjs",
-    "test": "node scripts/test-sections.mjs && node scripts/test-migrate.mjs && node scripts/test-i18n.mjs && node scripts/test-db.mjs && node scripts/test-bot.mjs && node scripts/test-bot-sections.mjs && node scripts/test-admin.mjs && node scripts/test-admin-ui.mjs && node scripts/test-sections-e2e.mjs && node scripts/test-backend-fixes.mjs && node scripts/test-leak.mjs",
+    "test": "node scripts/test-sections.mjs && node scripts/test-migrate.mjs && node scripts/test-i18n.mjs && node scripts/test-db.mjs && node scripts/test-referral.mjs && node scripts/test-bot.mjs && node scripts/test-bot-sections.mjs && node scripts/test-admin.mjs && node scripts/test-admin-ui.mjs && node scripts/test-sections-e2e.mjs && node scripts/test-backend-fixes.mjs && node scripts/test-leak.mjs",
     "check": "node scripts/check.mjs",
     "test:migrate": "node scripts/test-migrate.mjs",
     "test:db": "node scripts/test-db.mjs",
+    "test:referral": "node scripts/test-referral.mjs",
     "test:bot": "node scripts/test-bot.mjs && node scripts/test-bot-sections.mjs",
     "test:admin": "node scripts/test-admin.mjs && node scripts/test-admin-ui.mjs",
     "test:sections": "node scripts/test-sections.mjs",

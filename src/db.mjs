@@ -24,6 +24,11 @@ const promoRow = (r) => ({
   active: !!r.active, note: r.note || '', created_at: Number(r.created),
 });
 
+const refChannelRow = (r) => ({
+  id: Number(r.id), kind: r.kind, title: r.title, url: r.url, chat_id: r.chat_id || null, active: !!r.active,
+  sort_order: Number(r.sort_order) || 0, check_state: r.check_state, created_at: Math.floor(new Date(r.created_at).getTime() / 1000),
+});
+
 // opts.stockKey = env STOCK_KEY: seals stock items / shared payloads (see src/secrets.mjs). Without it they are stored as plain JSON.
 export async function createDb(conn, opts = {}) {
   const { query, tx } = conn;
@@ -203,6 +208,69 @@ export async function createDb(conn, opts = {}) {
       UNIQUE (promo_id, user_id)
     )`);
     await query('CREATE INDEX IF NOT EXISTS promo_red_user_idx ON promo_redemptions (user_id)');
+    // ---- Referral v2: 35 Stars per invited friend (same statements as db/schema.sql; see REFERRAL_SPEC.md) ----
+    // every row that exists before the column does is 'legacy' (old 10 % so'm scheme, never paid in Stars); new rows default to 'pending'.
+    // One DO block = one transaction; every statement is safe to run any number of times.
+    await query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'referrals' AND column_name = 'status') THEN
+        ALTER TABLE referrals ADD COLUMN status TEXT NOT NULL DEFAULT 'legacy' CHECK (status IN ('legacy','pending','rewarded'));
+      END IF;
+      ALTER TABLE referrals ALTER COLUMN status SET DEFAULT 'pending';
+    END $$`);
+    await query('ALTER TABLE referrals ADD COLUMN IF NOT EXISTS bonus_stars BIGINT NOT NULL DEFAULT 0');
+    await query('ALTER TABLE referrals ADD COLUMN IF NOT EXISTS rewarded_at TIMESTAMPTZ');
+    await query(`CREATE INDEX IF NOT EXISTS referrals_rewarded_idx ON referrals (referrer_id, rewarded_at) WHERE status = 'rewarded'`);
+    await query(`CREATE TABLE IF NOT EXISTS ref_channels (
+      id          BIGSERIAL PRIMARY KEY,
+      kind        TEXT NOT NULL CHECK (kind IN ('telegram','youtube','instagram','other')),
+      title       TEXT NOT NULL,
+      url         TEXT NOT NULL CHECK (url ~* '^https?://'),
+      chat_id     TEXT,
+      active      BOOLEAN NOT NULL DEFAULT TRUE,
+      sort_order  INT NOT NULL DEFAULT 0,
+      check_state TEXT NOT NULL DEFAULT 'unknown' CHECK (check_state IN ('ok','not_admin','not_found','unknown')),
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+    await query(`CREATE TABLE IF NOT EXISTS ref_clicks (
+      user_id    BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+      channel_id BIGINT NOT NULL REFERENCES ref_channels(id) ON DELETE CASCADE,
+      clicked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, channel_id)
+    )`);
+    await query(`INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING`);
+    await query(`INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING`);
+    await query(`CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
+    RETURNS BOOLEAN LANGUAGE plpgsql AS $$
+    DECLARE v_ref BIGINT;
+    BEGIN
+      SELECT telegram_id INTO v_ref FROM users WHERE referral_code = upper(trim(p_code));
+      IF v_ref IS NULL OR v_ref = p_user THEN RETURN FALSE; END IF;
+      IF EXISTS (SELECT 1 FROM users WHERE telegram_id = v_ref AND referred_by = p_user) THEN RETURN FALSE; END IF;
+      UPDATE users SET referred_by = v_ref, updated_at = now()
+       WHERE telegram_id = p_user AND referred_by IS NULL
+         AND created_at > now() - interval '10 minutes'
+         AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = p_user);
+      IF NOT FOUND THEN RETURN FALSE; END IF;
+      INSERT INTO referrals (referred_id, referrer_id, status) VALUES (p_user, v_ref, 'pending') ON CONFLICT DO NOTHING;
+      RETURN TRUE;
+    END $$`);
+    await query(`CREATE OR REPLACE FUNCTION pay_referral_bonus(p_order BIGINT)
+    RETURNS BIGINT LANGUAGE plpgsql AS $$
+    BEGIN
+      RETURN 0;
+    END $$`);
+    await query(`CREATE OR REPLACE FUNCTION reward_referral(p_user BIGINT, p_stars BIGINT)
+    RETURNS BIGINT LANGUAGE plpgsql AS $$
+    DECLARE v_ref BIGINT;
+    BEGIN
+      IF p_stars IS NULL OR p_stars <= 0 THEN RETURN NULL; END IF;
+      UPDATE referrals SET status = 'rewarded', bonus_stars = p_stars, rewarded_at = now()
+       WHERE referred_id = p_user AND status = 'pending'
+       RETURNING referrer_id INTO v_ref;
+      IF v_ref IS NULL THEN RETURN NULL; END IF;
+      PERFORM credit_stars(v_ref, p_stars, 'referral', NULL, 'Referal: do''st ' || p_user);
+      RETURN v_ref;
+    END $$`);
     // DROP + CREATE (not REPLACE): an older database may hold the view with different column types (e.g. numeric referral_earned)
     await query('DROP VIEW IF EXISTS user_overview');
     await query(`CREATE VIEW user_overview AS
@@ -214,7 +282,10 @@ export async function createDb(conn, opts = {}) {
              (SELECT string_agg(p.name, ', ' ORDER BY o.paid_at)
                 FROM orders o JOIN products p ON p.id = o.product_id
                WHERE o.user_id = u.telegram_id AND o.status = 'paid')                                      AS purchased_plugins,
-             u.balance_stars
+             u.balance_stars,
+             (SELECT COALESCE(sum(r.bonus_stars), 0)::BIGINT FROM referrals r WHERE r.referrer_id = u.telegram_id)  AS referral_stars,
+             (SELECT count(*) FROM referrals r WHERE r.referrer_id = u.telegram_id AND r.status = 'rewarded')       AS referrals_rewarded,
+             (SELECT count(*) FROM referrals r WHERE r.referrer_id = u.telegram_id AND r.status = 'pending')        AS referrals_pending
       FROM users u`);
 
     // ---- catalog sections + delivery kinds + stock (same as db/schema.sql; see SECTIONS_SPEC.md) ----
@@ -335,7 +406,7 @@ export async function createDb(conn, opts = {}) {
     async profile(id) {
       const r = (await query('SELECT * FROM user_overview WHERE telegram_id = $1', [id]))[0];
       if (!r) return null;
-      for (const k of ['referrals_count', 'referral_earned', 'purchases_count', 'balance_uzs', 'balance_stars']) r[k] = Number(r[k]) || 0;
+      for (const k of ['referrals_count', 'referral_earned', 'referral_stars', 'referrals_rewarded', 'referrals_pending', 'purchases_count', 'balance_uzs', 'balance_stars']) r[k] = Number(r[k]) || 0;
       return r;
     },
     async setPhone(id, phone, verified) {
@@ -369,9 +440,71 @@ export async function createDb(conn, opts = {}) {
       if (!ok) return null;
       return (await query('SELECT referred_by FROM users WHERE telegram_id = $1', [userId]))[0].referred_by;
     },
+    // status: legacy (old 10 % scheme, nothing to show) | pending (waiting for the channels) | rewarded (bonus_stars paid)
     referralList: (id) => query(
-      `SELECT u.first_name, u.username, r.total_bonus, r.created_at FROM referrals r JOIN users u ON u.telegram_id = r.referred_id
-       WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 10`, [id]),
+      `SELECT u.first_name, u.username, r.total_bonus, r.status, r.bonus_stars, r.created_at FROM referrals r JOIN users u ON u.telegram_id = r.referred_id
+       WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 10`, [id]).then((rows) => rows.map((r) => ({ ...r, total_bonus: Number(r.total_bonus) || 0, bonus_stars: Number(r.bonus_stars) || 0 }))),
+    // ---------- referral v2: channels, tracked clicks, rewards ----------
+    // kind: telegram | youtube | instagram | other. Ordered by sort_order. activeOnly: what customers must join.
+    async refChannels({ activeOnly = false } = {}) {
+      return (await query(`SELECT * FROM ref_channels ${activeOnly ? 'WHERE active' : ''} ORDER BY sort_order, id`)).map(refChannelRow);
+    },
+    async getRefChannel(id) { return (await query('SELECT * FROM ref_channels WHERE id = $1', [id])).map(refChannelRow)[0] || null; },
+    async addRefChannel({ kind, title, url, chat_id = null, check_state = 'unknown', active = true }) {
+      const r = await query(`INSERT INTO ref_channels (kind, title, url, chat_id, check_state, active, sort_order)
+        VALUES ($1, $2, $3, $4, $5, $6, (SELECT COALESCE(max(sort_order), 0) + 1 FROM ref_channels)) RETURNING *`, [kind, title, url, chat_id, check_state, !!active]);
+      return refChannelRow(r[0]);
+    },
+    // only the fields that are given (title, url, active, chat_id, check_state) change
+    async updateRefChannel(id, fields) {
+      const cols = ['title', 'url', 'active', 'chat_id', 'check_state'].filter((c) => fields[c] !== undefined);
+      if (!cols.length) return api.getRefChannel(id);
+      const r = await query(`UPDATE ref_channels SET ${cols.map((c, i) => `${c} = $${i + 2}`).join(', ')} WHERE id = $1 RETURNING *`, [id, ...cols.map((c) => fields[c])]);
+      return r.length ? refChannelRow(r[0]) : null;
+    },
+    async deleteRefChannel(id) { return (await query('DELETE FROM ref_channels WHERE id = $1 RETURNING id', [id])).length > 0; },
+    // dir -1 = up, 1 = down: swaps places with the neighbour and renumbers the whole list. Returns false when there is nothing to move.
+    async moveRefChannel(id, dir) {
+      return tx(async (q) => {
+        const ids = (await q('SELECT id FROM ref_channels ORDER BY sort_order, id FOR UPDATE')).map((r) => Number(r.id));
+        const i = ids.indexOf(Number(id)); const j = i + (Number(dir) < 0 ? -1 : 1);
+        if (i < 0 || j < 0 || j >= ids.length) return false;
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+        for (let k = 0; k < ids.length; k++) await q('UPDATE ref_channels SET sort_order = $2 WHERE id = $1 AND sort_order <> $2', [ids[k], k + 1]);
+        return true;
+      });
+    },
+    // the friend opened a tracked link of a non-telegram channel. true = first click, false = already known / unknown user or channel.
+    async recordRefClick(userId, channelId) {
+      try { return (await query('INSERT INTO ref_clicks (user_id, channel_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1 AS ok', [userId, channelId])).length > 0; }
+      catch (e) { if (e.code === '23503') return false; throw e; }
+    },
+    async refClicks(userId) { return new Set((await query('SELECT channel_id FROM ref_clicks WHERE user_id = $1', [userId])).map((r) => Number(r.channel_id))); },
+    // the inviter this user is still waiting to reward (status 'pending'), or null
+    async pendingReferral(userId) {
+      const r = (await query(`SELECT referrer_id, created_at FROM referrals WHERE referred_id = $1 AND status = 'pending'`, [userId]))[0];
+      return r ? { referrer_id: Number(r.referrer_id), created_at: r.created_at } : null;
+    },
+    // pays the inviter exactly once (SQL reward_referral). Returns the inviter's id, or null when nothing was paid (not pending / already rewarded).
+    async rewardReferral(userId, stars) {
+      const r = (await query('SELECT reward_referral($1, $2) AS r', [userId, stars]))[0].r;
+      return r === null || r === undefined ? null : Number(r);
+    },
+    // rewards this inviter received in the last 24 hours (daily cap)
+    async rewardsToday(referrerId) {
+      return Number((await query(`SELECT count(*) AS c FROM referrals WHERE referrer_id = $1 AND status = 'rewarded' AND rewarded_at > now() - interval '24 hours'`, [referrerId]))[0].c);
+    },
+    // pending friends (last 30 days) whose inviter is under the daily cap (cap 0 = no cap): the sweeper re-checks a few of them, a capped friend is paid without coming back
+    async refSweepCandidates(cap, limit) {
+      return (await query(`SELECT r.referred_id FROM referrals r WHERE r.status = 'pending' AND r.created_at > now() - interval '30 days'
+        AND ($1::int = 0 OR (SELECT count(*) FROM referrals x WHERE x.referrer_id = r.referrer_id AND x.status = 'rewarded' AND x.rewarded_at > now() - interval '24 hours') < $1::int)
+        ORDER BY random() LIMIT $2::int`, [cap, limit])).map((r) => Number(r.referred_id));
+    },
+    async referralStats() {
+      const r = (await query(`SELECT count(*) AS invited, count(*) FILTER (WHERE status = 'pending') AS pending, count(*) FILTER (WHERE status = 'rewarded') AS rewarded,
+        COALESCE(sum(bonus_stars), 0) AS stars_paid, count(*) FILTER (WHERE status = 'rewarded' AND rewarded_at > now() - interval '24 hours') AS today FROM referrals`))[0];
+      return { invited: Number(r.invited), pending: Number(r.pending), rewarded: Number(r.rewarded), starsPaid: Number(r.stars_paid), today: Number(r.today) };
+    },
     // paid = the customer really paid for this credit (card transfer): it then counts as income on the dashboard
     async creditBalance(id, delta, type, note, { paid = false } = {}) {
       try {
@@ -892,7 +1025,7 @@ export async function createDb(conn, opts = {}) {
         FROM users WHERE created_at > now() - interval '30 days' GROUP BY 1 ORDER BY 1`);
       const pending = await api.adminOrders({ status: 'review', limit: 20, offset: 0 });
       const recent = await api.adminOrders({ status: null, limit: 8, offset: 0 });
-      const inviters = await query(`SELECT u.telegram_id, u.first_name, u.username, count(*)::bigint AS n, COALESCE(sum(r.total_bonus), 0)::bigint AS earned
+      const inviters = await query(`SELECT u.telegram_id, u.first_name, u.username, count(*)::bigint AS n, COALESCE(sum(r.total_bonus), 0)::bigint AS earned, COALESCE(sum(r.bonus_stars), 0)::bigint AS stars, count(*) FILTER (WHERE r.status = 'rewarded')::bigint AS rewarded
         FROM referrals r JOIN users u ON u.telegram_id = r.referrer_id GROUP BY u.telegram_id, u.first_name, u.username ORDER BY n DESC, earned DESC LIMIT 5`);
       return { stats, sales, signups, pending: pending.rows, recent: recent.rows, inviters };
     },
@@ -1081,7 +1214,7 @@ export async function createDb(conn, opts = {}) {
         `SELECT o.*, u.is_blocked, u.is_admin ${base} ORDER BY o.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, limit, offset]);
       for (const r of rows) {
-        for (const k of ['referrals_count', 'referral_earned', 'purchases_count', 'balance_uzs', 'balance_stars']) r[k] = Number(r[k]) || 0;
+        for (const k of ['referrals_count', 'referral_earned', 'referral_stars', 'referrals_rewarded', 'referrals_pending', 'purchases_count', 'balance_uzs', 'balance_stars']) r[k] = Number(r[k]) || 0;
         r.created_at = Math.floor(new Date(r.created_at).getTime() / 1000);
       }
       const src = await api.balanceSources(rows.map((r) => r.telegram_id));
@@ -1095,7 +1228,7 @@ export async function createDb(conn, opts = {}) {
       const orders = await query(`SELECT o.id, o.public_id, o.product_id, p.name AS product_name, o.method, o.amount, o.currency, o.status, o.delivered,
         extract(epoch from o.created_at)::bigint AS created_at FROM orders o JOIN products p ON p.id = o.product_id WHERE o.user_id = $1 ORDER BY o.id DESC LIMIT 50`, [id]);
       const tx = await query(`SELECT id, delta, balance_after, type, note, currency, paid_real, (charge_id IS NOT NULL) AS has_charge, extract(epoch from created_at)::bigint AS created_at FROM balance_tx WHERE user_id = $1 ORDER BY id DESC LIMIT 40`, [id]);
-      const refs = await query(`SELECT u.telegram_id, u.first_name, u.username, r.total_bonus FROM referrals r JOIN users u ON u.telegram_id = r.referred_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 50`, [id]);
+      const refs = await query(`SELECT u.telegram_id, u.first_name, u.username, r.total_bonus, r.status, r.bonus_stars FROM referrals r JOIN users u ON u.telegram_id = r.referred_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 50`, [id]);
       const src = (await api.balanceSources([id]))[id] || { uzs: [], stars: [] };
       return { profile, src, user: { is_blocked: user.is_blocked, is_admin: user.is_admin, referred_by: user.referred_by, lang: user.lang }, orders, tx, refs };
     },

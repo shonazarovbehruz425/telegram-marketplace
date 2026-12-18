@@ -19,11 +19,11 @@ Card payments: `/setcard Karta: 8600 .... \n Egasi: ...` (turns the button on). 
 ## Database (Neon Postgres)
 Run `db/schema.sql` once in the Neon SQL editor, then set `DATABASE_URL` (Neon connection string) in `.env` / Render.
 Local development without Neon: `DATABASE_URL=pglite:./data/pg`. Tests (embedded Postgres): `npm test`.
-Profile (phone, balance, purchases) and referral program live in the DB; referral bonus % is `settings.referral_percent` (`/setref` in the bot).
+Profile (phone, balance, purchases) and the referral program live in the DB (see **Referral** below).
 
 ## Admin panel
 `https://<host>/telegram-plugin` - login with `ADMIN_LOGIN` / `ADMIN_PASSWORD` (env, 10+ char password; without them the panel is disabled and returns 404).
-Dashboard, users (search, balance, grant, block), orders (receipt review, refund, resend), products (prices, visibility), settings (card text, referral %), broadcast.
+Dashboard, users (search, balance, grant, block), orders (receipt review, refund, resend), products (prices, visibility), settings (card text, referral Stars + channels), broadcast.
 Login brute-force guard: 5 failures lock an address for 15 min (the address is the LAST `X-Forwarded-For` entry - the one the platform proxy appended - or the socket address), and 40 failures from anywhere pause every login for 15 min.
 
 ## Products from the admin panel
@@ -65,3 +65,17 @@ Every product belongs to a `section`: `plugin` (exactly as before), `program` (y
 ### Upgrading an existing database
 `db/schema.sql` and `migrate()` (run on every boot) carry the same idempotent statements: new `products` columns (all with defaults, existing products stay `plugin` / `file`), `orders.repeatable`, the `product_stock` table and the swap of
 `orders_one_paid_per_product` to `... WHERE status = 'paid' AND NOT repeatable` (done in one transaction, a boot that finds the new index does nothing). No data is rewritten; Neon only needs the boot (or re-running `db/schema.sql`).
+
+## Referral (35 Stars per invited friend)
+The inviter gets **N Stars** (setting `ref_stars`, default **35**, 1-10000) into the **Stars wallet** for every friend who (1) starts the bot through the inviter's link (`/start ref_<CODE>`)
+and (2) joined **every active channel** of the referral channel list. No active channel = the bonus is paid as soon as the friend starts the bot. Only NEW users count (user row at most 10 minutes
+old and no order of any status; no self-invite, no A<->B cycle, one inviter per user). The old 10 % so'm commission is gone (old so'm bonuses stay in balances and history; `pay_referral_bonus()` always returns 0).
+
+* **Channels** (admin panel -> Sozlamalar -> Referal, API `GET /referral`, `POST /referral/settings`, `POST /referral/channels[/:id[/delete|move|check]]`): Telegram channels are verified with `getChatMember`
+  - **the bot must be an ADMIN of the channel**, otherwise membership cannot be read; such a channel (or a Telegram error / network failure) counts as done so customers are never blocked, and the admins get one warning per channel per 6 h.
+  YouTube / Instagram / other links cannot be verified by API: the friend must open the link through our tracked redirect `GET /go/<channelId>?u=<userId>&s=<sig>` (sig = first 16 chars of HMAC-SHA256 keyed from `BOT_TOKEN`
+  over `channelId:userId`, base64url); only http(s) links are stored. Needs a public `PUBLIC_URL`, otherwise those channels count as done.
+* `ref_daily_cap` (default 0 = unlimited): most rewards one inviter can get per 24 h; a capped friend stays *pending* and is paid on a later check.
+* Data: `referrals.status` (`legacy` = every row that existed before this feature, never paid in Stars; `pending`; `rewarded`), `bonus_stars`, `rewarded_at`; tables `ref_channels`, `ref_clicks`; SQL `reward_referral(user, stars)` pays exactly once
+  (a second / concurrent call credits nothing). `db/schema.sql` and `migrate()` carry the same idempotent statements (existing rows become `legacy` once, the column default then flips to `pending`).
+* Tests: `npm run test:referral` (migration of an old database, rewards, channels, `/go`, admin API).

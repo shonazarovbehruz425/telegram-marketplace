@@ -340,6 +340,15 @@ function switchMine(sec) {
   wireDynamic(); settleImages(); schedAutoplay(300);
   tg?.HapticFeedback?.selectionChanged();
 }
+// referral: Stars per invited friend (server setting, default 35) and the small icon of a channel kind (telegram / youtube / instagram / other)
+const refPer = () => { const n = Number(state.me.referral?.perFriend); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 35; };
+const KIND_IC = {
+  telegram: '<path d="m21 3-9.5 18-2.2-7.8L2 11z"/><path d="M21 3 9.3 13.2"/>',
+  youtube: '<rect x="2.5" y="5.5" width="19" height="13" rx="4"/><path d="M10 9.5v5l4.5-2.5z"/>',
+  instagram: '<rect x="3.5" y="3.5" width="17" height="17" rx="5"/><circle cx="12" cy="12" r="3.8"/><path d="M17.3 6.8h.01"/>',
+  other: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1"/>',
+};
+const kindIc = (k) => `<svg class="ic sm" viewBox="0 0 24 24" aria-hidden="true">${KIND_IC[k] || KIND_IC.other}</svg>`;
 function viewProfile() {
   const m = state.me; const r = m.referral || {};
   const u = state.user || {};
@@ -361,9 +370,14 @@ function viewProfile() {
       ${m.phone ? '' : `<button class="btn-yellow btn-sm btn-block" id="getPhone">${ic('phone', 'sm')}${_t('share_phone')}</button>`}</article>
     ${promoHtml()}
     ${langHtml()}`;
-  const refHtml = `<article class="card glass ref-card"><div class="ref-h"><h3>${_t('ref_title')}</h3><span class="tag">${_t('ref_bonus', r.percent ?? 10)}</span></div>
-      <div class="ref-stats"><div><b class="tnum">${r.count || 0}</b><span>${_t('ref_invited')}</span></div><div><b class="tnum">${fmt(r.earned || 0)} ${_t('uzs')}</b><span>${_t('ref_earned')}</span></div></div>
-      <p class="ref-note">${_t('ref_note', r.percent ?? 10)}</p>
+  const per = refPer(); const chs = (r.channels || []).filter((c) => c && c.title);
+  const refHtml = `<article class="card glass ref-card"><div class="ref-h"><h3>${_t('ref_title')}</h3><span class="tag ref-tag">+${fmt(per)} ${STAR} ${_t('ref_per')}</span></div>
+      <div class="ref-stats three"><div><b class="tnum">${fmt(r.count || 0)}</b><span>${_t('ref_invited')}</span></div><div><b class="tnum">${fmt(r.rewarded || 0)}</b><span>${_t('ref_rewarded')}</span></div><div><b class="tnum">${STAR} ${fmt(r.stars || 0)}</b><span>${_t('ref_earned')}</span></div></div>
+      ${r.pending > 0 ? `<p class="ref-pend">${_t('ref_pending', r.pending)}</p>` : ''}
+      ${r.earnedUzs > 0 ? `<p class="ref-legacy">${_t('ref_legacy', fmt(r.earnedUzs))}</p>` : ''}
+      <p class="ref-note">${_t(chs.length ? 'ref_note' : 'ref_note_free', per)}</p>
+      ${chs.length ? `<div class="ref-chs" role="list" aria-label="${esc(_t('ref_ch_h'))}">${chs.map((c) => `<span class="ref-ch k-${esc(KIND_IC[c.kind] ? c.kind : 'other')}" role="listitem">${kindIc(c.kind)}<i>${esc(clean(c.title))}</i></span>`).join('')}</div>` : ''}
+      <p class="ref-note ref-new">${_t('ref_new_only')}</p>
       <div class="ref-link"><code>${esc(String(r.link || '').replace(/^https?:\/\//, ''))}</code><button data-copy aria-label="${esc(_t('ref_aria'))}">${ic('copy', 'sm')}</button></div>
       <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}${_t('ref_share')}</button></article>`;
   const tabs = [['acc', _t('ptab_acc')], ['hist', `${_t('ptab_hist')}${(state.history || []).length ? ` (${state.history.length})` : ''}`], ['ref', _t('ptab_ref')], ['help', _t('ptab_help')]];
@@ -458,7 +472,7 @@ function historyHtml(full = false) {
 }
 
 // ---------- FAQ (profile) ----------
-const faqItems = () => _t('faq', state.me.referral?.percent ?? 10);
+const faqItems = () => _t('faq', refPer());
 function faqHtml() {
   return `<section class="faq-sec"><div class="faq-h"><span class="faq-ic">${ic('help')}</span><h3>${_t('faq_title')}</h3></div>
     ${faqItems().map(([q, a], i) => `<div class="faq"><button class="faq-q" data-faq="${i}" aria-expanded="false"><span>${esc(q)}</span>${ic('chev')}</button><div class="faq-a"><div><p>${esc(a)}</p></div></div></div>`).join('')}

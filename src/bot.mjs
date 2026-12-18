@@ -337,7 +337,7 @@ export function createBot({ db, tg, core, env }) {
     rows.push([{ text: t.btn_catalog, callback_data: 'cs' }, { text: t.btn_profile, callback_data: 'pf' }]);
     rows.push([{ text: t.btn_my, callback_data: 'my' }, { text: t.btn_about, callback_data: 'about' }]);
     rows.push([{ text: t.btn_lang, callback_data: 'lg:home' }]);
-    return { text: t.home(firstName, core.refPercent()), markup: { inline_keyboard: rows } };
+    return { text: t.home(firstName, core.refStars()), markup: { inline_keyboard: rows } };
   }
 
   // "What is a plugin?" - plain-language explanation for first-time buyers
@@ -359,7 +359,7 @@ export function createBot({ db, tg, core, env }) {
     const text = t.profile({
       name: `${p.first_name} ${p.last_name || ''}`.trim(), username: p.username, id: p.telegram_id, phone: p.phone, verified: p.phone_verified,
       balUzs: p.balance_uzs, balStars: p.balance_stars, purchases: p.purchases_count, plugins: shown,
-      refs: p.referrals_count, refEarned: p.referral_earned, link, pct: core.refPercent(),
+      refs: p.referrals_count, refRewarded: p.referrals_rewarded, refPending: p.referrals_pending, refStars: p.referral_stars, refEarned: p.referral_earned, perFriend: core.refStars(), link,
     });
     const rows = [
       [{ text: t.btn_topup, callback_data: 'tu', style: 'success' }, { text: t.btn_promo, callback_data: 'pm' }],
@@ -400,7 +400,53 @@ export function createBot({ db, tg, core, env }) {
   async function refsView(userId) {
     const t = await tOf(userId);
     const [list, hist, p] = await Promise.all([db.referralList(userId), db.balanceHistory(userId, 8), db.profile(userId)]);
-    return { text: t.refs({ refs: p.referrals_count, refEarned: p.referral_earned, balUzs: p.balance_uzs }, list, hist), markup: { inline_keyboard: [backRow('pf', t)] } };
+    return { text: t.refs({ refs: p.referrals_count, refRewarded: p.referrals_rewarded, refPending: p.referrals_pending, refStars: p.referral_stars, refEarned: p.referral_earned, perFriend: core.refStars(), balUzs: p.balance_uzs, balStars: p.balance_stars }, list, hist), markup: { inline_keyboard: [backRow('pf', t)] } };
+  }
+
+  // ---- referral v2: the invited friend joins the channels, the inviter gets Stars (core.checkReferral pays and tells the inviter) ----
+  const REF_ICON = { telegram: '✈️', youtube: '▶️', instagram: '📸', other: '🔗' };
+  const cutText = (x, n) => { const a = Array.from(String(x ?? '')); return a.length > n ? a.slice(0, n - 1).join('') + '…' : a.join(''); };
+  // one URL button per channel (✅ once done) + "Check"; a channel without a usable link is only listed in the missing alert
+  const refJoinMarkup = (channels, t) => ({ inline_keyboard: [
+    ...channels.filter((c) => /^(https?:\/\/|tg:\/\/)/i.test(c.url || '')).map((c) => [{ text: `${c.done ? '✅' : REF_ICON[c.kind] || '🔗'} ${cutText(c.title, 40)}`, url: c.url }]),
+    [{ text: t.btn_ref_check, callback_data: 'rc', style: 'success' }],
+  ] });
+  const inviterName = async (id) => { const u = id ? await db.getUser(id) : null; return u?.first_name || ''; };
+  const refDoneView = async (t, inviterId) => ({ text: t.ref_join_done(await inviterName(inviterId)), markup: { inline_keyboard: [[{ text: t.btn_catalog, callback_data: 'cs' }, { text: t.btn_profile, callback_data: 'pf' }]] } });
+  // right after /start (and after the language pick): a friend with a PENDING referral gets the join message again every time until it is done
+  async function sendRefJoin(chat, uid) {
+    const pend = await db.pendingReferral(uid);
+    if (!pend) return;
+    const t = await tOf(uid);
+    const st = await core.refStatus(uid);
+    if (!st.pending) return;
+    if (st.channels.every((c) => c.done)) {   // no active channels (or the friend is already in all of them): pay at once
+      const r = await core.checkReferral(uid);
+      if (r.rewarded) { if (st.channels.length) { const v = await refDoneView(t, pend.referrer_id); await send(chat, v.text, { reply_markup: v.markup }); } return; }
+      if (r.reason === 'capped') { await send(chat, t.ref_capped, { reply_markup: refJoinMarkup(st.channels, t) }); return; }   // stays pending: the sweeper pays it later, "Check" retries
+      if (r.reason !== 'pending') return;   // 'none': paid a moment ago
+    }
+    await send(chat, t.ref_join(await inviterName(pend.referrer_id), core.refStars()), { reply_markup: refJoinMarkup(st.channels, t) });
+  }
+  // "✅ Tekshirish" (callback rc)
+  async function onRefCheck(cb, t) {
+    const uid = cb.from.id; const m = cb.message;
+    try {
+      const r = await core.checkReferral(uid);
+      if (r.rewarded || r.reason === 'none') {   // 'none' = a double tap right after success, or nothing to do: treated as done
+        await answer(cb.id);
+        const v = await refDoneView(t, r.referrerId);
+        return editOrSend(cb, v);
+      }
+      if (r.reason === 'capped') return answer(cb.id, t.ref_capped, true);
+      const miss = new Set(r.missing.map((c) => c.id));
+      const titles = cutText(r.missing.map((c) => c.title).join(', '), 100);
+      await answer(cb.id, t.ref_missing(titles), true);   // alert text is limited to 200 characters
+      if (m?.message_id) {   // refresh the ✅ marks of the buttons
+        const list = (await core.refChannels()).map((c) => ({ kind: c.kind, title: c.title, url: core.trackedUrl(c, uid), done: !miss.has(c.id) }));
+        await tgSafe('editMessageReplyMarkup', { chat_id: m.chat.id, message_id: m.message_id, reply_markup: refJoinMarkup(list, t) });
+      }
+    } catch (e) { console.error('[ref check]', e.message); await answer(cb.id); }
   }
 
   const phoneKeyboard = (t) => ({ keyboard: [[{ text: t.btn_share_phone, request_contact: true }], [{ text: t.cancel }]], resize_keyboard: true, one_time_keyboard: true });
@@ -430,7 +476,7 @@ export function createBot({ db, tg, core, env }) {
   }
 
   // ---------- admin ----------
-  const adminHelp = `🛠 <b>Admin buyruqlari</b>
+  const adminHelp = () => `🛠 <b>Admin buyruqlari</b>
 /products - mahsulotlar va narxlar
 /setprice &lt;id&gt; &lt;stars&gt; [so'm] - narx
 /setcard &lt;matn&gt; - karta rekvizitlari (karta to'lovini yoqadi)
@@ -440,7 +486,7 @@ export function createBot({ db, tg, core, env }) {
 /addbalance &lt;id&gt; &lt;so'm&gt; [karta] [izoh] - balans qo'shish (minus = ayirish). "karta" = mijoz kartaga o'tkazdi (tushum hisoblanadi)
 /addstars &lt;id&gt; &lt;stars&gt; [karta] [izoh] - Stars hisobga qo'shish (minus = ayirish). "karta" = mijoz to'lov qildi (tushum hisoblanadi)
 /topupfix &lt;id&gt; &lt;stars&gt; &lt;charge_id&gt; - tushmay qolgan to'lovni qo'shish
-/setref &lt;foiz&gt; - referal bonus foizi
+/refstars &lt;1-10000&gt; - har bir taklif qilingan do'st uchun Stars (hozir: ${core.refStars()} ⭐)
 /grant &lt;user_id&gt; &lt;id&gt; - qo'lda berish
 /stock [id] - zaxira qoldig'i (akkaunt / kalit)
 /refund &lt;order_id&gt; - Stars qaytarish
@@ -454,9 +500,9 @@ export function createBot({ db, tg, core, env }) {
     const parts = arg.split(/\s+/).filter(Boolean);
     switch (cmd) {
       case 'admin': case 'stats': {
-        const s = await db.stats();
+        const [s, rs] = await Promise.all([db.stats(), db.referralStats()]);
         const top = s.perProduct.slice(0, 5).map((r) => `• ${esc(core.product(r.product_id)?.name || r.product_id)}: ${r.n}`).join('\n') || '-';
-        return send(chat, `📊 <b>Statistika</b>\n👥 Foydalanuvchilar: ${s.users} (telefon: ${s.phones})\n✅ To'langan: ${s.paid}\n⭐ Stars: ${fmt(s.stars)}\n💳 So'm: ${fmt(s.uzs)}\n🕓 Chek kutmoqda: ${s.review}\n🤝 Referallar: ${s.referrals} · foiz: ${core.refPercent()}%\n💰 Foydalanuvchilar balansi jami: ${fmt(s.balances)} so'm\n\n🏆 Top:\n${top}\n\n🌐 Mini app: ${core.publicUrl() || '<b>sozlanmagan</b>'}\n💳 Karta: ${core.cardText() ? 'yoqilgan' : "o'chiq (/setcard)"}\n\n${adminHelp}`);
+        return send(chat, `📊 <b>Statistika</b>\n👥 Foydalanuvchilar: ${s.users} (telefon: ${s.phones})\n✅ To'langan: ${s.paid}\n⭐ Stars: ${fmt(s.stars)}\n💳 So'm: ${fmt(s.uzs)}\n🕓 Chek kutmoqda: ${s.review}\n🤝 Referallar: ${rs.invited} (✅ ${rs.rewarded} · ⏳ ${rs.pending}) · to'langan: ${fmt(rs.starsPaid)} ⭐ · har biri ${core.refStars()} ⭐\n💰 Foydalanuvchilar balansi jami: ${fmt(s.balances)} so'm\n\n🏆 Top:\n${top}\n\n🌐 Mini app: ${core.publicUrl() || '<b>sozlanmagan</b>'}\n💳 Karta: ${core.cardText() ? 'yoqilgan' : "o'chiq (/setcard)"}\n\n${adminHelp()}`);
       }
       case 'products': {
         const lines = core.allProducts().map((p) => { return `${p.available ? '🟢' : '🔴'} ${ITEM_EMOJI[p.section] || ''} <code>${p.id}</code> ⭐${fmt(p.price_stars)} / ${fmt(p.price_uzs)} so'm${p.stockBased && p.stockMode === 'unique' ? ` · zaxira: ${p.stock.available}` : ''}`; });
@@ -488,12 +534,13 @@ export function createBot({ db, tg, core, env }) {
         await db.setSetting('card_text', arg.trim());
         return send(chat, '✅ Karta to\'lovi yoqildi. Mijozga ko\'rinadigan matn:\n\n' + esc(arg.trim()));
       }
-      case 'setref': {
-        const n = Number(parts[0]);
-        if (!Number.isInteger(n) || n < 0 || n > 50) return send(chat, 'Format: /setref &lt;0-50&gt;');
-        await db.setSetting('referral_percent', n);
-        return send(chat, `✅ Referal bonus: ${n}%`);
+      case 'refstars': {
+        if (!/^\d{1,5}$/.test(parts[0] || '') || Number(parts[0]) < 1 || Number(parts[0]) > 10000) return send(chat, `Format: /refstars &lt;1-10000&gt; (hozir: ${core.refStars()} ⭐ har bir do'st uchun)`);
+        await db.setSetting('ref_stars', Number(parts[0]));
+        return send(chat, `✅ Referal bonus: har bir do'st uchun <b>${core.refStars()} ⭐</b>`);
       }
+      case 'refpercent': case 'setref':
+        return send(chat, `ℹ️ Foizli referal tizimi almashtirildi: endi har bir do'st uchun <b>${core.refStars()} ⭐</b> beriladi. O'zgartirish: /refstars &lt;1-10000&gt;. Kanallar va limit: admin panel - Sozlamalar - Referal.`);
       case 'orders': {
         const rows = (await db.recentOrders(15)).map((o) => `<code>${o.public_id}</code> ${o.status} · ${o.method} · ${fmt(o.amount)} ${o.currency} · u${o.user_id} · ${esc(o.product_id)}`);
         return send(chat, rows.join('\n') || 'Buyurtma yo\'q');
@@ -508,7 +555,7 @@ export function createBot({ db, tg, core, env }) {
         const u = parts[0] && await db.findUser(parts[0]);
         if (!u) return send(chat, 'Format: /user &lt;id|@username&gt; (topilmadi)');
         const p = await db.profile(u.telegram_id);
-        return send(chat, `👤 <b>${esc(p.first_name)}</b> ${p.username ? '@' + esc(p.username) : ''}\nID: <code>${p.telegram_id}</code>\n📱 ${p.phone ? esc(p.phone) : '-'}\n💰 ${fmt(p.balance_uzs)} so'm\n🛍 ${p.purchases_count}: ${esc(p.purchased_plugins || '-')}\n👥 ${p.referrals_count} do'st / ${fmt(p.referral_earned)} so'm\n🔗 kod: <code>${p.referral_code}</code>${u.referred_by ? ` · taklif qilgan: <code>${u.referred_by}</code>` : ''}${u.is_blocked ? '\n⛔ bloklangan' : ''}`);
+        return send(chat, `👤 <b>${esc(p.first_name)}</b> ${p.username ? '@' + esc(p.username) : ''}\nID: <code>${p.telegram_id}</code>\n📱 ${p.phone ? esc(p.phone) : '-'}\n💰 ${fmt(p.balance_uzs)} so'm\n🛍 ${p.purchases_count}: ${esc(p.purchased_plugins || '-')}\n👥 ${p.referrals_count} do'st (✅ ${p.referrals_rewarded} · ⏳ ${p.referrals_pending}) / ${fmt(p.referral_stars)} ⭐${p.referral_earned > 0 ? ` + ${fmt(p.referral_earned)} so'm (eski)` : ''}\n🔗 kod: <code>${p.referral_code}</code>${u.referred_by ? ` · taklif qilgan: <code>${u.referred_by}</code>` : ''}${u.is_blocked ? '\n⛔ bloklangan' : ''}`);
       }
       case 'addbalance': {
         const u = parts[0] && await db.findUser(parts[0]);
@@ -603,11 +650,16 @@ export function createBot({ db, tg, core, env }) {
 
   // ---------- updates ----------
   const pendingStart = new Map();   // userId -> deep-link payload that arrived before the language was chosen
-  async function afterStart(msg, payload, lang) {
+  async function startFlow(msg, payload, lang) {
     const chat = msg.chat.id; const uid = msg.from.id;
     if (payload.startsWith('promo_')) { await sendStart(msg, lang); return applyPromo(chat, uid, payload.slice(6)); }
     if (payload.startsWith('p_') && core.product(payload.slice(2))?.listed) return showProduct(chat, uid, payload.slice(2));
     return sendStart(msg, lang);   // the phone number is never asked automatically (only via the optional profile button)
+  }
+
+  async function afterStart(msg, payload, lang) {
+    await startFlow(msg, payload, lang);
+    await sendRefJoin(msg.chat.id, msg.from.id).catch((e) => console.error('[ref join]', e.message));
   }
 
   async function onMessage(msg) {
@@ -676,7 +728,7 @@ export function createBot({ db, tg, core, env }) {
         const payload = arg.trim();
         if (payload.startsWith('ref_')) {
           const inviter = await db.registerReferral(uid, payload.slice(4));
-          if (inviter) await send(inviter, (await tOf(inviter)).ref_joined(msg.from.first_name, core.refPercent()));
+          if (inviter) await send(inviter, (await tOf(inviter)).ref_joined(msg.from.first_name, core.refStars()));
         }
         // first visit: choose the language first, then continue with whatever the link asked for
         if (!user.lang_chosen) {
@@ -698,7 +750,7 @@ export function createBot({ db, tg, core, env }) {
         if (code && arg.trim() === code) {
           await db.setAdmin(uid, true);
           await db.setSetting('setup_code', '');
-          return send(chat, `✅ Siz admin bo'ldingiz.\n\n${adminHelp}`);
+          return send(chat, `✅ Siz admin bo'ldingiz.\n\n${adminHelp()}`);
         }
         return send(chat, 'Kod noto\'g\'ri yoki ishlatilgan.');
       }
@@ -784,6 +836,7 @@ export function createBot({ db, tg, core, env }) {
       return editOrSend(cb, { text: t.lang_current(`${t.flag} ${t.name}`), markup: langKeyboard(lang, '') });
     }
     if (cb.data === 'pf') { await answer(cb.id); return editOrSend(cb, await profileView(uid)); }
+    if (cb.data === 'rc') return onRefCheck(cb, t);
     if (cb.data === 'refs') { await answer(cb.id); return editOrSend(cb, await refsView(uid)); }
     // "Xaridlarim": edit the current message in place (from the profile it goes back to the profile)
     if (cb.data === 'my' || cb.data === 'my:pf') { await answer(cb.id); return editOrSend(cb, await purchasesView(uid, cb.data === 'my:pf' ? 'pf' : 'home')); }

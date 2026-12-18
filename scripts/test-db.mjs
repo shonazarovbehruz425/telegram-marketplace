@@ -40,18 +40,18 @@ assert.equal(await db.registerReferral(3003, 'ZZZZZZZZ'), null, 'unknown code');
 assert.equal(await db.registerReferral(1001, aliceCode), null, 'self referral blocked');
 ok('referral registration rules');
 
-// stars purchase by Bob -> Alice gets 10% of price_uzs
+// stars purchase by Bob -> Alice gets NOTHING in so'm any more (referral v2 pays 35 Stars when the friend joins the channels; see test-referral.mjs)
 const stickman = db.getProduct('stickman-studio');
 const oid = await db.createOrder(2002, 'stickman-studio', 'stars', stickman.price_stars, 'XTR', 'pending');
 const r1 = await db.markPaid(oid, 'charge_1');
 assert.equal(r1.transitioned, true);
-assert.equal(r1.bonus, stickman.price_uzs / 10);
-assert.equal(r1.referrerId, 1001);
-assert.equal((await db.getUser(1001)).balance_uzs, stickman.price_uzs / 10);
+assert.equal(r1.bonus, 0);
+assert.equal(r1.referrerId, null);
+assert.equal((await db.getUser(1001)).balance_uzs, 0);
 const r2 = await db.markPaid(oid, 'charge_1');
 assert.equal(r2.transitioned, false, 'markPaid idempotent');
-assert.equal((await db.getUser(1001)).balance_uzs, stickman.price_uzs / 10, 'no double bonus');
-ok('stars purchase pays 10% referral bonus once');
+assert.equal((await db.getUser(1001)).balance_uzs, 0, 'no so\'m bonus');
+ok('stars purchase no longer pays the old 10% so\'m referral bonus');
 
 // cannot own the same product twice
 const dup = await db.createOrder(2002, 'stickman-studio', 'card', stickman.price_uzs, 'UZS', 'awaiting_receipt');
@@ -79,7 +79,7 @@ ok('late referral blocked');
 // profile / overview
 const p = await db.profile(1001);
 assert.equal(p.referrals_count, 1);
-assert.equal(p.referral_earned, stickman.price_uzs / 10);
+assert.equal(p.referral_earned, 0);
 const pb2 = await db.profile(2002);
 assert.equal(pb2.purchased_plugins, 'Stickman Studio');
 assert.equal(pb2.purchases_count, 1);
@@ -460,13 +460,13 @@ ok('addStock: fingerprint dedupe (login + password), validation, only unique-sto
   const got = await Promise.all(ords.map((o) => dbk.reserveStock(o, 'race-b', 7500)));
   assert.equal(got.filter(Boolean).length, 3, '3 items were still free'); assert.equal(new Set(got.filter(Boolean)).size, 3, 'all different');
   await invariants('race-b', 'race b');
-  // d) one order paid 6 times at once: one sale, one item, one bonus
+  // d) one order paid 6 times at once: one sale, one item (and no so'm referral bonus)
   await mkProd('race-d'); await dbk.addStock('race-d', keys(3, 'RD'));
   const ref = await mkUser(0, 0), bd = await mkUser(0, 0); await dbk.registerReferral(bd, (await dbk.getUser(ref)).referral_code);
   const od = await dbk.createOrder(bd, 'race-d', 'stars', 10, 'XTR', 'pending'); await dbk.reserveStock(od, 'race-d', 7500);
   const pays = await Promise.all(Array.from({ length: 6 }, () => dbk.markPaid(od, 'dup-charge')));
   assert.equal(pays.filter((x) => x.transitioned).length, 1); assert.equal(dbk.stockCounts('race-d').sold, 1);
-  assert.equal(Number((await dbk.getUser(ref)).balance_uzs), 500, 'referral bonus (10% of 5000) paid exactly once');
+  assert.equal(Number((await dbk.getUser(ref)).balance_uzs), 0, 'no so\'m referral bonus any more');
   await invariants('race-d', 'race d');
   // e) bulk adds of the same lines at once -> no duplicates
   await mkProd('race-e');

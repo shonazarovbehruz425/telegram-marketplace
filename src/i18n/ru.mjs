@@ -28,7 +28,7 @@ export default {
   purchases_head: (n) => `🧾 <b>Ваши покупки</b> · ${n}\n<i>Выберите, чтобы получить файл снова:</i>`,
 
   btn_shop: '🛒 Открыть магазин', btn_profile: '👤 Профиль', btn_my: '🧾 Мои покупки', btn_about: '❓ Что такое плагин?',
-  home: (name, pct) => `👋 Привет, <b>${esc(name)}</b>!\n\n🎬 <b>Магазин плагинов для AI-видео</b>\n<blockquote>Готовые <b>плагины</b> для Claude, Codex и Antigravity - постоянно обновляются.\nУ каждого есть <i>демо-видео</i> - посмотрите, потом покупайте.</blockquote>\n\n⭐ <i>Платите Telegram Stars или картой - файл придёт сразу.</i>\n👥 <i>Пригласите друга: когда он купит, ${pct}% поступит на ваш баланс.</i>`,
+  home: (name, stars) => `👋 Привет, <b>${esc(name)}</b>!\n\n🎬 <b>Магазин плагинов для AI-видео</b>\n<blockquote>Готовые <b>плагины</b> для Claude, Codex и Antigravity - постоянно обновляются.\nУ каждого есть <i>демо-видео</i> - посмотрите, потом покупайте.</blockquote>\n\n⭐ <i>Платите Telegram Stars или картой - файл придёт сразу.</i>\n👥 <i>Пригласите друга: когда он подпишется на каналы, вы получите ${stars} ⭐ за каждого.</i>`,
   about: `❓ <b>Что такое плагин?</b>\n\n<blockquote><b>Плагин</b> - это готовое <i>дополнение</i> для вашего AI-агента (Claude, Codex, Antigravity и других). Оно даёт агенту новую способность, например <b>сделать целое видео одной командой</b>.</blockquote>\n\n<b>Пример:</b>\n<blockquote>После установки «Stickman Studio» скажите агенту <i>«сделай видео про футбол»</i> - он напишет сценарий, нарисует анимацию, добавит озвучку и выдаст готовое видео.</blockquote>\n\n<b>Как это работает:</b>\n1️⃣ Выберите плагин и посмотрите <b>демо-видео</b>\n2️⃣ Оплатите Stars, картой или с баланса\n3️⃣ Файл (ZIP) придёт в этот чат\n4️⃣ <b>Распакуйте ZIP</b> (правая кнопка - Extract), покажите <code>INSTALL.md</code> из папки вашему AI-агенту - он установит всё сам\n5️⃣ Расскажите агенту идею видео - плагин заработает\n\n<b>Что нужно:</b>\n• AI-агент (Claude Code / Claude Desktop, Codex или Antigravity)\n• Компьютер (Windows или Mac)\n• Некоторым плагинам нужен отдельный ключ для озвучки - инструкция внутри ZIP\n\n<i>Плагин покупается один раз. Файл можно скачать снова в любой момент в разделе «Мои покупки».</i>`,
 
   profile_missing: 'Профиль не найден. /start',
@@ -39,9 +39,10 @@ export default {
     + `📱 ${p.phone ? `<code>${esc(p.phone)}</code>${p.verified ? ' ✅' : ''}` : '<i>телефон не привязан</i>'}</blockquote>\n\n`
     + `💰 <b>Баланс: ${fmt(p.balUzs)} сум</b>\n⭐ <b>Счёт Stars: ${fmt(p.balStars)}</b>\n\n`
     + `🛍 <b>Покупки</b> (${p.purchases})\n<blockquote>${p.plugins.length ? p.plugins.map((n) => `• ${esc(n)}`).join('\n') : '<i>пока нет</i>'}</blockquote>\n\n`
-    + `👥 <b>Рефералы</b>: ${p.refs} друзей · ${fmt(p.refEarned)} сум\n`
+    + `👥 <b>Рефералы</b>: ${p.refs} друзей · ✅ ${p.refRewarded}${p.refPending ? ` · ⏳ ${p.refPending}` : ''}\n`
+    + `⭐ Заработано: <b>${fmt(p.refStars)} ⭐</b>${p.refEarned > 0 ? ` (+ ${fmt(p.refEarned)} сум - старый бонус)` : ''}\n`
     + `<blockquote><code>${p.link}</code></blockquote>\n`
-    + `<i>Если друг купит плагин по этой ссылке, вы получите бонус ${p.pct}%.</i>`,
+    + `<i><b>${fmt(p.perFriend)} ⭐</b> за каждого друга: зачисляются, когда он откроет бота по этой ссылке и подпишется на наши каналы.</i>`,
   btn_topup: '⭐ Пополнить Stars', btn_promo: '🎁 Промокод',
   btn_phone: (has) => (has ? '📱 Обновить номер' : '📱 Поделиться номером'),
   btn_invite: '🔗 Отправить друзьям', share_text: 'Магазин плагинов для AI-видео 🎬 - посмотрите демо-видео:',
@@ -49,12 +50,17 @@ export default {
 
   refs: (p, list, hist) => {
     const types = { topup: 'Пополнение', referral: 'Реферал', purchase: 'Покупка', refund: 'Возврат', admin: 'Админ', promo: 'Промокод' };
-    const names = list.length ? list.map((r) => `• ${esc(r.first_name || 'Пользователь')}${r.username ? ' @' + esc(r.username) : ''} - <b>${fmt(r.total_bonus)}</b> сум`).join('\n') : '<i>Пока никого нет</i>';
-    const h = hist.length ? hist.map((t) => `${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} - ${types[t.type] || t.type}`).join('\n') : '<i>Операций нет</i>';
-    return `👥 <b>Рефералы</b>: ${p.refs} · всего <b>${fmt(p.refEarned)} сум</b>\n<blockquote>${names}</blockquote>\n\n🧮 <b>История баланса</b>\n<blockquote>${h}</blockquote>\n\n💰 <b>Текущий баланс: ${fmt(p.balUzs)} сум</b>`;
+    const mark = (r) => (r.status === 'rewarded' ? `✅ +${fmt(r.bonus_stars)} ⭐` : r.status === 'pending' ? '⏳ ожидание' : r.total_bonus > 0 ? `<b>${fmt(r.total_bonus)}</b> сум` : '');
+    const names = list.length ? list.map((r) => `• ${esc(r.first_name || 'Пользователь')}${r.username ? ' @' + esc(r.username) : ''}${mark(r) ? ' - ' + mark(r) : ''}`).join('\n') : '<i>Пока никого нет</i>';
+    const h = hist.length ? hist.map((t) => `${t.delta > 0 ? '➕' : '➖'} ${fmt(Math.abs(t.delta))} ${t.currency === 'XTR' ? '⭐' : 'сум'} - ${types[t.type] || t.type}`).join('\n') : '<i>Операций нет</i>';
+    return `👥 <b>Рефералы</b>: ${p.refs} (✅ ${p.refRewarded}${p.refPending ? ` · ⏳ ${p.refPending}` : ''})\n⭐ Заработано: <b>${fmt(p.refStars)} ⭐</b>${p.refEarned > 0 ? ` · старый бонус: ${fmt(p.refEarned)} сум` : ''}\n<i>${fmt(p.perFriend)} ⭐ за каждого друга (когда он подпишется на каналы)</i>\n<blockquote>${names}</blockquote>\n\n🧮 <b>История баланса</b>\n<blockquote>${h}</blockquote>\n\n💰 <b>Баланс: ${fmt(p.balUzs)} сум</b>\n⭐ <b>Счёт Stars: ${fmt(p.balStars)}</b>`;
   },
-  ref_joined: (name, pct) => `🎉 Присоединился новый друг: <b>${esc(name)}</b>. Когда он купит, на ваш баланс поступит бонус ${pct}%.`,
-  ref_bonus: (plugin, amount) => `💸 <b>Реферальный бонус!</b>\n<blockquote>Ваш друг купил <b>${esc(plugin)}</b>.</blockquote>\nНа ваш баланс поступило <b>+${fmt(amount)} сум</b>.`,
+  ref_joined: (name, stars) => `🎉 Присоединился новый друг: <b>${esc(name)}</b>. Когда он подпишется на каналы, на ваш счёт поступит <b>+${fmt(stars)} ⭐</b>.`,
+  ref_join: (inviter, stars) => `🎁 <b>Подарите другу ${fmt(stars)} ⭐!</b>\n\n${inviter ? `Вас пригласил(а) <b>${esc(inviter)}</b>. ` : ''}Подпишитесь на каналы ниже (откройте ссылки) и нажмите <b>«✅ Проверить»</b> - пригласивший вас друг получит <b>${fmt(stars)} ⭐</b>.`,
+  ref_join_done: (inviter) => `✅ <b>Спасибо!</b> ${inviter ? `<b>${esc(inviter)}</b> получил(а) подарок.` : 'Ваш друг получил подарок.'} Добро пожаловать! 🎉`,
+  btn_ref_check: '✅ Проверить',
+  ref_missing: (titles) => `Ещё не выполнено: ${titles}. Откройте ссылку, подпишитесь и снова нажмите «Проверить».`,
+  ref_capped: 'Дневной лимит вашего друга исчерпан. Нажмите «Проверить» ещё раз чуть позже.',
   plugin_word: 'плагин',
 
   promo_err: {

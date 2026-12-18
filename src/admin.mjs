@@ -222,6 +222,27 @@ export function createAdmin({ db, core, tg, env, root }) {
     return true;
   }
 
+  // ---------- referral helpers ----------
+  const REF_KINDS = ['telegram', 'youtube', 'instagram', 'other'];
+  const REF_MAX_CHANNELS = 10;   // one URL button each in the bot's join message
+  const REF_HOSTS = { youtube: /(^|\.)(youtube\.com|youtu\.be)$/i, instagram: /(^|\.)(instagram\.com|instagr\.am)$/i };
+  // only http(s) links are ever stored (the bot opens them as buttons / redirects); returns the trimmed text or ''
+  function cleanHttpUrl(v) {
+    const sv = String(v ?? '').trim();
+    if (!sv || sv.length > 500 || /\s/.test(sv)) return '';
+    try { const u = new URL(sv); return u.protocol === 'http:' || u.protocol === 'https:' ? sv : ''; } catch { return ''; }
+  }
+  // a youtube / instagram link that points elsewhere is a WARNING, not an error (shortened links, custom domains)
+  function hostWarning(kind, url) {
+    const re = REF_HOSTS[kind];
+    if (!re) return '';
+    let host = ''; try { host = new URL(url).hostname; } catch { /* checked before */ }
+    return re.test(host) ? '' : `Havola ${kind === 'youtube' ? 'YouTube' : 'Instagram'} manziliga o'xshamaydi (${host}). Baribir saqlandi.`;
+  }
+  async function referralOverview() {
+    return { stars: core.refStars(), dailyCap: core.refDailyCap(), channels: await db.refChannels(), stats: await db.referralStats() };
+  }
+
   // ---------- API ----------
   async function api(req, res, url) {
     const route = `${req.method} ${url.pathname.slice(BASE.length + 4)}`; // strip "/telegram-plugin/api"
@@ -260,6 +281,7 @@ export function createAdmin({ db, core, tg, env, root }) {
         .map((p) => ({ id: p.id, name: p.name, available: p.stock.available })).sort((a, b) => a.available - b.available || a.name.localeCompare(b.name));
       d.stats.sections = { plugin: 0, program: 0, ai: 0 };
       for (const p of all) if (p.listed) d.stats.sections[p.section] += 1;
+      d.referral = await db.referralStats();   // { invited, pending, rewarded, starsPaid, today }
       return json(res, 200, d);
     }
 
@@ -557,15 +579,91 @@ export function createAdmin({ db, core, tg, env, root }) {
       return json(res, 200, { ok: true });
     }
 
-    if (route === 'GET /settings') return json(res, 200, { card_text: db.getSetting('card_text') || '', referral_percent: core.refPercent() });
-    if (route === 'POST /settings') {
+    if (route === 'GET /settings') return json(res, 200, { card_text: db.getSetting('card_text') || '' });
+    if (route === 'POST /settings') {   // referral_percent (the old 10 % scheme) is ignored if an old client still sends it
       const b = await readJson(req);
-      const pct = int(b.referral_percent);
-      if (!(pct >= 0 && pct <= 50)) return json(res, 400, { error: 'Referal foizi 0-50 oralig\'ida bo\'lsin' });
-      const card = String(b.card_text ?? '').slice(0, 1000);
-      await db.setSetting('card_text', card.trim());
-      await db.setSetting('referral_percent', pct);
+      await db.setSetting('card_text', String(b.card_text ?? '').slice(0, 1000).trim());
       return json(res, 200, { ok: true });
+    }
+
+    // ---------- referral: Stars per friend + the channels a friend must join ----------
+    if (route === 'GET /referral') return json(res, 200, await referralOverview());
+    if (route === 'POST /referral/settings') {
+      const b = await readJson(req);
+      const stars = b.stars === undefined ? undefined : int(b.stars);
+      const cap = b.dailyCap === undefined ? undefined : int(b.dailyCap);
+      if (stars !== undefined && !(stars >= 1 && stars <= 10000)) return json(res, 400, { error: 'Har bir do\'st uchun Stars 1-10000 oralig\'ida bo\'lsin', field: 'stars' });
+      if (cap !== undefined && !(cap >= 0 && cap <= 100000)) return json(res, 400, { error: 'Kunlik chegara 0-100000 oralig\'ida bo\'lsin (0 = cheklanmagan)', field: 'dailyCap' });
+      if (stars !== undefined) await db.setSetting('ref_stars', stars);
+      if (cap !== undefined) await db.setSetting('ref_daily_cap', cap);
+      return json(res, 200, { ok: true, stars: core.refStars(), dailyCap: core.refDailyCap() });
+    }
+    if (route === 'POST /referral/channels') {
+      const b = await readJson(req);
+      const kind = String(b.kind ?? '');
+      if (!REF_KINDS.includes(kind)) return json(res, 400, { error: 'Turi noto\'g\'ri (telegram, youtube, instagram yoki other)', field: 'kind' });
+      if ((await db.refChannels()).length >= REF_MAX_CHANNELS) return json(res, 409, { error: `Kanallar soni ${REF_MAX_CHANNELS} tadan oshmasin` });
+      const title = text(b.title, 120);
+      let fields; let warning = '';
+      if (kind === 'telegram') {
+        const chat = String(b.chat ?? b.url ?? '').trim();
+        if (!chat) return json(res, 400, { error: 'Kanalni kiriting: @kanal yoki https://t.me/kanal', field: 'chat' });
+        let v;
+        try { v = await core.verifyTelegramChannel(chat); }
+        catch (e) {
+          if (e.code === 'BAD_REF') return json(res, 400, { error: 'Kanal manzili noto\'g\'ri. Masalan: @kanal yoki https://t.me/kanal yoki -100...', field: 'chat' });
+          return json(res, 400, { error: 'Kanal topilmadi. Avval botni kanalga ADMIN qilib qo\'shing, so\'ng qayta urinib ko\'ring.', field: 'chat' });
+        }
+        if ((await db.refChannels()).some((c) => c.chat_id && c.chat_id === v.chat_id)) return json(res, 409, { error: 'Bu kanal allaqachon qo\'shilgan', field: 'chat' });
+        // an optional invite link (needed for private channels): "https://t.me/+..." or "t.me/+..."; with no "chat" field the link itself names the channel
+        const given = b.chat === undefined ? '' : String(b.url ?? '').trim();
+        const link = !given ? '' : cleanHttpUrl(/^https?:\/\//i.test(given) ? given : /^(www\.)?(t|telegram)\.me\//i.test(given) ? `https://${given}` : '');
+        if (given && !link) return json(res, 400, { error: 'Taklif havolasi http(s):// bilan boshlansin', field: 'url' });
+        const url = link || v.url;
+        if (!url) return json(res, 400, { error: 'Shaxsiy kanal uchun taklif havolasini kiriting (https://t.me/+...)', field: 'url' });
+        fields = { kind, title: title || v.title, url, chat_id: v.chat_id, check_state: v.check_state };
+      } else {
+        const url = cleanHttpUrl(b.url);
+        if (!url) return json(res, 400, { error: 'Havola http:// yoki https:// bilan boshlansin', field: 'url' });
+        if (title.length < 2) return json(res, 400, { error: 'Sarlavhani kiriting (kamida 2 belgi)', field: 'title' });
+        warning = hostWarning(kind, url);
+        fields = { kind, title, url, chat_id: null, check_state: 'unknown' };
+      }
+      const channel = await db.addRefChannel(fields);
+      return json(res, 200, { ok: true, channel, ...(warning ? { warning } : {}) });
+    }
+    m = /^POST \/referral\/channels\/(\d+)(?:\/(delete|move|check))?$/.exec(route);
+    if (m) {
+      const id = Number(m[1]);
+      const ch = await db.getRefChannel(id);
+      if (!ch) return json(res, 404, { error: 'Kanal topilmadi' });
+      const b = await readJson(req);
+      if (m[2] === 'delete') { await db.deleteRefChannel(id); return json(res, 200, { ok: true }); }
+      if (m[2] === 'move') {
+        const dir = int(b.dir);
+        if (dir !== -1 && dir !== 1) return json(res, 400, { error: 'Yo\'nalish noto\'g\'ri (-1 yoki 1)', field: 'dir' });
+        return json(res, 200, { ok: true, moved: await db.moveRefChannel(id, dir) });
+      }
+      if (m[2] === 'check') {
+        if (ch.kind !== 'telegram' || !ch.chat_id) return json(res, 400, { error: 'Faqat Telegram kanallarini tekshirish mumkin (YouTube / Instagram uchun "havolani ochdi" hisoblanadi)' });
+        let state;
+        try { state = (await core.verifyTelegramChannel(ch.chat_id)).check_state; }
+        catch (e) {
+          if (e.code === 'NOT_FOUND') state = 'not_found';
+          else if (e.code === 'TG_ERROR' && e.state) state = e.state;
+          else return json(res, 200, { ok: true, unreachable: true, channel: ch });   // transient Telegram failure: the stored state stays
+        }
+        return json(res, 200, { ok: true, channel: await db.updateRefChannel(id, { check_state: state }) });
+      }
+      const f = {}; let warning = '';
+      if (b.title !== undefined) { f.title = text(b.title, 120); if (!f.title) return json(res, 400, { error: 'Sarlavhani kiriting', field: 'title' }); }
+      if (b.url !== undefined) {
+        const url = cleanHttpUrl(b.url);
+        if (!url) return json(res, 400, { error: 'Havola http:// yoki https:// bilan boshlansin', field: 'url' });
+        f.url = url; warning = ch.kind === 'telegram' ? '' : hostWarning(ch.kind, url);
+      }
+      if (b.active !== undefined) f.active = !!b.active;
+      return json(res, 200, { ok: true, channel: await db.updateRefChannel(id, f), ...(warning ? { warning } : {}) });
     }
 
     if (route === 'GET /broadcast') return json(res, 200, { ...bc, history: loadHist() });

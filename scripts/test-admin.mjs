@@ -175,8 +175,9 @@ assert.equal(db.getProduct('stickman-studio').price_stars, 700);
 assert.equal((await call('/products/stickman-studio', { price_stars: 0, price_uzs: 150000, active: true })).status, 400);
 assert.equal((await call('/settings', { card_text: 'Karta: 8600', referral_percent: 15 })).status, 200);
 assert.equal(db.getSetting('card_text'), 'Karta: 8600');
-assert.equal(db.getSetting('referral_percent'), '15');
-assert.equal((await call('/settings', { card_text: '', referral_percent: 99 })).status, 400);
+assert.equal(db.getSetting('referral_percent'), null, 'the old referral percent is ignored (Stars per friend replaced it)');
+assert.equal((await call('/settings', { card_text: '', referral_percent: 99 })).status, 200, 'an old client that still sends referral_percent is not an error');
+assert.deepEqual((await call('/settings')).body, { card_text: '' });
 ok('products and settings validation');
 
 // dashboard + broadcast

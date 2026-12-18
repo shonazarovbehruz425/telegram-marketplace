@@ -20,6 +20,7 @@ const tg = {
     if (params.reply_markup?.inline_keyboard) allMarkups.push(params.reply_markup);
     if (params.parse_mode === 'HTML') allHtml.push(String(params.text ?? params.caption ?? ''));
     if (method === 'getMe') return { username: 'testbot' };
+    if (method === 'getChatMember' && globalThis.__member) return globalThis.__member(params);   // referral tests decide who is a channel member
     if (method === 'sendVideo') return { message_id: 1, video: { file_id: 'vid_' + params.chat_id } };
     if (method === 'sendDocument') return { message_id: 1, document: { file_id: 'doc_' + params.chat_id } };
     if (method === 'editMessageMedia') return globalThis.__failEdit ? null : { message_id: params.message_id, document: { file_id: 'edoc_' + params.chat_id } };
@@ -254,7 +255,7 @@ ok('catalog, product card, back buttons');
   ok('product card caption shows the video type (Long / Shorts)');
 }
 
-// 6. Stars purchase by bob via successful_payment -> delivered + alice gets 10% bonus
+// 6. Stars purchase by bob via successful_payment -> delivered; alice gets NO so'm commission (referral v2 pays Stars when the friend joins the channels)
 clear();
 await cbq(bob, 'bs:stickman-studio', { message_id: 6, chat: { id: 2002 }, video: {} });
 const inv = log.find((l) => l.method === 'sendInvoice');
@@ -266,10 +267,10 @@ assert.equal(log.find((l) => l.method === 'answerPreCheckoutQuery').params.ok, t
 clear();
 await msg(bob, '', { successful_payment: { invoice_payload: `o:${orderId}`, telegram_payment_charge_id: 'ch_1' } });
 assert.ok(sent(2002, /To'lov qabul qilindi/), 'delivered to buyer');
-assert.ok(sent(1001, /Referal bonus[\s\S]*10 000/), 'inviter notified of +10 000');
-assert.equal((await db.getUser(1001)).balance_uzs, 10000);
+assert.ok(!sent(1001, /Referal bonus/), 'no referral-bonus message after a purchase any more');
+assert.equal((await db.getUser(1001)).balance_uzs, 0);
 assert.ok(sent(9001, /Yangi sotuv/), 'admin notified');
-ok('stars payment -> delivery, admin alert, 10% referral bonus');
+ok('stars payment -> delivery, admin alert, no so\'m referral bonus');
 
 // 7. tampered pre-checkout is rejected
 clear();
@@ -280,14 +281,14 @@ ok('wrong amount / already-paid pre-checkout rejected');
 // 8. admin tops up alice; alice buys with balance
 clear();
 await msg(admin, '/addbalance 1001 150000 test');
-assert.equal((await db.getUser(1001)).balance_uzs, 160000);
+assert.equal((await db.getUser(1001)).balance_uzs, 150000);
 clear();
 await cbq(alice, 'p:stickman-studio');
 const aliceCard = log.find((l) => l.method === 'sendVideo');
 assert.ok(aliceCard.params.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'bb:stickman-studio'), 'balance button visible');
 clear();
 await cbq(alice, 'bb:stickman-studio', { message_id: 7, chat: { id: 1001 }, video: {} });
-assert.equal((await db.getUser(1001)).balance_uzs, 60000);
+assert.equal((await db.getUser(1001)).balance_uzs, 50000);
 assert.ok(sent(1001, /To'lov qabul qilindi/));
 clear();
 await cbq(alice, 'bb:stickman-studio', { message_id: 7, chat: { id: 1001 }, video: {} });
@@ -308,9 +309,9 @@ clear();
 await cbq(admin, apId, { message_id: 9, chat: { id: 9001 }, caption: 'c', photo: [{}] });
 assert.ok(sent(2002, /To'lov qabul qilindi/), 'delivered after approval');
 assert.equal((await db.paidOrderFor(2002, 'lowpoly-studio')).status, 'paid');
-// bob was referred by alice -> alice gets 10% of 300000
-assert.equal((await db.getUser(1001)).balance_uzs, 60000 + 30000);
-ok('card receipt -> admin approval -> delivery + referral bonus');
+// bob was referred by alice -> alice's so'm balance does not move (no 10 % commission any more)
+assert.equal((await db.getUser(1001)).balance_uzs, 50000);
+ok('card receipt -> admin approval -> delivery, no so\'m referral bonus');
 
 // 10. admin /user and non-admin cannot use admin commands
 clear();
@@ -521,6 +522,112 @@ ok('blocked user ignored');
   clear(); await msgRaw(newb, `/start ref_${code}`);
   assert.ok(sent(7010, /A new friend joined/), 'inviter told in English');
   ok('languages: trilingual picker on first /start, saved choice, chat follows, /lang + buttons switch, deep link continues, admin messages localized');
+}
+
+// ---------- referral v2 in the bot: join message, "Tekshirish" (rc), rewards, profile, /refstars ----------
+{
+  const callbackOf = (re) => log.filter((l) => l.method === 'sendMessage' && re.test(l.params.text || '')).pop();
+  const buttons = (l) => (l?.params.reply_markup?.inline_keyboard || []).flat();
+  const inv = U(7100, 'Ref<Inviter>', 'refinv'); await msg(inv, '/start');
+  const rcode = (await db.getUser(7100)).referral_code;
+  const stars = () => db.starsBalance(7100);
+  const rcAlert = (id) => log.filter((l) => l.method === 'answerCallbackQuery' && l.params.show_alert).pop();
+  const pend = async (id) => !!(await db.pendingReferral(id));
+
+  // (a) no active channels: the Stars are paid as soon as the friend starts the bot; the friend gets no join message
+  const f1 = U(7101, 'Friend1', 'f1');
+  clear(); await msg(f1, `/start ref_${rcode}`);
+  assert.ok(sent(7100, /Yangi do'st qo'shildi/) && sent(7100, /\+35 ⭐/), 'inviter told about the new friend (35 Stars)');
+  assert.ok(sent(7100, /shartlarni bajardi/), 'inviter told about the reward');
+  assert.equal(await stars(), 35, '35 Stars on the wallet'); assert.ok(!(await pend(7101)), 'reward is final');
+  assert.ok(!log.some((l) => l.params.chat_id === 7101 && /Tekshirish/.test(JSON.stringify(l.params.reply_markup || {}))), 'no join message without channels');
+  clear(); await msg(f1, '/start'); assert.equal(await stars(), 35, 'a later /start pays nothing');
+
+  // (b) channels: join message with one URL button per channel + Tekshirish; rc lists what is missing, edits the message on success
+  const tgc = await db.addRefChannel({ kind: 'telegram', title: 'Kanal <1>', url: 'https://t.me/kanal', chat_id: '@kanal', check_state: 'ok' });
+  const yt = await db.addRefChannel({ kind: 'youtube', title: 'My YouTube', url: 'https://www.youtube.com/@mychannel' });
+  const member = new Set(); globalThis.__member = (p) => ({ status: member.has(`${p.chat_id}:${p.user_id}`) ? 'member' : 'left' });
+  const f2 = U(7102, 'Friend2', 'f2');
+  clear(); await msg(f2, `/start ref_${rcode}`);
+  const join = callbackOf(/sovg'a qiling/); assert.ok(join, 'join message sent'); assert.equal(join.params.chat_id, 7102);
+  assert.ok(/Ref&lt;Inviter&gt;/.test(join.params.text), 'inviter name escaped in the join text');
+  let b = buttons(join);
+  assert.equal(b.length, 3, 'two channels + check'); assert.equal(b[0].url, 'https://t.me/kanal', 'telegram channel opens directly');
+  assert.ok(/^https:\/\/example\.test\/go\/\d+\?u=7102&s=[\w-]{16}$/.test(b[1].url), 'youtube goes through the tracked redirect: ' + b[1].url);
+  assert.equal(b[2].callback_data, 'rc'); assert.equal(b[2].text, '✅ Tekshirish');
+  assert.ok(b[0].text.includes('Kanal <1>'), 'button text is plain (Telegram does not parse HTML in buttons)');
+  assert.equal(await stars(), 35, 'nothing paid yet'); assert.ok(await pend(7102));
+  assert.ok(sent(7100, /Yangi do'st qo'shildi/), 'inviter told when the friend joins');
+  // nothing done: the alert lists both channels
+  const MSG = { message_id: 55, chat: { id: 7102 }, text: 'join' };
+  clear(); await cbq(f2, 'rc', MSG);
+  let al = rcAlert(); assert.ok(al && /Kanal <1>/.test(al.params.text) && /My YouTube/.test(al.params.text), 'alert lists the missing channels'); assert.ok(al.params.text.length <= 200);
+  assert.equal(await stars(), 35); assert.ok(!log.some((l) => l.method === 'editMessageText'), 'message stays while something is missing');
+  // member of the Telegram channel: only YouTube is missing, the telegram button gets a check mark
+  member.add('@kanal:7102');
+  clear(); await cbq(f2, 'rc', MSG);
+  al = rcAlert(); assert.ok(al && !/Kanal/.test(al.params.text) && /My YouTube/.test(al.params.text), 'alert lists only the missing channel');
+  const mk = log.find((l) => l.method === 'editMessageReplyMarkup'); assert.ok(mk && mk.params.message_id === 55, 'buttons refreshed');
+  assert.ok(mk.params.reply_markup.inline_keyboard[0][0].text.startsWith('✅') && !mk.params.reply_markup.inline_keyboard[1][0].text.startsWith('✅'), 'done channel marked');
+  assert.equal(await stars(), 35);
+  // opens the YouTube link through the tracked redirect (the click is recorded by /go) -> reward
+  await db.recordRefClick(7102, yt.id);
+  clear(); await cbq(f2, 'rc', MSG);
+  const ed = log.find((l) => l.method === 'editMessageText' && l.params.message_id === 55); assert.ok(ed && /Rahmat/.test(ed.params.text), 'message edited to the thank-you text');
+  assert.ok(/Ref&lt;Inviter&gt;/.test(ed.params.text));
+  assert.equal(await stars(), 70, '+35 Stars'); assert.ok(sent(7100, /shartlarni bajardi/) && sent(7100, /70 ⭐/), 'inviter told with the new balance'); assert.ok(!(await pend(7102)));
+  // a double tap pays nothing more and still answers politely
+  clear(); await cbq(f2, 'rc', MSG); assert.equal(await stars(), 70); assert.ok(log.some((l) => l.method === 'editMessageText'), 'double tap shows the thank-you again');
+  clear(); await msg(f2, '/start'); assert.ok(!callbackOf(/sovg'a qiling/), 'no join message once done');
+
+  // (c) first visit: language first, the join message follows in the chosen language; it comes back on every /start while pending
+  const f3 = U(7103, 'Friend3', 'f3'); fresh.add(7103);
+  clear(); await msgRaw(f3, `/start ref_${rcode}`);
+  assert.ok(sent(7103, /Til|til/) && !callbackOf(/sovg'a qiling|gift/), 'language picker first, no join message yet');
+  clear(); await cbqRaw(f3, 'ls:en', { message_id: 9, chat: { id: 7103 }, text: 'x' });
+  const j3 = callbackOf(/gift/); assert.ok(j3 && j3.params.chat_id === 7103, 'join message in English after the pick'); assert.equal(buttons(j3).at(-1).text, '✅ Check');
+  clear(); await msgRaw(f3, '/start'); assert.ok(callbackOf(/gift/), 'shown again on the next /start');
+  clear(); await cbqRaw(f3, 'rc', { message_id: 10, chat: { id: 7103 }, text: 'x' });
+  al = rcAlert(); assert.ok(/Not done yet/.test(al.params.text), 'alert in English');
+
+  // (d) daily cap: stays pending (the friend is not bothered), pays on a later /start after the limit was lifted
+  await db.updateRefChannel(yt.id, { active: false }); member.add('@kanal:7104'); await db.setSetting('ref_daily_cap', 2);
+  const f4 = U(7104, 'Friend4', 'f4');
+  clear(); await msg(f4, `/start ref_${rcode}`);
+  assert.equal(await stars(), 70, 'capped: nothing paid'); assert.ok(await pend(7104), 'still pending'); assert.ok(!callbackOf(/sovg'a qiling/), 'no join message when only the cap blocks');
+  await db.setSetting('ref_daily_cap', 0);
+  clear(); await msg(f4, '/start'); assert.equal(await stars(), 105); assert.ok(sent(7104, /Rahmat/), 'friend thanked'); assert.ok(!(await pend(7104)));
+  // capped via the button: polite alert, still pending
+  await db.setSetting('ref_daily_cap', 3);
+  const f5 = U(7105, 'Friend5', 'f5'); member.add('@kanal:7105'); await msg(f5, `/start ref_${rcode}`);   // 3 rewards already today -> capped
+  assert.ok(await pend(7105)); clear(); await cbq(f5, 'rc', { message_id: 77, chat: { id: 7105 }, text: 'j' });
+  al = rcAlert(); assert.ok(al && /limit/.test(al.params.text), 'capped alert'); assert.ok(await pend(7105)); assert.equal(await stars(), 105);
+  await db.setSetting('ref_daily_cap', 0); await db.updateRefChannel(yt.id, { active: true });
+
+  // (e) profile + referral list: Stars wording, no percent, per-friend marks
+  clear(); await msg(inv, '/profile');
+  const pf = log.find((l) => l.method === 'sendMessage' && /Profil/.test(l.params.text || '')).params.text;
+  assert.ok(/35 ⭐<\/b>: u shu havola/.test(pf) && /✅ 3/.test(pf) && /⏳ 2/.test(pf) && /105 ⭐/.test(pf), 'profile: per-friend Stars, rewarded / pending, earned');
+  assert.ok(!/%/.test(pf) && !/eski bonus/.test(pf), 'no percent, no legacy line when there is none');
+  clear(); await cbq(inv, 'refs');
+  const rf = log.find((l) => l.method === 'editMessageText').params.text;
+  assert.ok(/Friend1.*✅ \+35 ⭐/.test(rf) && /Friend5.*⏳/.test(rf) && /Stars hisob: 105/.test(rf), 'referral list marks each friend');
+  clear(); await msg(inv, '/start'); assert.ok(/35 ⭐/.test(log.find((l) => /Salom/.test(l.params.text || ''))?.params.text), 'home text names the 35 Stars');
+  for (const l of ['en', 'ru']) { await db.setLang(7100, l); clear(); await msg(inv, '/profile'); assert.ok(!/undefined|NaN|%/.test(log.at(-1).params.text), l + ' profile clean'); }
+  await db.setLang(7100, 'uz');
+
+  // (f) admin: /refstars replaces /refpercent
+  clear(); await msg(admin, '/refstars 50'); assert.equal(core.refStars(), 50); assert.ok(sent(9001, /50 ⭐/));
+  clear(); await msg(admin, '/refstars 0'); assert.equal(core.refStars(), 50); assert.ok(sent(9001, /Format: \/refstars/));
+  clear(); await msg(admin, '/refstars 10001'); assert.equal(core.refStars(), 50);
+  clear(); await msg(admin, '/refstars abc'); assert.equal(core.refStars(), 50);
+  clear(); await msg(admin, '/refpercent 10'); assert.ok(sent(9001, /almashtirildi/) && sent(9001, /refstars/)); assert.equal(core.refStars(), 50);
+  clear(); await msg(admin, '/setref 10'); assert.ok(sent(9001, /almashtirildi/));
+  clear(); await msg(admin, '/stats'); assert.ok(sent(9001, /Referallar: \d+ \(✅ \d+ · ⏳ \d+\)/) && !sent(9001, /foiz/) && sent(9001, /\/refstars/), '/stats shows Stars stats and the new command');
+  clear(); await msg(admin, '/user 7100'); assert.ok(sent(9001, /105 ⭐/));
+  await msg(admin, '/refstars 35'); assert.equal(core.refStars(), 35);
+  await db.deleteRefChannel(tgc.id); await db.deleteRefChannel(yt.id); globalThis.__member = null;
+  ok('referral v2 in the bot: no-channel instant reward, join message + rc (alert lists missing, buttons refreshed, edit on success, double tap), language-first flow, daily cap, profile / list wording, /refstars');
 }
 
 // ---------- admin credits: only "karta" marks them as income ----------
