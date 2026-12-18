@@ -518,7 +518,9 @@ body.pfs .sheet{will-change:auto}   /* a transformed ancestor would make "fixed"
 /* ======================= catalog sections: Plaginlar / Dasturlar / AI obunalar ======================= */
 .cathead{position:relative;z-index:2;padding:16px 16px 12px}
 /* the tabs live outside <main> (z-index above the BotFX curtain): a second tap during a transition can queue; the host itself never eats taps */
-.sectabs-host{position:-webkit-sticky;position:sticky;top:var(--hdr-h,64px);z-index:31;padding:0 16px 6px;pointer-events:none}
+.sectabs-host{position:-webkit-sticky;position:sticky;top:var(--hdr-h,64px);z-index:31;padding:6px 16px 10px;margin-top:-6px;pointer-events:none;
+  background:var(--yellow);box-shadow:0 8px 10px -8px rgba(13,13,13,.25)}   /* a solid band: cards never show through or around the pinned tabs */
+.sectabs-host .sectabs{background:linear-gradient(180deg,#fff,#FFF6DC)}
 .sectabs{--i:0;--acc:#92F2FE;position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:4px;border:2px solid var(--ink);border-radius:20px;pointer-events:auto;
   background:linear-gradient(180deg,rgba(255,255,255,.84),rgba(255,255,255,.58));-webkit-backdrop-filter:blur(22px) saturate(170%);backdrop-filter:blur(22px) saturate(170%);
   box-shadow:3px 3px 0 var(--ink),inset 0 1.5px 0 rgba(255,255,255,.95),inset 0 -1px 0 rgba(255,255,255,.4)}
