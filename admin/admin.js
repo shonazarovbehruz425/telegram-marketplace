@@ -32,7 +32,7 @@ const method = (m) => { const x = METHOD[m] || ['card', m]; return `<span class=
 const money = (o) => (o.currency === 'XTR' ? `⭐ ${fmt(o.amount)}` : `${fmt(o.amount)} so'm`);
 const fullName = (r) => `${clean(r.first_name)} ${clean(r.last_name)}`.trim() || 'Nomsiz';
 const initials = (r) => (fullName(r).match(/[\p{L}\p{N}]/gu) || ['?']).slice(0, 2).join('');
-const avatar = (r, cls = '') => `<span class="av ${cls}" style="background:hsl(${(Number(r.telegram_id ?? r.user_id ?? 0) * 47) % 360} 55% 45%)">${esc(initials(r))}</span>`;
+const avatar = (r, cls = '') => `<span class="av ${cls}" style="background:hsl(${(Number(r.telegram_id ?? r.user_id ?? 0) * 47) % 360} 48% 36%)">${esc(initials(r))}</span>`;
 const who = (r) => `<div class="who">${avatar({ ...r, telegram_id: r.telegram_id ?? r.user_id })}<div><b>${esc(fullName(r))}</b><span>${r.username ? '@' + esc(r.username) : 'ID ' + (r.telegram_id ?? r.user_id)}</span></div></div>`;
 
 const TITLES = {
@@ -244,7 +244,7 @@ async function dash(el) {
       ${kpi('star', 'warn', 'Stars hisoblar', s.star_wallets || 0, "mijozlar hisobidagi ⭐ jami", null, '')}
       ${kpi('star', 'acc', "Stars to'ldirishlar", s.star_topups || 0, `${fmt(s.star_topup_n || 0)} ta to'ldirish`, null, '')}
     </div>
-    <div class="grid cols-2" style="margin-bottom:16px">${stockCard(s.lowStock || [])}${sectionsCard(s.sections)}</div>
+    ${(s.lowStock || []).length ? `<div class="grid cols-2" style="margin-bottom:16px">${stockCard(s.lowStock)}${sectionsCard(s.sections)}</div>` : `<div style="margin-bottom:16px">${sectionsCard(s.sections, true)}</div>`}
     <div class="grid cols-2" style="margin-bottom:16px">
       <div class="card"><div class="card-h"><h3>So'nggi 30 kun</h3><div class="seg" id="seg">${Object.entries(METRIC).map(([k, v]) => `<button data-seg="${k}">${v[0]}</button>`).join('')}</div></div>
         <div class="total-line" id="chartTotal"></div><div class="chart" id="chart"></div></div>
@@ -265,14 +265,14 @@ function stockCard(low) {
     ${low.length ? low.map((x) => `<div class="lowrow"><span class="chip-ic ${x.available ? 'warn' : 'bad'}">${ic('alert')}</span><div class="t"><b>${esc(x.name)}</b><span>${x.available ? `Faqat <i class="warn">${x.available} ta</i> qoldi` : '<i class="bad">Tugagan</i>: mijozlar sotib ola olmaydi'}</span></div><button class="btn sm ${x.available ? '' : 'primary'}" data-stock="${esc(x.id)}">${ic('layers')}Zaxira</button></div>`).join('')
       : emptyState('Zaxira yetarli', "Akkaunt, havola va kalit mahsulotlarida 2 tadan ko'p element bor")}</div>`;
 }
-function sectionsCard(sec) {
+function sectionsCard(sec, stockOk = false) {
   sec = sec || {};
-  return `<div class="card"><div class="card-h"><h3>Sotuvdagi mahsulotlar</h3><span class="muted">bo'limlar bo'yicha</span></div><div class="secs">${Object.entries(SECTIONS).map(([k, v]) => `<button class="sec-t ${v.tone}" data-gosec="${k}">${ic(v.icon)}<b>${fmt(sec[k] || 0)}</b><span>${v.label}</span></button>`).join('')}</div></div>`;
+  return `<div class="card${stockOk ? ' secs-wide' : ''}"><div class="card-h"><h3>Sotuvdagi mahsulotlar</h3>${stockOk ? `<span class="tag ok" title="Akkaunt, havola va kalit mahsulotlarida 2 tadan ko'p element bor">${ic('check')}Zaxira yetarli</span>` : '<span class="muted">bo\'limlar bo\'yicha</span>'}</div><div class="secs">${Object.entries(SECTIONS).map(([k, v]) => `<button class="sec-t ${v.tone}" data-gosec="${k}">${ic(v.icon)}<b>${fmt(sec[k] || 0)}</b><span>${v.label}</span></button>`).join('')}</div></div>`;
 }
 function pendingRow(o) {
   return `<div class="pend"><div class="th" data-receipt="${o.id}">${o.has_receipt ? `<img loading="lazy" data-fb="1" alt="" src="${BASE}/api/receipt/${o.id}">` : ic('image')}</div>
     <div class="t"><b>${esc(fullName(o))}</b><span>${esc(o.product_name)} · ${money(o)} · ${ago(o.created_at)}</span></div>
-    <div class="act"><button class="btn sm good" title="Tasdiqlash" data-oact="approve:${o.id}">${ic('check')}</button><button class="btn sm danger" title="Rad etish" data-oact="reject:${o.id}">${ic('x')}</button></div></div>`;
+    <div class="act"><button class="btn sm good" title="Tasdiqlash" data-oact="approve:${o.id}">${ic('check')}<span>Tasdiqlash</span></button><button class="btn sm danger" title="Rad etish" data-oact="reject:${o.id}">${ic('x')}<span>Rad</span></button></div></div>`;
 }
 
 // ---------- users ----------
@@ -284,7 +284,7 @@ async function users(el) {
   const { q, page } = st.users;
   const d = await api(`/users?q=${encodeURIComponent(q)}&page=${page}`);
   el.innerHTML = `<div class="toolbar"><label class="gsearch grow" style="width:auto">${ic('search')}<input id="uq" placeholder="Ism, @username, telefon yoki ID" value="${esc(q)}" autocomplete="off"></label><span class="muted">${fmt(d.total)} ta mijoz</span></div>
-    <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Mijoz</th><th>Telefon</th><th class="num">Balans (so'm)</th><th class="num">Stars hisob</th><th class="num">Xaridlar</th><th class="num">Referal</th><th>Qo'shildi</th></tr></thead><tbody>
+    <div class="tbl t-users"><div class="tbl-scroll"><table><thead><tr><th>Mijoz</th><th>Telefon</th><th class="num">Balans (so'm)</th><th class="num">Stars hisob</th><th class="num">Xaridlar</th><th class="num">Referal</th><th>Qo'shildi</th></tr></thead><tbody>
     ${d.rows.map((r) => `<tr class="click" data-open-user="${r.telegram_id}"><td>${who(r)}</td><td>${r.phone ? `${esc(r.phone)} ${r.phone_verified ? `<span class="ok" title="Tasdiqlangan">${ic('check')}</span>` : ''}` : '<span class="dim">—</span>'}</td><td class="num"><b>${fmt(r.balance_uzs)}</b>${srcChips(r.src?.uzs)}</td><td class="num">${r.balance_stars ? `<b class="starv">⭐ ${fmt(r.balance_stars)}</b>${srcChips(r.src?.stars)}` : '<span class="dim">0</span>'}</td><td class="num">${r.purchases_count}</td><td class="num">${refCell(r)}</td><td class="muted">${ago(epoch(r.created_at))} ${r.is_blocked ? '<span class="tag bad">blok</span>' : ''}${r.is_admin ? '<span class="tag acc">admin</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="7">${emptyState('Mijoz topilmadi', "Boshqa so'z bilan urinib ko'ring")}</td></tr>`}
     </tbody></table></div></div>${pager(d.page, d.total, d.per, 'users')}`;
   const inp = $('#uq');
@@ -434,12 +434,12 @@ async function sendDm(form) {
 
 // ---------- orders ----------
 function ordersTable(rows) {
-  return `<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>To'lov ID</th><th>Mijoz</th><th>Mahsulot</th><th>Usul</th><th class="num">Summa</th><th>Holat</th><th>Vaqt</th><th></th></tr></thead><tbody>
+  return `<div class="tbl t-orders"><div class="tbl-scroll"><table><thead><tr><th>To'lov ID</th><th>Mijoz</th><th>Mahsulot</th><th>Usul</th><th class="num">Summa</th><th>Holat</th><th>Vaqt</th><th class="act-col">Amallar</th></tr></thead><tbody>
   ${rows.map((o) => `<tr><td>${pid(o)}</td><td class="click" data-open-user="${o.user_id}">${who(o)}</td><td>${esc(o.product_name)}</td><td>${method(o.method)}</td><td class="num"><b>${money(o)}</b></td><td>${pill(o.status)}${undeliv(o)}</td><td class="muted" title="${dt(o.paid_at || o.created_at)}">${ago(o.paid_at || o.created_at)}</td>
-  <td><div class="row-act">${o.has_receipt ? `<button class="btn sm" data-receipt="${o.id}" title="Chekni ko'rish">${ic('image')}Chek</button>` : ''}
-  ${o.status === 'review' ? `<button class="btn sm good" data-oact="approve:${o.id}" title="Tasdiqlash">${ic('check')}</button><button class="btn sm danger" data-oact="reject:${o.id}" title="Rad etish">${ic('x')}</button>` : ''}
-  ${o.status === 'paid' ? `<button class="icon-btn sm${o.delivered === false ? ' alert' : ''}" data-oact="redeliver:${o.id}" title="${o.delivered === false ? 'Yuborilmadi: qayta yuborish' : 'Qayta yuborish'}">${ic('send')}</button>` : ''}
-  ${o.status === 'paid' && o.method === 'stars' ? `<button class="icon-btn sm" data-oact="refund:${o.id}" title="Stars qaytarish">${ic('undo')}</button>` : ''}</div></td></tr>`).join('') || `<tr><td colspan="8">${emptyState("Buyurtma yo'q")}</td></tr>`}
+  <td class="act-col"><div class="row-act">${o.has_receipt ? `<button class="btn sm" data-receipt="${o.id}" title="Chekni ko'rish">${ic('image')}Chek</button>` : ''}
+  ${o.status === 'review' ? `<button class="btn sm good" data-oact="approve:${o.id}">${ic('check')}Tasdiqlash</button><button class="btn sm danger" data-oact="reject:${o.id}">${ic('x')}Rad etish</button>` : ''}
+  ${o.status === 'paid' ? `<button class="btn sm${o.delivered === false ? ' warnb' : ''}" data-oact="redeliver:${o.id}" title="Mahsulotni mijozga qayta yuborish">${ic('send')}${o.delivered === false ? 'Yuborish' : 'Qayta yuborish'}</button>` : ''}
+  ${o.status === 'paid' && o.method === 'stars' ? `<button class="btn sm ghost" data-oact="refund:${o.id}" title="Stars qaytarish">${ic('undo')}Qaytarish</button>` : ''}</div></td></tr>`).join('') || `<tr><td colspan="8">${emptyState("Buyurtma yo'q")}</td></tr>`}
   </tbody></table></div></div>`;
 }
 async function orders(el) {
@@ -597,10 +597,10 @@ async function payments(el) {
   const d = await api(`/payments?type=${encodeURIComponent(type)}&cur=${cur}&q=${encodeURIComponent(q)}&page=${page}`);
   const s = d.sum;
   el.innerHTML = `<div class="toolbar"><label class="gsearch grow" style="width:auto">${ic('search')}<input id="pq" placeholder="Mijoz, @username, ID yoki to'lov ID (P-XXXXXXXX)" value="${esc(q)}" autocomplete="off"></label><span class="muted">${fmt(d.total)} ta yozuv</span></div>
-    <div class="toolbar"><div class="chips">${PAY_TYPES.map(([k, l]) => `<button data-ptype="${k}" class="${k === type ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <div class="chips" style="margin-left:auto">${[['', 'Hammasi'], ['UZS', "So'm"], ['XTR', '⭐ Stars']].map(([k, l]) => `<button data-pcur="${k}" class="${k === cur ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="toolbar fgroups"><div class="fgroup"><span class="flabel">Turi</span><div class="chips">${PAY_TYPES.map(([k, l]) => `<button data-ptype="${k}" class="${k === type ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="fgroup"><span class="flabel">Valyuta</span><div class="seg">${[['', 'Hammasi'], ['UZS', "So'm"], ['XTR', '⭐ Stars']].map(([k, l]) => `<button data-pcur="${k}" class="${k === cur ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
     <div class="pay-sum"><div class="card"><span>Xaridlar (so'm)</span><b>${fmt(s.uzs_sales)}</b></div><div class="card"><span>Xaridlar (⭐)</span><b>⭐ ${fmt(s.stars_sales)}</b></div><div class="card"><span>Stars to'ldirishlar</span><b>⭐ ${fmt(s.topups)}</b></div></div>
-    <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Vaqt</th><th>Mijoz</th><th>Turi</th><th>Tavsif</th><th class="num">Summa</th><th>Holat</th></tr></thead><tbody>
+    <div class="tbl t-pay"><div class="tbl-scroll"><table><thead><tr><th>Vaqt</th><th>Mijoz</th><th>Turi</th><th>Tavsif</th><th class="num">Summa</th><th>Holat</th></tr></thead><tbody>
     ${d.rows.map(payRow).join('') || `<tr><td colspan="6">${emptyState("To'lov topilmadi", "Filtrni o'zgartiring")}</td></tr>`}</tbody></table></div></div>${pager(d.page, d.total, d.per, 'payments')}`;
   const inp = $('#pq');
   inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.payments = { ...st.payments, q: inp.value.trim(), page: 1 }; show('payments').then(() => { const n = $('#pq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });

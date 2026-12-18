@@ -640,3 +640,84 @@ select.btn{width:auto}
 .ck-url{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--line);border-radius:11px;background:var(--elev);margin-bottom:6px}
 .ck-url span{min-width:100px;font-size:12.5px}.ck-url code{flex:1;min-width:0;word-break:break-all;font-size:12.5px}
 @media(max-width:700px){.ck-stats{grid-template-columns:repeat(2,1fr)}}
+
+/* =====================================================================
+   Design pass: consistent buttons, clearer actions, balanced grids
+   ===================================================================== */
+/* buttons: one height scale (36 / 30), icon + label aligned, clear focus */
+.btn{min-height:36px;line-height:1.2;white-space:nowrap}
+.btn.sm{min-height:30px;padding:5px 11px;gap:6px}
+.btn .ic{width:16px;height:16px;flex:none}.btn.sm .ic{width:14px;height:14px}
+.btn:focus-visible,.icon-btn:focus-visible,.chips button:focus-visible,.seg button:focus-visible,#nav button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.btn.ghost{border-color:var(--line);color:var(--mut)}.btn.ghost:hover{color:var(--txt);background:var(--elev)}
+.btn.warnb{background:var(--warn-bg);color:var(--warn);border-color:transparent}.btn.warnb:hover{background:var(--warn);color:#2a1a00}
+.btn.good,.btn.danger{font-weight:700}
+.row-act{gap:6px;align-items:center;flex-wrap:nowrap}
+
+/* tags: icon inside */
+.tag .ic{width:12px;height:12px;vertical-align:-2px;margin-right:3px}
+
+/* avatars: readable initials on every hue */
+.av{text-shadow:0 1px 2px rgba(0,0,0,.35);letter-spacing:.02em}
+
+/* KPI grid: 5 per row on wide screens (10 cards = two full rows), numbers never overflow */
+@media(min-width:1100px){.grid.kpis{grid-template-columns:repeat(5,minmax(0,1fr))}}
+.kpi b{font-size:clamp(20px,1.75vw,28px);white-space:nowrap}
+.kpi{min-width:0}
+
+/* sections card full width when stock is fine */
+.secs-wide .secs{grid-template-columns:repeat(3,minmax(0,1fr))}
+
+/* dashboard: pending receipts - labelled actions */
+.pend .act .btn{min-height:32px}
+@media(max-width:1300px){.pend .act .btn span{display:none}}
+
+/* filter groups with labels (payments) */
+.fgroups{flex-wrap:wrap;gap:12px 22px}
+.fgroup{display:flex;align-items:center;gap:10px;min-width:0}
+.flabel{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.fgroup .chips{flex-wrap:wrap}
+
+/* tables: the actions column is always visible (sticky right) */
+.tbl th.act-col{text-align:right}
+@media(min-width:761px){
+  .tbl td.act-col,.tbl th.act-col{position:sticky;right:0;z-index:1;background:var(--surface)}
+  .tbl th.act-col{background:var(--bg2)}
+  .tbl td.act-col{box-shadow:-14px 0 14px -14px rgba(0,0,0,.55)}
+  .tbl tr:hover td.act-col{background:var(--elev)}
+  .t-orders td,.t-orders th{padding-left:12px;padding-right:12px}
+}
+
+/* ---------- phone ---------- */
+@media(max-width:760px){
+  /* order cards: actions as a full-width bar at the bottom */
+  .t-orders td.act-col{grid-column:1/-1;margin-top:2px;padding-top:10px!important;border-top:1px dashed var(--line)!important}
+  .t-orders td.act-col::before{display:none}
+  .t-orders td.act-col .row-act{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:8px;width:100%}
+  .t-orders td.act-col .btn{width:100%;min-height:40px;font-size:13px}
+  .t-orders td.act-col .row-act:empty{display:none}
+  .t-orders td.act-col:has(.row-act:empty){display:none}
+  /* customer cards: name on top, the numbers in three compact columns */
+  .t-users tbody tr{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px}
+  .t-users td:nth-child(2){grid-column:1/-1}
+  .t-users td::before{font-size:9.5px}
+  .t-pay tbody tr{grid-template-columns:repeat(2,minmax(0,1fr))}
+  /* bigger touch targets */
+  .btn.sm{min-height:36px;padding:7px 12px}
+  .icon-btn.sm{width:36px;height:36px}
+  .chips button{padding:8px 13px}
+  .fgroup{width:100%;flex-wrap:wrap}.fgroup .chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .secs-wide .secs{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+/* orders: status pills stack, product names wrap -> the table fits next to the actions column */
+@media(min-width:761px){
+  .t-orders td:nth-child(6){white-space:normal;min-width:110px;max-width:130px;line-height:1.9}
+  .t-orders td:nth-child(3){white-space:normal;min-width:110px;max-width:170px}
+  .t-orders td:nth-child(7){white-space:nowrap}
+  .t-orders .who div span{max-width:120px;overflow:hidden;text-overflow:ellipsis;display:block}
+}
+/* sparkline never covers the "7 kun" line: it sits under the text */
+.kpi small{position:relative;z-index:1}
+.spark{z-index:0}
+@media(max-width:760px){.spark{width:40%;height:34px;opacity:.55}}
+@media(min-width:1100px){.spark{width:42%;height:40px;opacity:.7}}
