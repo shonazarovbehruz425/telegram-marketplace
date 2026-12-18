@@ -475,7 +475,7 @@ async function redeemPromo(form) {
 
 // ---------- payment history (profile) ----------
 const H_TONE = { paid: 'ok', pending: 'wait', awaiting_receipt: 'wait', review: 'wait', rejected: 'bad', cancelled: 'bad', refunded: 'bad' };
-const H_METHOD = (h) => (h.sub === 'stars' ? _t('m_stars') : h.sub === 'card' ? _t('m_card') : h.sub === 'balance' ? (h.currency === 'XTR' ? _t('m_wallet') : _t('m_balance')) : h.sub);
+const H_METHOD = (h) => (h.sub === 'stars' ? _t('m_stars') : h.sub === 'card' ? _t('m_card') : h.sub === 'click' ? 'Click' : h.sub === 'balance' ? (h.currency === 'XTR' ? _t('m_wallet') : _t('m_balance')) : h.sub);
 const H_TX_EM = { topup: '⭐', referral: '🤝', refund: '↩️', admin: '🛠', promo: 'GIFT' };
 const histDate = (ts) => { const d = new Date(ts * 1000); const p2 = (n) => String(n).padStart(2, '0'); return `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
 const histAmt = (cur, n) => (cur === 'XTR' ? `${STAR} ${fmt(Math.abs(n))}` : `${fmt(Math.abs(n))} ${_t('uzs')}`);
@@ -1043,6 +1043,7 @@ function openPay(p) {
     <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_stars')}</b><small>${paidMsg(p, 'pay_stars_s')}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>
     ${canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_s', fmt(state.me.stars))}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : `<button class="pay-opt wal off" data-topup="${p.price_stars - (state.me.stars || 0)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_off', fmt(p.price_stars), fmt(state.me.stars || 0), fmt(p.price_stars - (state.me.stars || 0)))}</small></div><span class="amt tnum">+</span></button>`}
     ${canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} ${_t('pay_bal')}</b><small>${_t('pay_bal_s', fmt(state.me.balance))}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
+    ${state.payments.click ? `<button class="pay-opt click" data-pay="click" data-id="${esc(p.id)}"><div><b><i class="click-dot"></i>${_t('pay_click')}</b><small>${_t('pay_click_s')}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     ${state.payments.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} ${_t('pay_card')}</b><small>${_t('pay_card_s')}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
     <button class="btn-glass btn-block" data-payclose>${_t('close')}</button>`;
   showAnimated($('#pay'));
@@ -1179,6 +1180,27 @@ async function payTopup(n, btn) {
     });
   } catch (e) { fail(_t('tp_open_fail', e.message || e, n)); }
 }
+// Click: the order is created here, my.click.uz opens outside; CLICK confirms to our server and the product arrives (bot chat + Xaridlarim)
+async function payClick(p, btn) {
+  track('pay_opt', 'click');
+  btn.disabled = true;
+  let r;
+  try { r = await api('/api/buy/click', { id: p.id }); } catch (e) { return payFail(e, btn); }
+  const open = () => { if (tg?.openLink) tg.openLink(r.url); else window.open(r.url, '_blank'); };
+  open();
+  $('#payCard').innerHTML = `<h3><i class="click-dot"></i>${_t('click_open_t')}</h3>
+    <div class="panel glass"><p>${_t('click_open_p', fmt(r.amount), esc(r.publicId))}</p></div>
+    <p class="note click-wait"><span class="spin-dot"></span>${_t('click_wait')}</p>
+    <button class="btn-ink btn-block" data-clickre>${_t('click_again')}</button>
+    <button class="btn-glass btn-block" data-payclose>${_t('close')}</button>`;
+  $('#payCard').querySelector('[data-clickre]').addEventListener('click', open);
+  const prev = state.products.find((q) => q.id === p.id)?.orderId || null;
+  // the customer pays in another window: look for the purchase for a few minutes (the 5 s background refresh keeps going after that)
+  for (let i = 0; i < 6; i++) {
+    if (await waitOwned(p.id, prev)) { closePay(); toast(_t('click_paid')); return; }
+    if ($('#pay').hidden) return;
+  }
+}
 async function payCard(p, btn) {
   track('pay_opt', 'card');
   btn.disabled = true;
@@ -1201,7 +1223,7 @@ document.addEventListener('click', async (e) => {
   const t = e.target; let x;
   if ((x = t.closest('[data-pay]'))) {
     const p = state.products.find((q) => q.id === x.dataset.id); if (!p) return;
-    return ({ stars: payStars, wallet: payWallet, balance: payBalance, card: payCard }[x.dataset.pay])(p, x);
+    return ({ stars: payStars, wallet: payWallet, balance: payBalance, card: payCard, click: payClick }[x.dataset.pay])(p, x);
   }
   if ((x = t.closest('[data-sec]'))) { if (x.dataset.sec === state.sec) window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' }); else switchSection(x.dataset.sec); return; }
   if ((x = t.closest('[data-gosec]'))) { switchSection(x.dataset.gosec); return; }

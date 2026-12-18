@@ -6,6 +6,7 @@ import { FORMATS, guessFormat } from './format.mjs';
 
 import { esc, fmt } from './util.mjs';
 import { tr } from './i18n.mjs';
+import { createClick } from './click.mjs';
 import { isSection, SECTION_DELIVERIES, isStockDelivery, isRepeatable } from './sections.mjs';
 export { esc, fmt };
 const DOC_LIMIT = 49 * 1024 * 1024;
@@ -16,7 +17,7 @@ export const STOCK_TTL_SEC = 30 * 60;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const soldOutError = () => Object.assign(new Error('sold out'), { code: 'SOLD_OUT' });
 
-export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
+export function createCore({ db, tg, env, root, r2 = null, storage = null, clickFetch }) {
   const catalog = JSON.parse(fs.readFileSync(path.join(root, 'catalog.json'), 'utf8')).products;
   const byId = new Map(catalog.map((p) => [p.id, p]));
   const init = () => db.seedProducts(catalog);
@@ -206,6 +207,21 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
       return open;
     }
     const id = await db.createOrder(userId, productId, 'stars', p.price_stars, 'XTR', 'pending');
+    if (stocked && !(await hold(id, productId))) { await db.dropOrder(id); throw soldOutError(); }
+    return db.getOrder(id);
+  });
+
+  // Click: an order in so'm waiting for the my.click.uz payment (reused while the customer comes back to the same product at the same price)
+  const clickOrderFor = (userId, productId) => serial(`ord:${userId}`, async () => {
+    const p = product(productId);
+    const stocked = p.stockBased && p.stockMode === 'unique';
+    const open = await db.openClickOrder(userId, productId);
+    if (open && open.amount === p.price_uzs) {
+      if (stocked && !(await hold(open.id, productId))) throw soldOutError();
+      await db.renewOrder(open.id);
+      return open;
+    }
+    const id = await db.createOrder(userId, productId, 'click', p.price_uzs, 'UZS', 'pending');
     if (stocked && !(await hold(id, productId))) { await db.dropOrder(id); throw soldOutError(); }
     return db.getOrder(id);
   });
@@ -616,6 +632,10 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
       if (e?.code === 'NO_STOCK') await onNoStock(orderId, chargeId).catch((err) => console.error('[no-stock]', err.message));
       throw e;
     }
+    return finishPaid(orderId, r);
+  }
+  // after markPaid: bookkeeping + delivery (Click marks the order paid inside its callback and runs this in the background)
+  async function finishPaid(orderId, r) {
     if (r.transitioned) await afterPaid(r);
     const fresh = await db.getOrder(orderId);
     // one delivery per order: a double click on "approve" (or two callbacks) must not send the same credentials twice
@@ -648,10 +668,15 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     return fresh;
   }
 
-  return {
+  // the bot's @username (Click's return link), asked once
+  let botUser = null;
+  const botName = async () => { if (botUser === null) { try { botUser = (await tg.call('getMe'))?.username || ''; } catch { return ''; } } return botUser; };
+  const api = {
     catalog, init, product, products, allProducts, listedProducts, coverUpload, stockSummary, canPay, STOCK_TTL_SEC, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
     refStars, refDailyCap, refChannels, refStatus, checkReferral, verifyTelegramChannel, trackedUrl, verifyGo,
-    redeemPromo, starsOrderFor, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
+    redeemPromo, starsOrderFor, clickOrderFor, finishPaid, serial, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
     onDuplicateOwned, notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, sweepReferrals, startSweeper, ORDER_TTL_SEC, langOf,
   };
+  api.click = createClick({ env, db, core: api, botUsername: botName, ...(clickFetch ? { fetchImpl: clickFetch } : {}) });
+  return api;
 }

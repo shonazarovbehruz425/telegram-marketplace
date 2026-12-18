@@ -105,6 +105,7 @@ export function createBot({ db, tg, core, env }) {
     const u = await db.getUser(userId);
     if (u && u.balance_stars >= p.price_stars) rows.push([{ text: t.btn_buy_wallet(p.price_stars, u.balance_stars), callback_data: `bw:${p.id}`, style: 'success' }]);
     if (u && u.balance_uzs >= p.price_uzs) rows.push([{ text: t.btn_buy_balance(p.price_uzs), callback_data: `bb:${p.id}`, style: 'success' }]);
+    if (core.click.enabled()) rows.push([{ text: t.btn_buy_click(p.price_uzs), callback_data: `bk:${p.id}`, style: 'success' }]);
     if (core.cardText()) rows.push([{ text: t.btn_buy_card(p.price_uzs), callback_data: `bc:${p.id}`, style: 'success' }]);
     return rows;
   }
@@ -926,6 +927,19 @@ export function createBot({ db, tg, core, env }) {
         await answer(cb.id, t.a_paid_balance);
         await core.finishBalancePurchase(r);
         return core.notifyAdmins(`💰 <b>Yangi sotuv (balans)</b> · <code>${r.order.public_id}</code>\n${esc(p.name)} · ${fmt(p.price_uzs)} so'm\n👤 ${esc(cb.from.first_name)} (<code>${uid}</code>)`);
+      });
+    }
+    if (kind === 'bk') {   // Click: create (or reuse) the so'm order, then a URL button to my.click.uz
+      const p = core.product(arg);
+      if (!p?.purchasable) return answer(cb.id, t.product_gone_short, true);
+      if (!core.click.enabled()) return answer(cb.id, t.click_off, true);
+      return serial(`${uid}:${p.id}`, async () => {
+        if (await core.owns(uid, p.id)) return answer(cb.id, t.a_owned, true);
+        let order;
+        try { order = await orderFreeingOwnHold(uid, p, () => core.clickOrderFor(uid, p.id)); }
+        catch (e) { if (e?.code === 'SOLD_OUT') return answer(cb.id, t.a_soldout, true); throw e; }
+        await answer(cb.id);
+        return send(chat, t.click_instr(p.name, p.section === 'ai' ? '' : p.version, order.amount, order.public_id, t.ttl), { reply_markup: { inline_keyboard: [[{ text: t.btn_click_pay(order.amount), url: await core.click.payUrl(order) }], backRow(`p:${p.id}`, t)] } });
       });
     }
     if (kind === 'bc') {

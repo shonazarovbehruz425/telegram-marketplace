@@ -258,7 +258,7 @@ assert.equal((await call('/settings', { card_text: 'Karta: 8600', referral_perce
 assert.equal(db.getSetting('card_text'), 'Karta: 8600');
 assert.equal(db.getSetting('referral_percent'), null, 'the old referral percent is ignored (Stars per friend replaced it)');
 assert.equal((await call('/settings', { card_text: '', referral_percent: 99 })).status, 200, 'an old client that still sends referral_percent is not an error');
-assert.deepEqual((await call('/settings')).body, { card_text: '' });
+{ const st = (await call('/settings')).body; assert.equal(st.card_text, ''); assert.equal(st.click.enabled, false); assert.equal(st.click.prepareUrl, 'https://shop.example.test/click/prepare'); assert.ok(!JSON.stringify(st).includes('referral_percent')); }
 ok('products and settings validation');
 
 // dashboard + broadcast

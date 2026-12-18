@@ -71,6 +71,19 @@ export async function createDb(conn, opts = {}) {
   // transaction (after a per-customer+product advisory lock) a purchase of the same product from the same wallet (currency) within
   // REBUY_GUARD_SEC is the same tap.
   const REBUY_GUARD_SEC = 5;
+  // the body of markPaid, inside a caller's transaction (st.stocked tells the caller to refresh the stock counters)
+  async function paidInTx(q, id, chargeId, st) {
+    const r = await q(`UPDATE orders SET status = 'paid', paid_at = now(), charge_id = COALESCE($2, charge_id) WHERE id = $1 AND status <> 'paid' RETURNING *`, [id, chargeId || null]);
+    if (!r.length) return { transitioned: false, bonus: 0, referrerId: null };
+    if (needsStock(cache.products.get(r[0].product_id))) {
+      st.stocked = true;
+      if (!(await takeStock(q, id, r[0].product_id))) throw noStock();
+    }
+    const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [id]))[0].b) || 0;
+    const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [r[0].user_id]))[0].referred_by : null;
+    if (r[0].method !== 'grant') await q(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'paid', $2)`, [r[0].user_id, r[0].product_id]);
+    return { transitioned: true, bonus, referrerId, order: r[0] };
+  }
   const duplicateTap = () => Object.assign(new Error('duplicate purchase'), { code: 'DUPLICATE' });
   async function guardRebuy(q, userId, productId, currency) {
     await q('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rebuy:${userId}:${productId}`]);
@@ -161,7 +174,7 @@ export async function createDb(conn, opts = {}) {
     await query('DROP VIEW IF EXISTS revenue_events');
     await query(`CREATE VIEW revenue_events AS
       SELECT paid_at AS ts, (CASE WHEN currency = 'UZS' THEN amount ELSE 0 END)::bigint AS uzs, (CASE WHEN currency = 'XTR' THEN amount ELSE 0 END)::bigint AS stars
-        FROM orders WHERE status = 'paid' AND method IN ('stars', 'card')
+        FROM orders WHERE status = 'paid' AND method IN ('stars', 'card', 'click')
       UNION ALL
       SELECT created_at, (CASE WHEN currency = 'UZS' THEN delta ELSE 0 END)::bigint, (CASE WHEN currency = 'XTR' THEN delta ELSE 0 END)::bigint
         FROM balance_tx WHERE delta > 0 AND type IN ('admin', 'topup') AND (paid_real OR charge_id IS NOT NULL)
@@ -265,6 +278,27 @@ export async function createDb(conn, opts = {}) {
         ON CONFLICT DO NOTHING`);
       await query(`INSERT INTO settings (k, v) VALUES ('pv_backfill', '1') ON CONFLICT (k) DO NOTHING`);
     }
+    // ---- Click payments: the 'click' order method + one row per Click transaction ----
+    await query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orders_method_check' AND pg_get_constraintdef(oid) LIKE '%click%') THEN
+        ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_method_check;
+        ALTER TABLE orders ADD CONSTRAINT orders_method_check CHECK (method IN ('stars','card','balance','grant','click'));
+      END IF;
+    END $$`);
+    await query(`CREATE TABLE IF NOT EXISTS click_transactions (
+      id              BIGSERIAL PRIMARY KEY,
+      click_trans_id  BIGINT NOT NULL UNIQUE,
+      click_paydoc_id BIGINT,
+      order_id        BIGINT NOT NULL REFERENCES orders(id),
+      amount          BIGINT NOT NULL,
+      status          TEXT NOT NULL DEFAULT 'prepared' CHECK (status IN ('prepared','completed','cancelled')),
+      note            TEXT,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+      completed_at    TIMESTAMPTZ
+    )`);
+    await query('CREATE INDEX IF NOT EXISTS click_tx_order_idx ON click_transactions (order_id)');
+    await query('ALTER TABLE click_transactions ADD COLUMN IF NOT EXISTS followup TEXT');      // deliver | delivering | undo | undoing | done | manual
+    await query('ALTER TABLE click_transactions ADD COLUMN IF NOT EXISTS followup_at TIMESTAMPTZ');
     await query(`INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING`);
     await query(`CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
@@ -907,6 +941,45 @@ export async function createDb(conn, opts = {}) {
     },
     userPaid: (u) => query(`SELECT * FROM orders WHERE user_id = $1 AND status = 'paid' ORDER BY paid_at DESC`, [u]),
     latestAwaiting: async (u) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND status = 'awaiting_receipt' ORDER BY id DESC LIMIT 1`, [u]))[0] || null,
+    openClickOrder: async (u, p) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND product_id = $2 AND method = 'click' AND status = 'pending' ORDER BY id DESC LIMIT 1`, [u, p]))[0] || null,
+    // ---- Click transactions ----
+    // Prepare: one row per click_trans_id (a repeated Prepare returns the same row)
+    async clickPrepare(clickTransId, paydocId, orderId, amount) {
+      const r = await query(`INSERT INTO click_transactions (click_trans_id, click_paydoc_id, order_id, amount) VALUES ($1, $2, $3, $4)
+        ON CONFLICT (click_trans_id) DO UPDATE SET click_trans_id = EXCLUDED.click_trans_id RETURNING *`, [clickTransId, paydocId, orderId, amount]);
+      return r[0];
+    },
+    clickTx: async (id) => (await query('SELECT * FROM click_transactions WHERE id = $1', [id]))[0] || null,
+    // prepared -> completed | cancelled, exactly once; returns the row when THIS call changed it
+    async clickFinish(id, status, note = null) {
+      return (await query(`UPDATE click_transactions SET status = $2, note = COALESCE($3, note), completed_at = now() WHERE id = $1 AND status = 'prepared' RETURNING *`, [id, status, note]))[0] || null;
+    },
+    async clickStats() {
+      const r = (await query(`SELECT count(*) FILTER (WHERE status = 'completed') AS paid, COALESCE(sum(amount) FILTER (WHERE status = 'completed'), 0) AS uzs,
+        count(*) FILTER (WHERE status = 'completed' AND completed_at > now() - interval '24 hours') AS today, max(completed_at) FILTER (WHERE status = 'completed') AS last
+        FROM click_transactions`))[0];
+      return { paid: Number(r.paid), uzs: Number(r.uzs), today: Number(r.today), last: r.last ? Math.floor(new Date(r.last).getTime() / 1000) : null };
+    },
+    clickTxByTrans: async (clickTransId) => (await query('SELECT * FROM click_transactions WHERE click_trans_id = $1', [clickTransId]))[0] || null,
+    // the money arrived but cannot buy the product: completed + follow-up 'undo' (refund), exactly once
+    async clickCompleteUndo(id, note) {
+      return (await query(`UPDATE click_transactions SET status = 'completed', completed_at = now(), followup = 'undo', note = $2 WHERE id = $1 AND status = 'prepared' RETURNING *`, [id, note]))[0] || null;
+    },
+    clickSetPaydoc: (id, paydoc) => query('UPDATE click_transactions SET click_paydoc_id = $2 WHERE id = $1 AND click_paydoc_id IS NULL', [id, paydoc]),
+    // follow-up state machine: deliver -> delivering -> done | undo -> undoing -> done | manual. Returns the row when THIS call moved it.
+    async clickFollowup(id, from, to, note = null) {
+      return (await query(`UPDATE click_transactions SET followup = $3, note = COALESCE($4, note), followup_at = now() WHERE id = $1 AND followup = $2 RETURNING *`, [id, from, to, note]))[0] || null;
+    },
+    // unfinished follow-ups (a crash / an error after CLICK heard "success"): ready ones, and running ones stuck for over 10 minutes
+    clickFollowupsDue: () => query(`SELECT * FROM click_transactions WHERE (followup IN ('deliver', 'undo') AND completed_at < now() - interval '1 minute')
+      OR (followup IN ('delivering', 'undoing') AND followup_at < now() - interval '10 minutes') ORDER BY id LIMIT 20`),
+    // refunded only when the order is still unpaid at THIS moment (never overwrites a payment that landed meanwhile)
+    async closeOrderIfUnpaid(id, status, note) {
+      const r = await query(`UPDATE orders SET status = $2, note = COALESCE(note || ' · ', '') || $3 WHERE id = $1 AND status <> 'paid' RETURNING id`, [id, status, note || '']);
+      if (r.length && (await api.releaseStock(id))) await touchStock();
+      return r.length > 0;
+    },
+    clickTxOfOrder: async (orderId) => (await query(`SELECT * FROM click_transactions WHERE order_id = $1 AND status = 'completed' ORDER BY id DESC LIMIT 1`, [orderId]))[0] || null,
     openStarsOrder: async (u, p) => (await query(`SELECT * FROM orders WHERE user_id = $1 AND product_id = $2 AND method = 'stars' AND status = 'pending' ORDER BY id DESC LIMIT 1`, [u, p]))[0] || null,
     // an order that ends cancelled / rejected / back to awaiting_receipt frees its reserved stock item at once ('refunded' keeps it sold)
     async setStatus(id, s) {
@@ -970,20 +1043,23 @@ export async function createDb(conn, opts = {}) {
     // A stock product's order also turns its reserved item (or, when it lost the reservation, the oldest free one) into 'sold' in the
     // same transaction. No item left -> everything is rolled back and the call throws an error with code 'NO_STOCK' (core refunds / reports).
     async markPaid(id, chargeId) {
-      let stocked = false;
+      const st = { stocked: false };
+      const r = await tx((q) => paidInTx(q, id, chargeId, st));
+      if (st.stocked) await touchStock();
+      return r;
+    },
+    // CLICK Complete: the transaction turns 'completed' (follow-up 'deliver') and the order 'paid' in ONE database transaction:
+    // either both are stored or neither (a crash in between can never leave CLICK's money without an order). -> { claimed, transitioned, ... }
+    // NO_STOCK / a unique violation (already owned) roll everything back and throw, like markPaid.
+    async clickCompletePay(txId, orderId, chargeId) {
+      const st = { stocked: false };
       const r = await tx(async (q) => {
-        const r = await q(`UPDATE orders SET status = 'paid', paid_at = now(), charge_id = COALESCE($2, charge_id) WHERE id = $1 AND status <> 'paid' RETURNING *`, [id, chargeId || null]);
-        if (!r.length) return { transitioned: false, bonus: 0, referrerId: null };
-        if (needsStock(cache.products.get(r[0].product_id))) {
-          stocked = true;
-          if (!(await takeStock(q, id, r[0].product_id))) throw noStock();
-        }
-        const bonus = Number((await q('SELECT pay_referral_bonus($1) AS b', [id]))[0].b) || 0;
-        const referrerId = bonus > 0 ? (await q('SELECT referred_by FROM users WHERE telegram_id = $1', [r[0].user_id]))[0].referred_by : null;
-        if (r[0].method !== 'grant') await q(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'srv', 'paid', $2)`, [r[0].user_id, r[0].product_id]);
-        return { transitioned: true, bonus, referrerId, order: r[0] };
+        if (!(await q(`UPDATE click_transactions SET status = 'completed', completed_at = now(), followup = 'deliver' WHERE id = $1 AND status = 'prepared' RETURNING id`, [txId])).length) return { claimed: false };
+        const p = await paidInTx(q, orderId, chargeId, st);
+        if (!p.transitioned) await q(`UPDATE click_transactions SET followup = 'undo', note = 'order already paid' WHERE id = $1`, [txId]);   // a second CLICK payment for one order
+        return { claimed: true, ...p };
       });
-      if (stocked) await touchStock();
+      if (st.stocked) await touchStock();
       return r;
     },
 

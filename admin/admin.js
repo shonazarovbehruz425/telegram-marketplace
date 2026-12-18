@@ -24,7 +24,7 @@ const clean = (s) => String(s ?? '').normalize('NFKC')
   .replace(/([\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}])[\p{M}\p{Cf}]+/gu, '$1')   // decorations stuck to Latin/Cyrillic/Greek letters
   .replace(/\p{M}{2,}/gu, '').replace(/\s+/g, ' ').trim();
 const pid = (o) => `<code class="pid" data-copy="${esc(o.public_id)}" title="Nusxalash">${esc(o.public_id)}</code>`;
-const METHOD = { stars: ['star', 'Stars'], card: ['card', 'Karta'], balance: ['wallet', 'Balans'], grant: ['gift', "Sovg'a"] };
+const METHOD = { stars: ['star', 'Stars'], card: ['card', 'Karta'], click: ['card', 'Click'], balance: ['wallet', 'Balans'], grant: ['gift', "Sovg'a"] };
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
 // a paid order whose delivery never reached the buyer (blocked bot, undecryptable stock item, ...): needs a manual redeliver
 const undeliv = (o) => (o && o.status === 'paid' && o.delivered === false ? '<span class="pill nodeliv" title="To\'langan, lekin mijozga yetib bormagan. Qayta yuborib ko\'ring">Yuborilmadi</span>' : '');
@@ -1365,12 +1365,29 @@ async function skClick(e) {
 
 // ---------- settings ----------
 const bubbleText = (t) => esc(t).replace(/&lt;(\/?)(b|i|u|s|code|blockquote|tg-spoiler)&gt;/g, (m, c, tg) => tg === 'tg-spoiler' ? `<${c}span class="spoil">` : `<${c}${tg}>`);
+// Click: status, the two URLs for the Click cabinet, what is still missing
+function clickCard(c) {
+  if (!c) return '';
+  const st = (on, yes, no) => `<span class="tag ${on ? 'ok' : 'warn'}">${on ? yes : no}</span>`;
+  const url = (l, u) => `<div class="ck-url"><span class="muted">${l}</span>${u ? `<code>${esc(u)}</code><button type="button" class="icon-btn sm" data-copy="${esc(u)}" title="Nusxalash">${ic('copy')}</button>` : '<i class="dim">PUBLIC_URL sozlanmagan</i>'}</div>`;
+  return `<div class="card ck-card" style="margin-top:18px"><div class="card-h"><h3><i class="ck-logo"></i>Click to'lov tizimi</h3>${st(c.enabled, 'Yoqilgan', "O'chiq")}</div>
+    ${c.enabled ? `<div class="ck-stats"><div><b class="tnum">${fmt(c.stats.paid)}</b><span>Click to'lovlar</span></div><div><b class="tnum">${fmt(c.stats.uzs)}</b><span>so'm tushgan</span></div><div><b class="tnum">${fmt(c.stats.today)}</b><span>so'nggi 24 soat</span></div><div><b>${c.stats.last ? ago(c.stats.last) : '—'}</b><span>oxirgi to'lov</span></div></div>` : ''}
+    <dl class="kv ck-kv"><dt>Service ID</dt><dd>${c.serviceId ? `<code>${esc(c.serviceId)}</code>` : '<span class="dim">yo\'q</span>'}</dd><dt>Merchant ID</dt><dd>${c.merchantId ? `<code>${esc(c.merchantId)}</code>` : '<span class="dim">yo\'q</span>'}</dd>
+      <dt>Avtomatik qaytarish</dt><dd>${st(c.merchantApi, 'Merchant API ulangan', "CLICK_MERCHANT_USER_ID yo'q - pul balansga o'tadi")}</dd>
+      <dt>Fiskal chek (OFD)</dt><dd>${st(c.fiscal, 'Yuboriladi', "O'chiq (CLICK_SPIC + CLICK_PACKAGE_CODE)")}</dd></dl>
+    <h4 style="margin:16px 0 8px">Click kabinetiga qo'yiladigan manzillar</h4>
+    ${url('Prepare URL', c.prepareUrl)}${url('Complete URL', c.completeUrl)}
+    ${c.prepareUrl && !c.https ? `<p class="bad" style="font-size:12.5px;margin:6px 0 0">PUBLIC_URL https bilan boshlanishi kerak.</p>` : ''}
+    ${c.enabled ? '' : `<p class="muted" style="font-size:12.5px;margin:12px 0 0">Yoqish uchun Render → Environment'ga <code>CLICK_SERVICE_ID</code>, <code>CLICK_MERCHANT_ID</code>, <code>CLICK_SECRET_KEY</code> qo'shing (Click kabinetidagi qiymatlar).</p>`}
+  </div>`;
+}
 async function settings(el) {
   const [s, rd] = await Promise.all([api('/settings'), api('/referral')]);
   el.innerHTML = `<form id="sform" class="two"><div class="card"><h3>Karta orqali to'lov</h3><p class="muted" style="margin:4px 0 0">Mijozga to'lov bosqichida ko'rsatiladi. Bo'sh qoldirsangiz karta to'lovi o'chadi.</p>
       <label class="field"><span>Rekvizitlar</span><textarea name="card_text" id="cardText" placeholder="Karta: 8600 0000 0000 0000&#10;Egasi: Ism Familiya">${esc(s.card_text)}</textarea></label>
       <div style="margin-top:20px"><button class="btn primary">Saqlash</button></div></div>
     <div><div class="muted" style="margin:0 0 8px;font-weight:600">Mijoz ko'radigan ko'rinish</div><div class="bubble-wrap"><div class="bubble" id="cardPrev"></div></div></div></form>
+    ${clickCard(s.click)}
     <div class="card rf" id="rfCard" style="margin-top:18px"></div>`;
   const prev = () => { const t = $('#cardText').value.trim(); $('#cardPrev').innerHTML = `💳 <b>Karta orqali to'lov</b>\n\n<blockquote>${t ? esc(t) : '<i>Karta o\'chiq - mijozga ko\'rinmaydi</i>'}</blockquote>\n\n<b>Qanday to'lanadi:</b>\n1️⃣ Kartaga summani o'tkazing\n2️⃣ <b>Chek rasmini</b> shu chatga yuboring\n3️⃣ Admin tasdiqlaydi - mahsulot avtomatik keladi`; };
   $('#cardText').addEventListener('input', prev); prev();

@@ -66,6 +66,22 @@ Every product belongs to a `section`: `plugin` (exactly as before), `program` (y
 `db/schema.sql` and `migrate()` (run on every boot) carry the same idempotent statements: new `products` columns (all with defaults, existing products stay `plugin` / `file`), `orders.repeatable`, the `product_stock` table and the swap of
 `orders_one_paid_per_product` to `... WHERE status = 'paid' AND NOT repeatable` (done in one transaction, a boot that finds the new index does nothing). No data is rewritten; Neon only needs the boot (or re-running `db/schema.sql`).
 
+## Click payments (my.click.uz, SHOP API)
+`src/click.mjs`. The customer picks **Click orqali** (Mini App pay sheet or the bot's product card); a `click` order in so'm is created
+(unique stock is reserved) and my.click.uz opens. CLICK calls `POST /click/prepare` and `POST /click/complete` (form-urlencoded, MD5
+`sign_string` checked with `CLICK_SECRET_KEY`, every SHOP API error code). Complete marks the CLICK row `completed` and the order `paid` in
+ONE database transaction; delivery / refund are stored follow-ups (`click_transactions.followup`) retried every 2 minutes after a crash.
+
+* Env (Render, `sync: false`): `CLICK_SERVICE_ID`, `CLICK_MERCHANT_ID`, `CLICK_SECRET_KEY` (all three switch Click on),
+  `CLICK_MERCHANT_USER_ID` (Merchant API: automatic reversal, fiscal receipt), optional `CLICK_SPIC` (IKPU) + `CLICK_PACKAGE_CODE`
+  (+ `CLICK_VAT_PERCENT`, `CLICK_TIN` or `CLICK_PINFL`) to send the OFD receipt, `CLICK_RETURN_URL` (default: the bot chat).
+* In the CLICK cabinet set Prepare URL `<PUBLIC_URL>/click/prepare` and Complete URL `<PUBLIC_URL>/click/complete` (shown in
+  admin panel → Sozlamalar → Click to'lov tizimi, with stats).
+* Money arrived but the product cannot be given (sold out, already owned, order paid twice): CLICK still hears success; the payment is
+  reversed through the Merchant API; a definite refusal / no Merchant API credits the customer's so'm balance; an unknown reversal outcome
+  (timeout) is never retried automatically - admins are alerted to check by hand.
+* Tests: `node scripts/test-click.mjs`.
+
 ## Referral (35 Stars per invited friend)
 The inviter gets **N Stars** (setting `ref_stars`, default **35**, 1-10000) into the **Stars wallet** for every friend who (1) starts the bot through the inviter's link (`/start ref_<CODE>`)
 and (2) joined **every active channel** of the referral channel list. No active channel = the bonus is paid as soon as the friend starts the bot. Only NEW users count (user row at most 10 minutes

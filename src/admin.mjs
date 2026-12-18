@@ -706,7 +706,14 @@ export function createAdmin({ db, core, tg, env, root }) {
       return json(res, 200, { ok: true });
     }
 
-    if (route === 'GET /settings') return json(res, 200, { card_text: db.getSetting('card_text') || '' });
+    if (route === 'GET /settings') {
+      const base = core.httpsUrl() || core.publicUrl();
+      const ck = core.click;
+      return json(res, 200, { card_text: db.getSetting('card_text') || '',
+        click: { enabled: ck.enabled(), merchantApi: ck.merchantApi(), fiscal: ck.fiscal(), serviceId: ck.cfg.serviceId, merchantId: ck.cfg.merchantId,
+          prepareUrl: base ? `${base}/click/prepare` : '', completeUrl: base ? `${base}/click/complete` : '', https: !!core.httpsUrl(),
+          stats: await db.clickStats() } });
+    }
     if (route === 'POST /settings') {   // referral_percent (the old 10 % scheme) is ignored if an old client still sends it
       const b = await readJson(req);
       await db.setSetting('card_text', String(b.card_text ?? '').slice(0, 1000).trim());

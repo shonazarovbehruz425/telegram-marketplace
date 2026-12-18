@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS orders (
   public_id        TEXT   NOT NULL DEFAULT gen_public_id(),   -- the payment's own unique ID shown to the customer
   user_id          BIGINT NOT NULL REFERENCES users(telegram_id),
   product_id       TEXT   NOT NULL REFERENCES products(id),
-  method           TEXT   NOT NULL CHECK (method IN ('stars','card','balance','grant')),
+  method           TEXT   NOT NULL CHECK (method IN ('stars','card','balance','grant','click')),
   amount           BIGINT NOT NULL CHECK (amount >= 0),
   currency         TEXT   NOT NULL CHECK (currency IN ('XTR','UZS')),
   status           TEXT   NOT NULL CHECK (status IN ('pending','awaiting_receipt','review','paid','rejected','refunded','cancelled')),
@@ -257,6 +257,22 @@ CREATE TABLE IF NOT EXISTS product_views (
   first_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (product_id, user_id)
 );
+
+-- Click (SHOP API) payments: one row per Click transaction; id = merchant_prepare_id = merchant_confirm_id
+CREATE TABLE IF NOT EXISTS click_transactions (
+  id              BIGSERIAL PRIMARY KEY,
+  click_trans_id  BIGINT NOT NULL UNIQUE,
+  click_paydoc_id BIGINT,
+  order_id        BIGINT NOT NULL REFERENCES orders(id),
+  amount          BIGINT NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'prepared' CHECK (status IN ('prepared','completed','cancelled')),
+  note            TEXT,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  completed_at    TIMESTAMPTZ,
+  followup        TEXT,                                -- after CLICK heard "success": deliver | delivering | undo | undoing | done | manual
+  followup_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS click_tx_order_idx ON click_transactions (order_id);
 
 -- ============ SETTINGS / FILE CACHE ============
 CREATE TABLE IF NOT EXISTS settings   (k TEXT PRIMARY KEY, v TEXT NOT NULL);

@@ -27,5 +27,13 @@ services:
         sync: false
       - key: STOCK_KEY
         sync: false          # secret that encrypts account / link / key stock in the database (AES-256-GCM). 32+ random chars. NEVER change or lose it: sealed items become unreadable
+      - key: CLICK_SERVICE_ID
+        sync: false          # CLICK (my.click.uz): service id from the CLICK merchant cabinet
+      - key: CLICK_MERCHANT_ID
+        sync: false
+      - key: CLICK_SECRET_KEY
+        sync: false          # secret: signs CLICK's Prepare / Complete requests (never share)
+      - key: CLICK_MERCHANT_USER_ID
+        sync: false          # optional: Merchant API (automatic refunds, fiscal receipts)
       - key: NODE_VERSION
         value: "24"
