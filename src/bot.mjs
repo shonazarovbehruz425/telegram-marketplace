@@ -439,6 +439,7 @@ export function createBot({ db, tg, core, env }) {
         return editOrSend(cb, v);
       }
       if (r.reason === 'capped') return answer(cb.id, t.ref_capped, true);
+      if (r.reason === 'retry') return answer(cb.id, t.ref_retry, true);   // Telegram did not answer: nothing is decided, the sweeper re-checks too
       const miss = new Set(r.missing.map((c) => c.id));
       const titles = cutText(r.missing.map((c) => c.title).join(', '), 100);
       await answer(cb.id, t.ref_missing(titles), true);   // alert text is limited to 200 characters

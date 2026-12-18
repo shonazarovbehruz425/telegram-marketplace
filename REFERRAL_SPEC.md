@@ -35,10 +35,12 @@ All customer text in uz / en / ru. Admin panel and admin bot messages in Uzbek. 
   `rewardsToday(referrerId) -> n`, `referralList(id)` now also returns `status, bonus_stars`, `profile()` exposes the new view columns.
   `registerReferral(userId, code)` returns inviter id or null (unchanged contract).
 - core: `refStars()` (setting, int 1..10000, default 35), `refChannels()` (active, sorted), `refStatus(userId) -> { pending:boolean, channels:[{id,kind,title,url,done}] }`,
-  `checkReferral(userId) -> { rewarded:true, stars, referrerId } | { rewarded:false, missing:[channel], reason:'pending'|'none'|'capped' }`:
+  `checkReferral(userId) -> { rewarded:true, stars, referrerId } | { rewarded:false, missing:[channel], reason:'pending'|'retry'|'none'|'capped' }`:
   telegram channel done = `getChatMember(chat_id, user)` status in member/administrator/creator, or restricted with is_member. If the call FAILS
-  (bot not admin, chat not found, network) the channel is treated as DONE (a misconfigured channel must never block customers) and admins get
-  ONE warning per channel per 6 h. Non-telegram channel done = a `ref_clicks` row exists. All done -> daily cap check -> `rewardReferral` -> message the
+  because of the CONFIGURATION (bot not admin, chat not found, other 4xx) the channel is treated as DONE (a misconfigured channel must never block
+  customers) and admins get ONE warning per channel per 6 h naming the real cause. If Telegram is UNREACHABLE (network error, 429, 5xx) the channel
+  is NOT done, reason 'retry' (the friend is asked to tap "Check" again; the sweeper re-checks), and admins are not alerted: otherwise fake accounts
+  slip through whenever Telegram hiccups. Non-telegram channel done = a `ref_clicks` row exists. All done -> daily cap check -> `rewardReferral` -> message the
   inviter in their language: "🎉 <name> shartlarni bajardi: +35 ⭐ hisobingizga" (`ref_rewarded(name, stars, balance)`).
   `core.verifyTelegramChannel(input)` -> normalises '@name', 't.me/name', 'https://t.me/name', '-100123' -> calls getChat (title) and
   getChatMember(chat, botId) -> `{ chat_id, title, url, check_state }` (url = https://t.me/<username> when the chat has a username; private chats need the admin-given invite link).

@@ -66,6 +66,7 @@ export default {
   btn_ref_check: '✅ Tekshirish',
   ref_missing: (titles) => `Hali bajarilmadi: ${titles}. Havolani oching, a'zo bo'ling va yana «Tekshirish» ni bosing.`,
   ref_capped: "Taklif qilgan do'stingizning kunlik limiti to'ldi. Biroz keyinroq «Tekshirish» ni qayta bosing.",
+  ref_retry: "Telegram hozir javob bermadi, a'zolikni tekshira olmadik. Bir daqiqadan keyin «Tekshirish» ni qayta bosing.",
   plugin_word: 'plagin',
 
   // ---- promo ----

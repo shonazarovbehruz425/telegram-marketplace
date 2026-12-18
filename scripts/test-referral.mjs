@@ -252,16 +252,30 @@ const goFetch = (u) => fetch(u, { redirect: 'manual' });
   const warn = sentTo(9001, /Referal kanali/); assert.equal(warn.length, 1, 'ONE warning per channel per 6 h'); assert.match(warn[0].params.text, /Kanal/); assert.match(warn[0].params.text, /ADMIN/);
   assert.equal((await db.getRefChannel(ch.id)).check_state, 'not_admin', 'the badge follows the failure');
   broken.delete('Kanal');
-  // network failure without a Telegram message: still done
-  const orig = tg.call; tg.call = async (m, p, f) => { if (m === 'getChatMember') throw new Error('fetch failed'); return orig(m, p, f); };
-  const fam2 = await family(1); assert.equal((await core.checkReferral(fam2.friends[0])).rewarded, true); tg.call = orig;
+  // Telegram unreachable (network error / 429 / 5xx): NOT done (fake accounts must not slip through), reason 'retry', no admin alert;
+  // once Telegram answers again the real member is paid (by "Check" or by the sweeper)
+  const orig = tg.call; clear();
+  const fam2 = await family(3);
+  const failWith = (err) => { tg.call = async (m, p, f) => { if (m === 'getChatMember') throw err; return orig(m, p, f); }; };
+  for (const [i, err] of [new TypeError('fetch failed'), Object.assign(new Error('getChatMember: Too Many Requests'), { code: 429 }), Object.assign(new Error('getChatMember: Bad Gateway'), { code: 502 })].entries()) {
+    failWith(err);
+    const rr = await core.checkReferral(fam2.friends[i]);
+    assert.equal(rr.rewarded, false, `transient failure ${i} is not done`); assert.equal(rr.reason, 'retry'); assert.deepEqual(rr.missing.map((c) => c.id), [ch.id]);
+  }
+  assert.equal(sentTo(9001, /Referal kanali/).length, 0, 'no admin alert for a Telegram hiccup');
+  assert.equal(await db.starsBalance(fam2.inviter), 0);
+  tg.call = orig;
+  members.set(`Kanal:${fam2.friends[0]}`, { status: 'member' }); members.set(`Kanal:${fam2.friends[1]}`, { status: 'left' });
+  assert.equal((await core.checkReferral(fam2.friends[0])).rewarded, true, 'a real member is paid once Telegram answers');
+  assert.equal((await core.checkReferral(fam2.friends[1])).reason, 'pending', 'a fake account that never joined stays unpaid');
+  assert.equal(await db.starsBalance(fam2.inviter), 35);
   // "user not found" is about the friend, not about the channel
   tg.call = async (m, p, f) => { if (m === 'getChatMember') throw new Error('Bad Request: user not found'); return orig(m, p, f); };
   const fam3 = await family(1); assert.equal((await core.checkReferral(fam3.friends[0])).rewarded, false); tg.call = orig;
   // a good answer repairs the badge
   const fam4 = await family(1); members.set(`Kanal:${fam4.friends[0]}`, { status: 'member' }); assert.equal((await core.checkReferral(fam4.friends[0])).rewarded, true);
   assert.equal((await db.getRefChannel(ch.id)).check_state, 'ok');
-  ok('telegram channels: member / administrator / creator / restricted+is_member done; left / kicked do not; inactive ignored; API failure = done + one admin warning per 6 h');
+  ok('telegram channels: member / administrator / creator / restricted+is_member done; left / kicked do not; inactive ignored; config failure = done + one admin warning per 6 h; Telegram unreachable = retry, never done');
 }
 
 // ---------- non-telegram channels: the tracked /go redirect ----------
@@ -497,7 +511,7 @@ const goFetch = (u) => fetch(u, { redirect: 'manual' });
   assert.equal(new Set(LANGS.map((l) => TABLES[l].ref_rewarded('x', 1, 1))).size, 3, 'three different translations');
   ok('ref_rewarded(name, stars, balance) exists in uz / en / ru, escapes the name');
   // every referral key exists in all three languages with the same type and arity; the inviter notice shows Stars, not a percent
-  for (const k of ['ref_rewarded', 'ref_joined', 'ref_join', 'ref_join_done', 'btn_ref_check', 'ref_missing', 'ref_capped', 'home', 'profile', 'refs']) {
+  for (const k of ['ref_rewarded', 'ref_joined', 'ref_join', 'ref_join_done', 'btn_ref_check', 'ref_missing', 'ref_capped', 'ref_retry', 'home', 'profile', 'refs']) {
     for (const l of LANGS) assert.ok(k in TABLES[l], `${l}: missing key ${k}`);
     assert.equal(new Set(LANGS.map((l) => typeof TABLES[l][k])).size, 1, `${k}: same type in every language`);
     if (typeof TABLES.uz[k] === 'function') assert.equal(new Set(LANGS.map((l) => TABLES[l][k].length)).size, 1, `${k}: same arity in every language`);

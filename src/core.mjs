@@ -483,27 +483,35 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
 
   // misconfigured channel: admins hear about it ONCE per channel per 6 hours (the channel counts as done meanwhile)
   const warnedAt = new Map();
-  async function warnChannel(ch, why) {
+  const WHY = {
+    not_admin: "Bot bu kanalda ADMIN emas - a'zolikni tekshira olmaydi. Botni kanalga admin qilib qo'shing (Sozlamalar - Referal).",
+    not_found: "Kanal topilmadi (o'chirilgan, yopiq yoki manzili o'zgargan). Sozlamalar - Referal'da kanalni tekshiring.",
+  };
+  async function warnChannel(ch, why, state) {
     if (Date.now() - (warnedAt.get(ch.id) || 0) < 6 * 3600 * 1000) return;
     warnedAt.set(ch.id, Date.now());
-    await notifyAdmins(`⚠️ <b>Referal kanali tekshirilmayapti</b>: ${esc(ch.title)}\nSabab: ${esc(String(why).slice(0, 160))}\nBot kanalda ADMIN bo'lishi kerak (Sozlamalar - Referal). Hozircha bu kanal "bajarildi" deb hisoblanadi.`);
+    await notifyAdmins(`⚠️ <b>Referal kanali tekshirilmayapti</b>: ${esc(ch.title)}\n${esc(WHY[state] || `Telegram xatosi: ${String(why).slice(0, 160)}`)}\nHozircha bu kanal "bajarildi" deb hisoblanadi.`);
   }
-  // Telegram channel done = member / administrator / creator, or restricted with is_member. A FAILING call (bot not admin, chat not found, network)
-  // counts as DONE: a misconfigured channel must never block customers.
+  // A Telegram hiccup (no answer at all, 429, 5xx) says nothing about the channel or the friend: never "done" (that would let fake accounts
+  // through while Telegram is unreachable), never an admin alert - the friend is asked to retry and the sweeper re-checks later.
+  const transientTg = (e) => !(e instanceof Error) || e.code === undefined || e.code === null || e.code === 429 || e.code >= 500;
+  // Telegram channel -> { done, retry }. done = member / administrator / creator, or restricted with is_member.
+  // A CONFIGURATION failure (bot not admin, chat not found, other 4xx) counts as done: a misconfigured channel must never block customers.
   async function telegramDone(ch, userId) {
-    if (!ch.chat_id) return true;
+    if (!ch.chat_id) return { done: true };
     try {
       const m = await tg.call('getChatMember', { chat_id: ch.chat_id, user_id: userId });
-      if (!m || typeof m.status !== 'string') throw new Error('unexpected answer');
+      if (!m || typeof m.status !== 'string') return { done: false, retry: true };
       if (ch.check_state !== 'ok') { ch.check_state = 'ok'; db.updateRefChannel(ch.id, { check_state: 'ok' }).catch(() => {}); }
-      return m.status === 'member' || m.status === 'administrator' || m.status === 'creator' || (m.status === 'restricted' && m.is_member === true);
+      return { done: m.status === 'member' || m.status === 'administrator' || m.status === 'creator' || (m.status === 'restricted' && m.is_member === true) };
     } catch (e) {
       const msg = String(e?.message || e);
-      if (/user not found|participant_id_invalid/i.test(msg)) return false;   // about the friend, not about the channel: not a member
+      if (/user not found|participant_id_invalid/i.test(msg)) return { done: false };   // about the friend, not about the channel: not a member
       const st = refErrorState(msg);
+      if (!st && transientTg(e)) { console.error('[ref check] telegram unreachable:', msg); return { done: false, retry: true }; }
       if (st && st !== ch.check_state) db.updateRefChannel(ch.id, { check_state: st }).catch(() => {});
-      await warnChannel(ch, msg);
-      return true;
+      await warnChannel(ch, msg, st);
+      return { done: true };
     }
   }
   // the active channels with this friend's progress: [{ id, kind, title, url (this friend's own link), done }]
@@ -512,10 +520,10 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
     if (!list.length) return [];
     const clicks = list.some((c) => c.kind !== 'telegram') ? await db.refClicks(userId) : new Set();
     const tracked = !!publicUrl();   // without a public address nothing can be tracked: those channels count as done
-    return Promise.all(list.map(async (c) => ({
-      id: c.id, kind: c.kind, title: c.title, url: trackedUrl(c, userId),
-      done: c.kind === 'telegram' ? await telegramDone(c, userId) : !tracked || clicks.has(c.id),
-    })));
+    return Promise.all(list.map(async (c) => {
+      const tgr = c.kind === 'telegram' ? await telegramDone(c, userId) : null;
+      return { id: c.id, kind: c.kind, title: c.title, url: trackedUrl(c, userId), done: tgr ? tgr.done : !tracked || clicks.has(c.id), ...(tgr?.retry ? { retry: true } : {}) };
+    }));
   }
   // { pending: has a referral still waiting for its reward, channels: [{ id, kind, title, url, done }] }
   async function refStatus(userId) {
@@ -524,13 +532,13 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null }) {
   }
   // The friend asks "did I finish?" (also used right after /start). Rewards the inviter exactly once when every active channel is done.
   //   -> { rewarded: true, stars, referrerId }
-  //    | { rewarded: false, missing: [channel], reason: 'pending' (channels left) | 'none' (no pending referral: nothing to do / already rewarded) | 'capped' (inviter's daily limit) }
+  //    | { rewarded: false, missing: [channel], reason: 'pending' (channels left) | 'retry' (Telegram did not answer: ask again later) | 'none' (no pending referral: nothing to do / already rewarded) | 'capped' (inviter's daily limit) }
   async function checkReferral(userId, opts = {}) {
     const pend = await db.pendingReferral(userId);
     if (!pend) return { rewarded: false, missing: [], reason: 'none' };
     const missing = (await channelProgress(userId)).filter((c) => !c.done);
     if (!opts.quiet) db.trackBot(userId, 'ref_check', missing.length ? 'missing' : 'ok').catch(() => {});
-    if (missing.length) return { rewarded: false, missing, reason: 'pending' };
+    if (missing.length) return { rewarded: false, missing, reason: missing.some((c) => c.retry) ? 'retry' : 'pending' };
     // one at a time per inviter: the daily-cap count and the payment must not interleave
     return serial(`refcap:${pend.referrer_id}`, async () => {
       const cap = refDailyCap();
