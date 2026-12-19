@@ -43,6 +43,21 @@ if (tg) {
   tg.ready(); tg.expand();
   try { tg.setHeaderColor('#FFE17C'); tg.setBackgroundColor('#FFE17C'); tg.setBottomBarColor?.('#FFE17C'); tg.disableVerticalSwipes?.(); } catch {}
 }
+// On a computer (Telegram Desktop / macOS / Unigram / Telegram Web) the Mini App opens in full screen (Bot API 8.0+) and switches to the
+// wide layout; where full screen is not supported it simply expands. In full screen Telegram draws its own buttons over the top edge:
+// html.tg-fs adds the safe-area padding there.
+const DESKTOP_TG = ['tdesktop', 'macos', 'unigram', 'web', 'weba', 'webk'];
+const isDesktopTg = !!tg && DESKTOP_TG.includes(tg.platform);
+if (isDesktopTg) {
+  document.documentElement.classList.add('tg-desktop');
+  const syncFs = () => document.documentElement.classList.toggle('tg-fs', !!tg.isFullscreen);
+  try {
+    tg.onEvent?.('fullscreenChanged', syncFs);
+    tg.onEvent?.('fullscreenFailed', () => { try { tg.expand(); } catch {} });
+    if (tg.isVersionAtLeast?.('8.0') && !tg.isFullscreen) tg.requestFullscreen?.();
+  } catch {}
+  syncFs();
+}
 
 async function api(path, body) {
   const headers = { 'x-tg-init': initData };
@@ -230,12 +245,13 @@ function longCard(p) {
 function longRows(items) {
   const head = `<div class="mq-h"><b>${_t('kind_long')}</b><span class="mono">16:9</span></div>`;
   if (items.length < 3) return `${head}<div class="mq-static">${items.map(longCard).join('')}</div>`;   // too few for a loop
+  if (matchMedia('(min-width:900px)').matches) return `${head}<div class="lg-grid">${items.map(longCard).join('')}</div>`;   // a computer screen: every card once, in a grid
   const rows = [[], []];
   items.forEach((p, i) => rows[i % 2].push(p));
   const COPIES = 8;   // identical copies in a row: the drift can wrap silently, and a long flick still never reaches an end
   const track = (list, n) => {
     const setW = list.length * (LONG_W + LONG_GAP);
-    const k = Math.max(1, Math.ceil(560 / setW));          // one copy must be wider than the screen
+    const k = Math.max(1, Math.ceil(Math.max(560, innerWidth + 120) / setW));          // one copy must be wider than the screen
     const one = list.map(longCard).join('').repeat(k);
     const hidden = one.replace(/<article /g, '<article aria-hidden="true" ');
     const all = Array.from({ length: COPIES }, (_, i) => (i ? hidden : one)).join('');

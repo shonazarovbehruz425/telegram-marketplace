@@ -756,3 +756,42 @@ html.lite .xc-gen{background:radial-gradient(rgba(13,13,13,.16) 1.25px,transpare
 html.lite .po.rec .po-go{animation:none}
 .po-t small b,.po-t small b.need{display:inline;font:800 12px/16px var(--f-body);color:#c4321d}
 .po-t small .star{width:1.05em;height:1.05em;vertical-align:-2px}
+
+/* =====================================================================
+   Computer: full screen in Telegram Desktop + a wide layout from 900 px
+   ===================================================================== */
+/* full screen: Telegram's own buttons float over the top edge -> keep content below them */
+html.tg-fs .hdr{padding-top:calc(10px + var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px))}
+html.tg-fs .sheet-top{padding-top:calc(12px + var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px))}
+html.tg-fs .vp.pfs .vp-x{top:calc(12px + var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px))}
+
+@media (min-width:900px){
+  .canvas{max-width:1280px;border-left:2px solid rgba(13,13,13,.08);border-right:2px solid rgba(13,13,13,.08)}
+  .main{padding:22px 28px 130px;gap:24px}
+  .hdr{padding-left:28px;padding-right:28px}
+  /* catalogs: as many columns as fit */
+  .shorts{grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:18px}
+  .shorts.xg{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+  .ytf-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:30px 22px}
+  .mq,.mq-static{margin-left:-28px;margin-right:-28px}
+  .mq-static{padding-left:28px;padding-right:28px}
+  /* product page: a wide centred panel over the catalog */
+  .sheet{max-width:960px;box-shadow:0 0 0 100vmax rgba(13,13,13,.45);border-left:2px solid var(--ink);border-right:2px solid var(--ink)}
+  .sheet-body{padding:22px 28px 30px}
+  .player video{max-height:62vh}
+  /* payment / top-up: a centred dialog instead of a bottom sheet */
+  .modal{align-items:center;padding:24px}
+  .modal-card{max-width:540px;max-height:calc(100vh - 48px);overflow-y:auto;border-bottom:2px solid var(--ink);border-radius:28px;box-shadow:6px 6px 0 var(--ink)}
+  .dock{max-width:360px}
+  .toast{bottom:110px}
+}
+@media (min-width:1400px){
+  .shorts{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+}
+@media (min-width:900px){
+  .shorts{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
+  .shorts.xg{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+  .lg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px;margin-bottom:8px}
+  .lg-grid .sh.lg{width:auto;margin:0}
+}
+@media (min-width:1400px){.shorts{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}}
