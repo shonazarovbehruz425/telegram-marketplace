@@ -38,7 +38,7 @@ const who = (r) => `<div class="who">${avatar({ ...r, telegram_id: r.telegram_id
 const TITLES = {
   dash: ['Dashboard', "Do'kon holati bir qarashda"], users: ['Mijozlar', 'Qidiring, balans bering, plagin sovg\'a qiling'],
   orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], analytics: ['Analitika', "Mijozlar qayerga kirib, nimani bosib, qayerdan chiqib ketayotgani"], promos: ['Promokodlar', "Stars yoki so'm sovg'a qiluvchi kodlar"], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Plaginlar, dasturlar va AI obunalari: narx, zaxira va ko\'rinish'],
-  broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', 'Karta rekvizitlari va referal dasturi'],
+  broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', "To'lov usullari va karta rekvizitlari"], click: ['Click', "Avtomatik to'lov: holat, statistika, kabinet manzillari"], referral: ['Referal dasturi', "Do'st taklif qilganlarga Stars va majburiy kanallar"],
 };
 let view = 'dash';
 const stAn = { days: 7 };
@@ -108,6 +108,7 @@ function showLogin() { $('#app').hidden = true; $('#login').hidden = false; $('#
 async function enter() {
   $('#login').hidden = true; $('#app').hidden = false; await show(view); pollBadge();
   // uploads on Render's temporary disk vanish at the next deploy: say so loudly instead of letting products lose their files
+  api('/settings').then((st) => { const d = $('#clickDot'); if (d) { d.hidden = !!st.click?.enabled; d.title = 'Click sozlanmagan'; } }).catch(() => {});
   api('/me').then((m) => { meInfo = m; updateKeyBars(); const w = $('#warnbar'); w.hidden = !m.ephemeral; if (m.ephemeral) w.innerHTML = `${ic('x')}<span><b>Fayllar vaqtinchalik diskda saqlanyapti.</b> Render qayta ishga tushganda yangi yuklangan video va ZIP fayllar yo'qoladi. Render → Environment bo'limida <code>R2_ACCOUNT_ID</code>, <code>R2_ACCESS_KEY_ID</code>, <code>R2_SECRET_ACCESS_KEY</code>, <code>R2_BUCKET_NAME</code> ni to'g'ri kiriting.</span>`; }).catch(() => {});
 }
 // STOCK_KEY: without it account / key stock is stored as plain text; with a wrong one the sealed items cannot be opened
@@ -164,7 +165,7 @@ async function show(v) {
   $('#title').textContent = TITLES[v][0]; $('#subtitle').textContent = TITLES[v][1];
   const el = $('#view');
   el.innerHTML = skeleton(110, 3);
-  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast }[v])(el); }
+  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast, click: clickPage, referral }[v])(el); }
   catch (e) { if (e.message !== 'Sessiya tugadi') el.innerHTML = `<div class="card empty">${ic('x')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`; }
   el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
 }
@@ -1400,16 +1401,25 @@ function clickCard(c) {
   </div>`;
 }
 async function settings(el) {
-  const [s, rd] = await Promise.all([api('/settings'), api('/referral')]);
+  const s = await api('/settings');
   el.innerHTML = `<form id="sform" class="two"><div class="card"><h3>Karta orqali to'lov</h3><p class="muted" style="margin:4px 0 0">Mijozga to'lov bosqichida ko'rsatiladi. Bo'sh qoldirsangiz karta to'lovi o'chadi.</p>
       <label class="field"><span>Rekvizitlar</span><textarea name="card_text" id="cardText" placeholder="Karta: 8600 0000 0000 0000&#10;Egasi: Ism Familiya">${esc(s.card_text)}</textarea></label>
       <div style="margin-top:20px"><button class="btn primary">Saqlash</button></div></div>
     <div><div class="muted" style="margin:0 0 8px;font-weight:600">Mijoz ko'radigan ko'rinish</div><div class="bubble-wrap"><div class="bubble" id="cardPrev"></div></div></div></form>
     ${payCard(s.pay, s)}
-    ${clickCard(s.click)}
-    <div class="card rf" id="rfCard" style="margin-top:18px"></div>`;
+    <div class="go-cards"><button class="card go-card" data-go="click"><span class="chip-ic info">${ic('card')}</span><span><b>Click to'lov tizimi</b><small>${s.click?.enabled ? "Yoqilgan · holat, statistika va kabinet manzillari" : "Sozlanmagan · qanday ulanadi"}</small></span>${ic('right')}</button>
+      <button class="card go-card" data-go="referral"><span class="chip-ic acc">${ic('link')}</span><span><b>Referal dasturi</b><small>Stars miqdori, kunlik chegara, majburiy kanallar</small></span>${ic('right')}</button></div>`;
   const prev = () => { const t = $('#cardText').value.trim(); $('#cardPrev').innerHTML = `💳 <b>Karta orqali to'lov</b>\n\n<blockquote>${t ? esc(t) : '<i>Karta o\'chiq - mijozga ko\'rinmaydi</i>'}</blockquote>\n\n<b>Qanday to'lanadi:</b>\n1️⃣ Kartaga summani o'tkazing\n2️⃣ <b>Chek rasmini</b> shu chatga yuboring\n3️⃣ Admin tasdiqlaydi - mahsulot avtomatik keladi`; };
   $('#cardText').addEventListener('input', prev); prev();
+}
+// sidebar pages split out of Sozlamalar
+async function clickPage(el) {
+  const s = await api('/settings');
+  el.innerHTML = clickCard(s.click).replace('style="margin-top:18px"', '');
+}
+async function referral(el) {
+  const rd = await api('/referral');
+  el.innerHTML = '<div class="card rf" id="rfCard"></div>';
   referralCard($('#rfCard'), rd);
 }
 

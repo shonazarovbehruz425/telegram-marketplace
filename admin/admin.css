@@ -733,3 +733,12 @@ select.btn{width:auto}
 .pm-t em{font-style:normal;font-size:11.5px;font-weight:600;color:var(--warn)}
 .pm-row .switch{margin-left:auto}
 @media(max-width:600px){.pm-list{grid-template-columns:1fr}}
+
+/* Sozlamalar: shortcuts to the pages split out into the sidebar */
+.go-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-top:18px}
+.go-card{display:flex;align-items:center;gap:14px;text-align:left;color:var(--txt);cursor:pointer;transition:border-color .15s,transform .1s}
+.go-card:hover{border-color:var(--line2)}.go-card:active{transform:translateY(1px)}
+.go-card>span:nth-child(2){flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.go-card b{font-size:14.5px}.go-card small{font-size:12.5px;color:var(--mut)}
+.go-card>.ic{color:var(--dim);flex:none}
+#nav .nav-dot{width:8px;height:8px;border-radius:50%;background:var(--warn);margin-left:auto;box-shadow:0 0 0 3px var(--warn-bg)}
