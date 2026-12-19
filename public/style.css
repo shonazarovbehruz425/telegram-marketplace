@@ -795,3 +795,17 @@ html.tg-fs .vp.pfs .vp-x{top:calc(12px + var(--tg-safe-area-inset-top,0px) + var
   .lg-grid .sh.lg{width:auto;margin:0}
 }
 @media (min-width:1400px){.shorts{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}}
+
+/* ---------- product page player: scrolls with the page; a playing video that left the screen floats in a mini window ---------- */
+.watch .pwrap,.watch .pwrap.vert{position:relative;top:auto}
+.watch .player{width:min(100%,calc(62vh * var(--ar)))}
+.vp-mini-tap,.vp-mini-x{display:none}
+.watch .pwrap.float .player{position:fixed;z-index:60;top:calc(12px + var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px));right:12px;
+  width:var(--mini-w,200px);border:2px solid var(--ink);border-radius:16px;box-shadow:4px 4px 0 var(--ink);overflow:hidden;animation:miniIn .22s cubic-bezier(.2,.8,.2,1)}
+.watch .pwrap.float.vert .player{--mini-w:112px}
+.watch .pwrap.float .vp-ctl,.watch .pwrap.float .vp-snd,.watch .pwrap.float .vp-hint,.watch .pwrap.float .vp-big,.watch .pwrap.float .vp-gest,.watch .pwrap.float .vp-spin{display:none!important}
+.watch .pwrap.float .vp-mini-tap{display:block;position:absolute;inset:0;z-index:7;cursor:pointer}
+.watch .pwrap.float .vp-mini-x{display:grid;place-items:center;position:absolute;z-index:8;top:6px;right:6px;width:26px;height:26px;border-radius:50%;border:2px solid var(--ink);background:var(--yellow);color:var(--ink);box-shadow:1px 1px 0 var(--ink)}
+.watch .pwrap.float .vp-mini-x .ic{width:13px;height:13px}
+@keyframes miniIn{from{transform:translateY(-10px) scale(.92);opacity:0}to{transform:none;opacity:1}}
+@media (min-width:900px){.watch .pwrap.float .player{right:calc(max(0px,(100vw - 960px) / 2) + 14px);--mini-w:260px}.watch .pwrap.float.vert .player{--mini-w:140px}}

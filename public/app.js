@@ -671,6 +671,8 @@ const playerHtml = (p) => `
   <i class="vp-spin" hidden></i>
   <button type="button" class="vp-snd">${ic('mute', 'sm')} ${_t('snd_on')}</button>
   <button type="button" class="vp-x" aria-label="${esc(_t('close'))}">${ic('x', 'sm')}</button>
+  <span class="vp-mini-tap" role="button" aria-label="${esc(_t('mini_back'))}"></span>
+  <button type="button" class="vp-mini-x" aria-label="${esc(_t('close'))}">${ic('x', 'sm')}</button>
   <div class="vp-ctl">
     <button type="button" class="vp-p" aria-label="${esc(_t('aria_pp'))}">${ic('pause', 'sm')}</button>
     <div class="vp-bar" role="slider" aria-label="${esc(_t('aria_time'))}"><i class="buf"></i><i class="cur"></i><b class="knob"></b></div>
@@ -1024,19 +1026,30 @@ function openProduct(id) {
 function wirePlayer(p, v) {
   initPlayer($('#pbox'));
   v.addEventListener('playing', () => track('play', p.id), { once: true });
-  // a vertical video stays pinned at the top and shrinks (down to 55%) while the page scrolls, so it never disappears
-  const sb = $('#sBody'); const wrap = $('#pwrap');
+  // the player scrolls with the page like any content; once a PLAYING video has left the screen it keeps playing in a small floating
+  // window in the top corner (tap = back to it, ✕ = pause). The wrapper keeps its height meanwhile, so nothing below jumps.
+  const sb = $('#sBody'); const wrap = $('#pwrap'); const box = $('#pbox');
   if (sb._shrink) sb.removeEventListener('scroll', sb._shrink);
-  let shrinkRaf = 0;
+  let raf = 0; let dismissed = false;
+  const setFloat = (on) => {
+    if (on === wrap.classList.contains('float')) return;
+    if (on) { wrap.style.height = `${wrap.offsetHeight}px`; wrap.classList.add('float'); }
+    else { wrap.classList.remove('float'); wrap.style.height = ''; }
+  };
   sb._shrink = () => {
-    if (shrinkRaf) return;
-    shrinkRaf = requestAnimationFrame(() => {
-      shrinkRaf = 0;
-      const k = wrap.classList.contains('vert') ? Math.max(0.55, 1 - sb.scrollTop / 520) : 1;   // landscape players are already pinned at full size
-      wrap.style.setProperty('--k', k.toFixed(3)); wrap.classList.toggle('mini', k < 0.8);
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      const out = sb.scrollTop > (wrap.classList.contains('float') ? parseFloat(wrap.style.height) || wrap.offsetHeight : wrap.offsetHeight) - 48;
+      if (!out) dismissed = false;
+      setFloat(out && !dismissed && !v.paused && !document.body.classList.contains('pfs'));
     });
   };
   sb.addEventListener('scroll', sb._shrink, { passive: true });
+  v.addEventListener('pause', () => { if (wrap.classList.contains('float')) setFloat(false); });
+  v.addEventListener('play', () => sb._shrink());
+  box.querySelector('.vp-mini-tap')?.addEventListener('click', (e) => { e.stopPropagation(); sb.scrollTo({ top: 0, behavior: 'smooth' }); });
+  box.querySelector('.vp-mini-x')?.addEventListener('click', (e) => { e.stopPropagation(); dismissed = true; v.pause(); setFloat(false); });
   // the file itself is the source of truth for its shape: correct the layout once its size is known
   v.addEventListener('loadedmetadata', () => { if (v.videoWidth && v.videoHeight) { const a = clampAr(v.videoWidth / v.videoHeight); $('#pbox').style.setProperty('--ar', a); $('#pwrap').classList.toggle('vert', a < 1); } });
 }
