@@ -712,3 +712,47 @@ html.lite .xc-gen{background:radial-gradient(rgba(13,13,13,.16) 1.25px,transpare
 .click-wait{display:flex;align-items:center;justify-content:center;gap:8px}
 .spin-dot{width:12px;height:12px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spinDot .8s linear infinite}
 @keyframes spinDot{to{transform:rotate(360deg)}}
+
+/* ---------- payment sheet: grouped, clearly tappable rows ---------- */
+.po-head{display:flex;flex-direction:column;gap:10px;margin-bottom:4px}
+.po-head h3{margin:0}
+.po-sum{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border:2px solid var(--ink);border-radius:14px;background:#fff}
+.po-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:700 14px/18px var(--f-body);color:var(--var,#4a453e)}
+.po-sum b{font:800 18px/22px var(--f-head);white-space:nowrap}
+.po-group{display:flex;flex-direction:column;gap:12px;margin-top:6px}
+.po-gl{font:800 11.5px/14px var(--f-body);letter-spacing:.08em;text-transform:uppercase;color:var(--var,#5c574f);padding:6px 2px 0}
+.po{position:relative;display:grid;grid-template-columns:46px 1fr auto;align-items:center;gap:12px;width:100%;min-height:74px;padding:13px 12px 13px 13px;text-align:left;
+  border:2px solid var(--ink);border-radius:18px;background:#fff;box-shadow:3px 3px 0 var(--ink);cursor:pointer;transition:transform .1s,box-shadow .1s,background .15s;-webkit-tap-highlight-color:transparent}
+.po:active{transform:translate(3px,3px);box-shadow:0 0 0 var(--ink)}
+.po:disabled{opacity:.6}
+.po-ic{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;border:2px solid var(--ink);background:#F4F1EA}
+.po-ic .ic{width:22px;height:22px}.po-ic .star{width:26px;height:26px}
+.po-click .po-ic{background:#E3F2FF}.po-bal .po-ic{background:var(--mint)}.po-card .po-ic{background:#fff}
+.po-stars .po-ic,.po-wal .po-ic{background:#FFF3C4}
+.po-ic .click-dot{width:20px;height:20px;margin:0;vertical-align:0;box-shadow:inset 0 0 0 4px #fff,0 0 0 2.5px #0A7CFF}
+.po-t{min-width:0;display:flex;flex-direction:column;gap:3px}
+.po-t b{font:800 16.5px/20px var(--f-head)}
+.po-t small{font:600 12px/16px var(--f-body);color:var(--var,#5c574f)}
+.po-r{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.po-amt{font:800 15.5px/18px var(--f-head);white-space:nowrap;display:inline-flex;align-items:center;gap:3px}
+.po-amt .star{width:1.1em;height:1.1em}
+.po-go{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:var(--ink);color:#fff}
+.po-go .ic{width:16px;height:16px;transform:rotate(180deg)}
+/* the recommended option stands out */
+.po.rec{background:var(--yellow);box-shadow:5px 5px 0 var(--ink);margin-top:8px}
+.po.rec:active{transform:translate(5px,5px)}
+.po.rec .po-go{background:var(--ink);color:var(--yellow);width:34px;height:34px;animation:poNudge 1.6s ease-in-out infinite}
+.po-badge{position:absolute;top:-11px;left:14px;display:inline-flex;align-items:center;gap:4px;padding:2px 10px 2px 7px;border-radius:99px;background:var(--ink);color:var(--yellow);font:800 11px/16px var(--f-body);letter-spacing:.03em}
+.po-badge .ic{width:12px;height:12px}
+/* Stars wallet that does not cover the price: a quiet row with a top-up pill */
+.po.off{border-style:dashed;box-shadow:none;background:#fff}
+.po.off:active{transform:none}
+.po-top{display:inline-flex;align-items:center;gap:4px;padding:6px 10px;border-radius:99px;border:2px solid var(--ink);background:#FFF3C4;font:800 12px/14px var(--f-body);white-space:nowrap}
+.po-top .ic{width:13px;height:13px}
+.po-hint{display:flex;align-items:center;justify-content:center;gap:6px;margin:4px 0 0;font:600 12px/16px var(--f-body);color:var(--var,#5c574f)}
+.po-hint .ic{width:14px;height:14px}
+@keyframes poNudge{0%,100%{transform:translateX(0)}50%{transform:translateX(3px)}}
+@media (prefers-reduced-motion:reduce){.po.rec .po-go{animation:none}}
+html.lite .po.rec .po-go{animation:none}
+.po-t small b,.po-t small b.need{display:inline;font:800 12px/16px var(--f-body);color:#c4321d}
+.po-t small .star{width:1.05em;height:1.05em;vertical-align:-2px}

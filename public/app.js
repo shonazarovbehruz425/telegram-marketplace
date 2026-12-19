@@ -1037,6 +1037,16 @@ function closeSheet() {
 }
 
 // ---------- payment ----------
+// one payment option: icon tile, title + one line, amount and a "go" arrow; the recommended one carries a badge
+function payOpt({ kind, pay, topup, icon, title, sub, amount, rec = false, off = false, id }) {
+  const act = pay ? `data-pay="${pay}" data-id="${esc(id)}"` : `data-topup="${topup}"`;
+  return `<button class="po po-${kind}${rec ? ' rec' : ''}${off ? ' off' : ''}" ${act}>
+    ${rec ? `<span class="po-badge">${ic('check', 'sm')}${_t('pay_rec')}</span>` : ''}
+    <span class="po-ic">${icon}</span>
+    <span class="po-t"><b>${title}</b><small>${sub}</small></span>
+    <span class="po-r">${off ? `<span class="po-top">${ic('plus', 'sm')}${_t('pay_topup_short')}</span>` : `<span class="po-amt tnum">${amount}</span><span class="po-go">${ic('left')}</span>`}</span>
+  </button>`;
+}
 function openPay(p) {
   if (!isListed(p)) return;
   if (p.soldOut) { toast(_t('soldout_msg'), true); return; }
@@ -1046,16 +1056,23 @@ function openPay(p) {
   const canWal = (state.me.stars || 0) >= p.price_stars;
   const lack = p.price_stars - (state.me.stars || 0);
   // so'm first: Click, so'm balance, card; then Telegram Stars and the Stars wallet - only what the admin switched on
-  const opts = [
-    pm.click ? `<button class="pay-opt click" data-pay="click" data-id="${esc(p.id)}"><div><b><i class="click-dot"></i>${_t('pay_click')}</b><small>${_t('pay_click_s')}</small></div><span class="amt tnum">${sum(p.price_uzs)}</span></button>` : '',
-    pm.balance && canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} ${_t('pay_bal')}</b><small>${_t('pay_bal_s', fmt(state.me.balance))}</small></div><span class="amt tnum">${sum(p.price_uzs)}</span></button>` : '',
-    pm.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} ${_t('pay_card')}</b><small>${_t('pay_card_s')}</small></div><span class="amt tnum">${sum(p.price_uzs)}</span></button>` : '',
-    pm.stars ? `<button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_stars')}</b><small>${paidMsg(p, 'pay_stars_s')}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : '',
-    !pm.wallet ? '' : canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_s', fmt(state.me.stars))}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>`
-      : (state.me.stars || 0) > 0 ? `<button class="pay-opt wal off" data-topup="${lack}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_off', fmt(p.price_stars), fmt(state.me.stars || 0), fmt(lack))}</small></div><span class="amt tnum">+</span></button>` : '',
+  const som = [
+    pm.click && { kind: 'click', pay: 'click', icon: '<i class="click-dot"></i>', title: _t('pay_click'), sub: _t('pay_click_s'), amount: sum(p.price_uzs) },
+    pm.balance && canBal && { kind: 'bal', pay: 'balance', icon: ic('wallet'), title: _t('pay_bal'), sub: _t('pay_bal_s', fmt(state.me.balance)), amount: sum(p.price_uzs) },
+    pm.card && { kind: 'card', pay: 'card', icon: ic('card'), title: _t('pay_card'), sub: _t('pay_card_s'), amount: sum(p.price_uzs) },
   ].filter(Boolean);
-  $('#payCard').innerHTML = `<h3>${esc(_t('pay_title', p.name))}</h3>
-    ${opts.join('\n    ') || `<p class="note">${_t('pay_none')}</p>`}
+  const stars = [
+    pm.wallet && canWal && { kind: 'wal', pay: 'wallet', icon: STAR, title: _t('pay_wal'), sub: _t('pay_wal_s', fmt(state.me.stars)), amount: `${STAR} ${fmt(p.price_stars)}` },
+    pm.stars && { kind: 'stars', pay: 'stars', icon: STAR, title: _t('pay_stars'), sub: paidMsg(p, 'pay_stars_s'), amount: `${STAR} ${fmt(p.price_stars)}` },
+    pm.wallet && !canWal && (state.me.stars || 0) > 0 && { kind: 'wal', topup: lack, off: true, icon: STAR, title: _t('pay_wal'), sub: _t('pay_wal_off', fmt(p.price_stars), fmt(state.me.stars || 0), fmt(lack)) },
+  ].filter(Boolean);
+  // the first option that pays at once is the recommended one (so'm before Stars)
+  const first = [...som, ...stars].find((o) => !o.off);
+  if (first) first.rec = true;
+  const group = (label, list) => (list.length ? `<div class="po-group"><span class="po-gl">${label}</span>${list.map((o) => payOpt({ ...o, id: p.id })).join('')}</div>` : '');
+  $('#payCard').innerHTML = `<div class="po-head"><h3>${_t('pay_choose')}</h3>
+      <div class="po-sum"><span class="po-name">${esc(p.name)}</span><b class="tnum">${sum(p.price_uzs)}</b></div></div>
+    ${som.length || stars.length ? `${group(_t('pay_g_som'), som)}${group(_t('pay_g_stars'), stars)}<p class="po-hint">${ic('check', 'sm')}${_t('pay_hint')}</p>` : `<p class="note">${_t('pay_none')}</p>`}
     <button class="btn-glass btn-block" data-payclose>${_t('close')}</button>`;
   showAnimated($('#pay'));
 }
