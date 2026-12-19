@@ -158,6 +158,18 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
   // products customers can see (sold-out subscriptions included), sorted; section = 'plugin' | 'program' | 'ai' (omit = all)
   const listedProducts = (section) => allProducts().filter((p) => p.listed && (!section || p.section === section));
   const cardText = () => db.getSetting('card_text');
+  // ---- payment methods the admin switched on (settings 'pay_methods' = JSON { click, balance, card, stars, wallet }; missing = on) ----
+  // so'm first: Click, so'm balance, card transfer; then Telegram Stars and the Stars wallet
+  const PAY_METHODS = ['click', 'balance', 'card', 'stars', 'wallet'];
+  const paySwitches = () => { let o = {}; try { o = JSON.parse(db.getSetting('pay_methods') || '{}') || {}; } catch { o = {}; } return Object.fromEntries(PAY_METHODS.map((m) => [m, o[m] !== false])); };
+  // switched on AND usable right now (card needs the card details, Click its credentials)
+  const payOn = (m) => {
+    if (!PAY_METHODS.includes(m) || !paySwitches()[m]) return false;
+    if (m === 'card') return !!cardText();
+    if (m === 'click') return api.click.enabled();
+    return true;
+  };
+  const payMethods = () => Object.fromEntries(PAY_METHODS.map((m) => [m, payOn(m)]));
   // repeatable (AI, own item per sale) products can be bought again and again: nobody "owns" them in the one-purchase sense
   const owns = async (userId, productId) => !db.isRepeatable(productId) && !!(await db.paidOrderFor(userId, productId));
   // the `files` argument of sendPhoto for a product's cover image, or null (async: the image may live in object storage)
@@ -672,7 +684,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
   let botUser = null;
   const botName = async () => { if (botUser === null) { try { botUser = (await tg.call('getMe'))?.username || ''; } catch { return ''; } } return botUser; };
   const api = {
-    catalog, init, product, products, allProducts, listedProducts, coverUpload, stockSummary, canPay, STOCK_TTL_SEC, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
+    catalog, init, PAY_METHODS, paySwitches, payOn, payMethods, product, products, allProducts, listedProducts, coverUpload, stockSummary, canPay, STOCK_TTL_SEC, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
     refStars, refDailyCap, refChannels, refStatus, checkReferral, verifyTelegramChannel, trackedUrl, verifyGo,
     redeemPromo, starsOrderFor, clickOrderFor, finishPaid, serial, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
     onDuplicateOwned, notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, sweepReferrals, startSweeper, ORDER_TTL_SEC, langOf,

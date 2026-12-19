@@ -140,7 +140,7 @@ const aiBtns = b.filter((x) => /^p:/.test(x.callback_data));
 assert.deepEqual(aiBtns.map((x) => x.callback_data), ['p:ai-acc:cs:my', 'p:ai-link:cs:my', 'p:ai-one:cs:my', 'p:ai-two:cs:my', 'p:ai-empty:cs:my']);
 const empt = aiBtns.find((x) => /ai-empty/.test(x.callback_data));
 assert.equal(empt.style, 'danger'); assert.match(empt.text, /Tugagan/);
-assert.match(aiBtns[0].text, /ChatGPT <Plus> · 1 oy - ⭐50/); assert.equal(aiBtns[0].style, 'success');
+assert.match(aiBtns[0].text, /ChatGPT <Plus> · 1 oy - 10 000 so'm/); assert.equal(aiBtns[0].style, 'success');
 assert.ok(!b.some((x) => /ai-off|ai-unconf/.test(x.callback_data)), 'inactive / unconfigured hidden');
 assert.match(lv.params.text, /sotuvda: 4 · 🔴 tugagan: 1/);
 assert.ok(b.some((x) => x.callback_data === 'cs:my' && /Orqaga/.test(x.text)), 'back -> chooser with origin');

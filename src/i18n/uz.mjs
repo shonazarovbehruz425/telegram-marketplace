@@ -9,7 +9,8 @@ export default {
   // ---- product card ----
   whats_inside: 'Nimalar bor:',
   owned_tail: '✔️ <b>Siz sotib olgansiz</b>',
-  price_tail: (stars, uzs) => `💰 <b>⭐ ${fmt(stars)}</b> Stars  yoki  <b>${fmt(uzs)}</b> so'm`,
+  price_tail: (uzs, stars) => `💰 <b>${fmt(uzs)} so'm</b>${stars ? `  ·  yoki <b>⭐ ${fmt(stars)}</b> Stars` : ''}`,
+  uzs_short: "so'm",
   btn_dl_again: '⬇️ Faylni qayta yuborish',
   btn_buy_stars: (n) => `⭐ Stars bilan sotib olish (${fmt(n)})`,
   btn_buy_wallet: (price, bal) => `⭐ Stars hisobidan (${fmt(price)} / ${fmt(bal)})`,
@@ -117,7 +118,7 @@ export default {
   // ---- callback answers ----
   a_wallet_low: 'Stars hisobingiz yetarli emas', a_balance_low: 'Balansingiz yetarli emas', a_owned: 'Siz allaqachon sotib olgansiz',
   a_owned_sending: 'Siz allaqachon sotib olgansiz - fayl yuborilmoqda', a_paid_wallet: "Stars hisobidan to'landi ✅", a_paid_balance: "Balansdan to'landi ✅",
-  a_card_off: "Karta orqali to'lov hozircha yoqilmagan. Stars dan foydalaning.", a_not_found: 'Topilmadi', a_loading: 'Yuklanmoqda...', a_sending: 'Yuborilmoqda...',
+  a_method_off: "Bu to'lov usuli hozircha o'chirilgan.", a_card_off: "Karta orqali to'lov hozircha yoqilmagan. Stars dan foydalaning.", a_not_found: 'Topilmadi', a_loading: 'Yuklanmoqda...', a_sending: 'Yuborilmoqda...',
 
   // ---- pre-checkout errors ----
   pre_topup: "Miqdor noto'g'ri. Qaytadan urinib ko'ring.",
@@ -142,12 +143,12 @@ export default {
   // ---- bot profile (menu, descriptions) ----
   cmd: { start: 'Boshlash', catalog: 'Plaginlar katalogi', about: 'Plagin nima?', profile: 'Profil, balans, referal', my: 'Xaridlarim', lang: 'Til / Language', help: 'Yordam' },
   menu_btn: "🛒 Do'kon",
-  bot_desc: "AI video plaginlar do'koni: har bir plagin uchun namuna video. Stars yoki karta bilan to'lang - fayl darhol yuboriladi.",
+  bot_desc: "AI video plaginlar do'koni: har bir plagin uchun namuna video. So'mda (Click, karta) yoki Stars bilan to'lang - fayl darhol yuboriladi.",
   bot_short: "AI video plaginlar do'koni 🎬",
 
   // ---- Mini App API errors ----
   e_open_tg: 'Telegram ichida oching (initData tasdiqlanmadi)', e_many: "Juda ko'p so'rov", e_blocked: 'Akkaunt bloklangan',
   e_no_product: 'Mahsulot mavjud emas', e_owned: 'Siz allaqachon sotib olgansiz', e_invoice: "Hisob-faktura yaratib bo'lmadi",
-  e_card_off: "Karta orqali to'lov hozircha yoqilmagan", e_start_bot: 'Avval botga /start yuboring', e_wallet_low: 'Stars hisob yetarli emas', e_balance_low: 'Balans yetarli emas',
+  e_method_off: "Bu to'lov usuli hozircha o'chirilgan", e_card_off: "Karta orqali to'lov hozircha yoqilmagan", e_start_bot: 'Avval botga /start yuboring', e_wallet_low: 'Stars hisob yetarli emas', e_balance_low: 'Balans yetarli emas',
   e_amount: (min, max) => `Miqdor ${min} dan ${max} gacha bo'lsin`, e_order_nf: 'Buyurtma topilmadi', e_url_unset: 'Server manzili sozlanmagan', e_lang: "Til noto'g'ri",
 };

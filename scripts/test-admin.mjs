@@ -37,7 +37,7 @@ async function boot(env, useDb = db) {
   const admin = createAdmin({ db: useDb, core, tg, env, root });
   const server = createHttp({ db: useDb, core, bot, env, root, admin });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { server, url: `http://127.0.0.1:${server.address().port}`, core };
+  return { server, url: `http://127.0.0.1:${server.address().port}`, core, bot };
 }
 let n = 0; const ok = (s) => console.log(`ok ${++n} ${s}`);
 
@@ -53,7 +53,7 @@ assert.equal((await fetch(weak.url + '/telegram-plugin')).status, 404);
 weak.server.close();
 ok('weak password (<10) keeps panel disabled');
 
-const { server, url, core } = await boot({ BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', PUBLIC_URL: 'https://shop.example.test' });
+const { server, url, core, bot } = await boot({ BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', PUBLIC_URL: 'https://shop.example.test' });
 let cookie = '';
 const call = async (p, body, hdr = {}) => {
   const r = await fetch(url + '/telegram-plugin/api' + p, {
@@ -260,6 +260,50 @@ assert.equal(db.getSetting('referral_percent'), null, 'the old referral percent 
 assert.equal((await call('/settings', { card_text: '', referral_percent: 99 })).status, 200, 'an old client that still sends referral_percent is not an error');
 { const st = (await call('/settings')).body; assert.equal(st.card_text, ''); assert.equal(st.click.enabled, false); assert.equal(st.click.prepareUrl, 'https://shop.example.test/click/prepare'); assert.ok(!JSON.stringify(st).includes('referral_percent')); }
 ok('products and settings validation');
+
+// payment methods: the admin switches them; the Mini App, the API and the bot follow (so'm first)
+{
+  const mini = async (p, body, who = 2004) => { const r = await fetch(`${url}${p}`, { method: body ? 'POST' : 'GET', headers: { 'x-dev-user': String(who), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  await call('/settings', { card_text: 'Karta: 8600 0000 0000 0000' });
+  let st = (await call('/settings')).body.pay;
+  assert.deepEqual(st.switches, { click: true, balance: true, card: true, stars: true, wallet: true }, 'everything on by default');
+  assert.equal(st.live.click, false, 'Click switched on but not configured -> not live');
+  assert.equal(st.live.card, true);
+  // switch Stars and the Stars wallet off
+  let r = await call('/settings', { pay_methods: { stars: false, wallet: false } });
+  assert.equal(r.status, 200); assert.equal(r.body.pay.switches.stars, false); assert.equal(r.body.pay.switches.card, true, 'other switches untouched');
+  assert.equal((await call('/settings')).body.card_text, 'Karta: 8600 0000 0000 0000', 'saving switches keeps the card details');
+  const pay = (await mini('/api/state')).body.payments;
+  assert.deepEqual(pay, { click: false, balance: true, card: true, stars: false, wallet: false });
+  for (const [path, body] of [['/api/buy/stars', { id: 'reelforge' }], ['/api/buy/wallet', { id: 'reelforge' }], ['/api/topup/stars', { amount: 100 }]]) {
+    const x = await mini(path, body);
+    assert.equal(x.status, 409, path); assert.equal(x.body.code, 'method_off', path);
+  }
+  // the bot: no Stars buttons on the product card, old Stars buttons answer "switched off"
+  calls.length = 0;
+  await bot.handle({ update_id: 901, callback_query: { id: 'pmq', from: { id: 2004, first_name: 'Pm' }, data: 'p:reelforge', message: { message_id: 9, chat: { id: 2004, type: 'private' } } } });
+  const card = calls.filter((c) => c.params?.chat_id === 2004 && c.params?.reply_markup).pop();
+  const datas = card.params.reply_markup.inline_keyboard.flat().map((b) => b.callback_data || '');
+  assert.ok(datas.includes('bc:reelforge'), 'card button'); assert.ok(!datas.some((d) => /^(bs|bw):/.test(d)), 'no Stars buttons');
+  assert.ok(!/⭐/.test(card.params.caption || card.params.text || ''), "price only in so'm while Stars is off");
+  calls.length = 0;
+  await bot.handle({ update_id: 902, callback_query: { id: 'pmq2', from: { id: 2004, first_name: 'Pm' }, data: 'bw:reelforge', message: { message_id: 9, chat: { id: 2004, type: 'private' } } } });
+  assert.ok(calls.some((c) => c.method === 'answerCallbackQuery' && /o'chirilgan/.test(c.params.text || '')), 'old Stars button: switched off');
+  assert.ok(!calls.some((c) => c.method === 'sendInvoice' || c.method === 'createInvoiceLink'), 'no invoice');
+  // at least one method must stay on
+  r = await call('/settings', { pay_methods: { click: false, balance: false, card: false } });
+  assert.equal(r.status, 400); assert.equal(r.body.field, 'pay_methods');
+  assert.equal((await call('/settings', { pay_methods: 'x' })).status, 400);
+  // back on: the Stars order of buttons is after the so'm ones
+  assert.equal((await call('/settings', { pay_methods: { stars: true, wallet: true } })).status, 200);
+  calls.length = 0;
+  await bot.handle({ update_id: 903, callback_query: { id: 'pmq3', from: { id: 2004, first_name: 'Pm' }, data: 'p:reelforge', message: { message_id: 9, chat: { id: 2004, type: 'private' } } } });
+  const kb2 = calls.filter((c) => c.params?.chat_id === 2004 && c.params?.reply_markup).pop().params.reply_markup.inline_keyboard.flat().map((b) => b.callback_data || '');
+  assert.ok(kb2.indexOf('bc:reelforge') < kb2.indexOf('bs:reelforge'), "so'm (card) before Stars");
+  assert.equal((await mini('/api/state')).body.payments.stars, true);
+  await call('/settings', { card_text: '' });
+}
+ok("payment methods: admin switches (default on, at least one), /api/state + API 409 method_off, bot hides / refuses switched-off methods, so'm first");
 
 // dashboard + broadcast
 const dsh = await call('/dashboard');

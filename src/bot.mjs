@@ -54,7 +54,7 @@ export function createBot({ db, tg, core, env }) {
   // plugin card caption (unchanged since the plugin-only days)
   function caption(p, owned, t) {
     const feats = p.features.map((f) => `✅ ${esc(f)}`).join('\n');
-    const tail = owned ? t.owned_tail : t.price_tail(p.price_stars, p.price_uzs);
+    const tail = owned ? t.owned_tail : t.price_tail(p.price_uzs, starsShown() ? p.price_stars : 0);
     const head = `🎬 <b>${esc(p.name)}</b> · <i>v${p.version}</i>\n<i>${esc(p.tagline)}</i>\n🎞 <b>${t.format[p.format] || t.format.adaptive}</b>${p.aspect ? ` · ${aspectLabel(p.aspect)}` : ''}`;
     let c = `${head}\n\n<blockquote>${esc(p.description)}</blockquote>\n\n<b>${t.whats_inside}</b>\n<blockquote>${feats}</blockquote>\n\n${tail}`;
     if (c.length > 1000) c = `${head}\n\n<b>${t.whats_inside}</b>\n<blockquote>${feats}</blockquote>\n\n${tail}`;
@@ -70,7 +70,7 @@ export function createBot({ db, tg, core, env }) {
     const tail = [];
     if (st.owned) tail.push(t.owned_tail);
     else {
-      tail.push(t.price_tail(p.price_stars, p.price_uzs));
+      tail.push(t.price_tail(p.price_uzs, starsShown() ? p.price_stars : 0));
       if (st.held) tail.push(t.held_line);
       else if (p.soldOut) tail.push(t.soldout_line);
       else if (p.stockBased && p.stockMode === 'unique' && p.stock && p.stock.available <= 5) tail.push(t.stock_left(p.stock.available));
@@ -99,14 +99,18 @@ export function createBot({ db, tg, core, env }) {
     return withRet(sec === 'plugin' ? `pg:${page}` : `sl:${sec}:${page}`, ret);
   }
 
-  // the payment buttons of a product (Stars, Stars wallet when it covers the price, balance when it covers the price, card, open the Mini App)
+  // the Stars price is mentioned only while a Stars method is switched on
+  const starsShown = () => core.payOn('stars') || core.payOn('wallet');
+  // the payment buttons of a product, so'm first: Click, so'm balance (when it covers the price), card; then Stars, Stars wallet.
+  // Only the methods the admin switched on (admin panel -> Sozlamalar -> To'lov usullari).
   async function payRows(p, userId, t) {
-    const rows = [[{ text: t.btn_buy_stars(p.price_stars), callback_data: `bs:${p.id}`, style: 'success' }]];
+    const rows = [];
     const u = await db.getUser(userId);
-    if (u && u.balance_stars >= p.price_stars) rows.push([{ text: t.btn_buy_wallet(p.price_stars, u.balance_stars), callback_data: `bw:${p.id}`, style: 'success' }]);
-    if (u && u.balance_uzs >= p.price_uzs) rows.push([{ text: t.btn_buy_balance(p.price_uzs), callback_data: `bb:${p.id}`, style: 'success' }]);
-    if (core.click.enabled()) rows.push([{ text: t.btn_buy_click(p.price_uzs), callback_data: `bk:${p.id}`, style: 'success' }]);
-    if (core.cardText()) rows.push([{ text: t.btn_buy_card(p.price_uzs), callback_data: `bc:${p.id}`, style: 'success' }]);
+    if (core.payOn('click')) rows.push([{ text: t.btn_buy_click(p.price_uzs), callback_data: `bk:${p.id}`, style: 'success' }]);
+    if (core.payOn('balance') && u && u.balance_uzs >= p.price_uzs) rows.push([{ text: t.btn_buy_balance(p.price_uzs), callback_data: `bb:${p.id}`, style: 'success' }]);
+    if (core.payOn('card')) rows.push([{ text: t.btn_buy_card(p.price_uzs), callback_data: `bc:${p.id}`, style: 'success' }]);
+    if (core.payOn('stars')) rows.push([{ text: t.btn_buy_stars(p.price_stars), callback_data: `bs:${p.id}` }]);
+    if (core.payOn('wallet') && u && u.balance_stars >= p.price_stars) rows.push([{ text: t.btn_buy_wallet(p.price_stars, u.balance_stars), callback_data: `bw:${p.id}` }]);
     return rows;
   }
   const appRow = (p, t) => {
@@ -269,13 +273,13 @@ export function createBot({ db, tg, core, env }) {
     const rows = slice.map((p) => {
       if (section === 'plugin') {
         return p.available
-          ? [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ⭐${fmt(p.price_stars)}`, callback_data: withRet(`p:${p.id}`, ret), style: 'success' }]
+          ? [{ text: `${owned.has(p.id) ? '✔️' : '🎬'} ${p.name} - ${fmt(p.price_uzs)} ${t.uzs_short}`, callback_data: withRet(`p:${p.id}`, ret), style: 'success' }]
           : [{ text: t.cat_unavail(p.name), callback_data: `na:${p.id}`, style: 'danger' }];
       }
       // programs / AI products: a sold-out card still opens (it says "Tugagan" and offers no pay buttons)
       if (p.soldOut) return [{ text: t.btn_soldout(p.name), callback_data: withRet(`p:${p.id}`, ret), style: 'danger' }];
       const mark = owned.has(p.id) && !p.repeatable ? '✔️' : ITEM_EMOJI[p.section];
-      return [{ text: `${mark} ${p.name}${p.duration ? ` · ${p.duration}` : ''} - ⭐${fmt(p.price_stars)}`, callback_data: withRet(`p:${p.id}`, ret), style: 'success' }];
+      return [{ text: `${mark} ${p.name}${p.duration ? ` · ${p.duration}` : ''} - ${fmt(p.price_uzs)} ${t.uzs_short}`, callback_data: withRet(`p:${p.id}`, ret), style: 'success' }];
     });
     const nav = [];
     if (page > 0) nav.push({ text: '⬅️', callback_data: to(page - 1), style: 'danger' });
@@ -363,7 +367,7 @@ export function createBot({ db, tg, core, env }) {
       refs: p.referrals_count, refRewarded: p.referrals_rewarded, refPending: p.referrals_pending, refStars: p.referral_stars, refEarned: p.referral_earned, perFriend: core.refStars(), link,
     });
     const rows = [
-      [{ text: t.btn_topup, callback_data: 'tu', style: 'success' }, { text: t.btn_promo, callback_data: 'pm' }],
+      core.payOn('wallet') ? [{ text: t.btn_topup, callback_data: 'tu', style: 'success' }, { text: t.btn_promo, callback_data: 'pm' }] : [{ text: t.btn_promo, callback_data: 'pm' }],
       [{ text: t.btn_phone(!!p.phone), callback_data: 'ph' }],
       [{ text: t.btn_invite, url: `https://t.me/share/url?url=${enc(link)}&text=${enc(t.share_text)}` }],
       [{ text: t.btn_my, callback_data: 'my:pf' }, { text: t.btn_refs, callback_data: 'refs' }],
@@ -857,6 +861,9 @@ export function createBot({ db, tg, core, env }) {
       return send(chat, t.promo_prompt, { reply_markup: { inline_keyboard: [[{ text: t.promo_cancel_btn, callback_data: 'pmx' }]] } });
     }
     if (cb.data === 'pmx') { promoWait.delete(uid); await answer(cb.id, t.cancelled.replace('.', '')); return tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id }); }
+    // a payment method the admin switched off: the old buttons in the chat say so instead of paying
+    const PAY_CB = { bs: 'stars', bw: 'wallet', bb: 'balance', bc: 'card', bk: 'click', tu: 'wallet' };
+    if (PAY_CB[kind] && !core.payOn(PAY_CB[kind])) return answer(cb.id, t.a_method_off, true);
     if (cb.data === 'tu') {
       await answer(cb.id);
       const v = await topupView(uid);

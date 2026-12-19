@@ -101,6 +101,10 @@ function toast(msg, err = false) {
 
 // ---------- derived data ----------
 const owned = () => state.products.filter((p) => p.owned);
+// prices are in so'm first; the Stars price is only mentioned while a Stars method is switched on
+const sum = (n) => `${fmt(n)} ${_t('uzs')}`;
+const starsOn = () => !!(state.payments?.stars || state.payments?.wallet);
+const priceSub = (p) => (starsOn() ? `${_t('or_stars')} ${STAR} ${fmt(p.price_stars)}` : '');
 // "N marta ko'rilgan" (people who opened the product page), always shown - 0 too
 const viewsTxt = (p, short = false) => _t(short ? 'views_s' : 'views', p.views || 0);
 const viewsChip = (p) => `<span class="vw tnum">${ic('eye', 'sm')}${esc(viewsTxt(p, true))}</span>`;
@@ -159,13 +163,13 @@ function thumb(p, { small = false } = {}) {
     <span class="bgb" style="background-image:url('${esc(p.poster)}')"></span><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">
     <span class="yt-play">${ic('play')}</span>
     ${small ? '' : `<span class="yt-badge l">${_t('badge_sample')}</span>`}
-    ${p.owned ? `<span class="yt-badge r mint">${_t('badge_yours')}</span>` : `<span class="yt-badge r tnum">${STAR} ${fmt(p.price_stars)}</span>`}
+    ${p.owned ? `<span class="yt-badge r mint">${_t('badge_yours')}</span>` : `<span class="yt-badge r tnum">${sum(p.price_uzs)}</span>`}
   </div>`;
 }
 function shortsCard(p, i = 0) {
   const nopic = !p.poster;
   return `<article class="sh" data-open="${esc(p.id)}" data-vid="${esc(p.video)}" style="--i:${Math.min(i, 10)}${nopic ? `;${xGrad(p)};background:linear-gradient(135deg,hsl(var(--h1) 82% 70%),hsl(var(--h2) 78% 58%))` : ''}">
-    ${nopic ? genCover(p) : `<img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">`}<span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
+    ${nopic ? genCover(p) : `<img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">`}<span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${sum(p.price_uzs)}</span>`}
     <div class="txt"><div class="fm"><i class="k-${kindOf(p)}">${esc(_t('kshort_' + kindOf(p)))}</i>${p.aspect ? `<i class="mono">${aspectText(p.aspect)}</i>` : ''}</div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)}</span>${viewsChip(p)}</div></article>`;
 }
 // ---- program / AI cards: the cover on top (a generated gradient + icon + initial when there is none), the details below ----
@@ -180,7 +184,7 @@ function xcCard(p, i = 0) {
   const h1 = hue(p.id + p.name), h2 = (h1 + 52) % 360;
   const sold = p.soldOut && !p.owned;   // what the customer already bought is theirs: no "Tugagan" ribbon / "Qoldi: N" pill on it
   const left = !p.owned && typeof p.stock === 'number' && p.stock > 0 && p.stock <= 5 && !p.soldOut ? p.stock : null;
-  const corner = p.owned ? `<span class="pb mint tnum">✓${boughtTxt(boughtN(p))}</span>` : p.soldOut ? '' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`;
+  const corner = p.owned ? `<span class="pb mint tnum">✓${boughtTxt(boughtN(p))}</span>` : p.soldOut ? '' : `<span class="pb tnum">${sum(p.price_uzs)}</span>`;
   const meta = sec === 'ai'
     ? `<div class="xc-chips">${p.duration ? `<i class="dur">${ic('clock', 'sm')}${esc(p.duration)}</i>` : ''}${dlChip(p)}</div>`
     : `<span class="xc-m">${esc(catL(p.category))}${p.version ? ` · v${esc(p.version)}` : ''}</span>`;
@@ -220,7 +224,7 @@ function otherHint(sec, q = state.q) {
 // Long (landscape 16:9) plugins live in two slowly drifting rows, right -> left, looping for ever; everything else stays in the 2-column grid
 const LONG_W = 236, LONG_GAP = 12, LONG_SPEED = 19;   // px, px, px per second (slow drift)
 function longCard(p) {
-  return `<article class="sh lg" data-open="${esc(p.id)}"><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async"><span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${STAR} ${fmt(p.price_stars)}</span>`}
+  return `<article class="sh lg" data-open="${esc(p.id)}"><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async"><span class="pl">${ic('play')}</span>${p.owned ? '<span class="pb mint">✓</span>' : `<span class="pb tnum">${sum(p.price_uzs)}</span>`}
     <div class="txt"><div class="fm"><i class="k-long">${esc(_t('kshort_long'))}</i><i class="mono">${p.aspect ? aspectText(p.aspect) : '16:9'}</i></div><b>${esc(p.name)}</b><span>${esc(catL(p.category))} · v${esc(p.version)} · ${esc(viewsTxt(p, true))}</span></div></article>`;
 }
 function longRows(items) {
@@ -247,7 +251,7 @@ function ytfCard(p, i = 0) {
       ${nopic ? genCover(p) : `<span class="bgb" style="background-image:url('${esc(p.poster)}')"></span><img class="ph" src="${esc(p.poster)}" alt="" loading="lazy" decoding="async">`}
       ${p.video ? `<span class="yt-play">${ic('play')}</span>` : ''}
       <span class="yt-badge l mono">${p.aspect ? aspectText(p.aspect) : '16:9'}</span>
-      ${p.owned ? `<span class="yt-badge r mint">${_t('badge_yours')}</span>` : `<span class="yt-badge r tnum">${STAR} ${fmt(p.price_stars)}</span>`}
+      ${p.owned ? `<span class="yt-badge r mint">${_t('badge_yours')}</span>` : `<span class="yt-badge r tnum">${sum(p.price_uzs)}</span>`}
     </div>
     <div class="yt-meta">${avatar(p)}<div class="yt-txt"><h3>${esc(p.name)}</h3><p>Plugin Market · ${esc(catL(p.category))}</p><p class="tnum">${esc([viewsTxt(p), p.version ? `v${p.version}` : ''].filter(Boolean).join(' · '))}</p>${p.tagline ? `<p class="ytf-tl">${esc(p.tagline)}</p>` : ''}</div></div>
   </article>`;
@@ -390,7 +394,7 @@ function viewProfile() {
           <button class="me-id tnum" data-copyid="${esc(u.id)}" title="${esc(_t('copy'))}">ID: ${esc(u.id)} ${ic('copy', 'sm')}</button></div>
       </div>
       <div class="me-bal ${digits > 10 ? 'long' : ''}"><div><span>${_t('balance_l')}</span><b class="tnum">${fmt(m.balance)} <small>${_t('uzs')}</small></b></div><span class="me-w">${ic('wallet')}</span></div>
-      <div class="me-stars"><div><span>${_t('stars_l')}</span><b class="tnum">${STAR} ${fmt(m.stars || 0)}</b></div><button class="btn-ink" data-topup>${ic('plus', 'sm')}${_t('topup_btn')}</button></div>
+      <div class="me-stars"><div><span>${_t('stars_l')}</span><b class="tnum">${STAR} ${fmt(m.stars || 0)}</b></div>${state.payments?.wallet ? `<button class="btn-ink" data-topup>${ic('plus', 'sm')}${_t('topup_btn')}</button>` : ''}</div>
       <div class="me-tiles">
         <div class="me-tile"><span>${_t('phone')}</span><b class="tnum">${m.phone ? `${esc(m.phone)}${m.phone_verified ? ' ✓' : ''}` : _t('not_linked')}</b></div>
         <div class="me-tile"><span>${_t('purchases')}</span><b class="tnum">${owned().length}</b></div>
@@ -815,7 +819,7 @@ function buyBar(p) {
   if (p.owned) {
     bar.innerHTML = `<button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}${_t('send_bot')}</button><button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button>`;
   } else {
-    bar.innerHTML = `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">${_t('buy')}<small>${STAR} ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} ${_t('uzs')}</small></span></button>`;
+    bar.innerHTML = `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">${_t('buy')} · ${sum(p.price_uzs)}${priceSub(p) ? `<small>${priceSub(p)}</small>` : ''}</span></button>`;
   }
 }
 // ---------- program / AI product page ----------
@@ -831,7 +835,7 @@ function xActs(p) {
   const send = p.owned ? `<button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}${_t('send_bot')}</button>` : '';
   if (p.owned && !stockBased(p)) return `<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button>${send}${share}`;
   const buy = !isListed(p) || (p.owned && !p.repeatable) ? '' : p.soldOut ? `<button class="btn-ink" disabled>${_t('soldout_btn')}</button>`
-    : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">${_t(p.owned ? 'buy_again' : 'buy')} · ${STAR} ${fmt(p.price_stars)}</button>`;
+    : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">${_t(p.owned ? 'buy_again' : 'buy')} · ${sum(p.price_uzs)}</button>`;
   return `${buy}${send}${share}`;
 }
 function buyBarX(p) {
@@ -839,7 +843,7 @@ function buyBarX(p) {
   if (p.owned && !stockBased(p)) return `${send}<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button>`;
   if ((p.owned && !p.repeatable) || !isListed(p)) return send;
   const buy = p.soldOut ? `<button class="btn-ink" disabled><span class="col">${_t('soldout_btn')}<small>${_t('soldout_s')}</small></span></button>`
-    : `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">${_t(p.owned ? 'buy_again' : 'buy')}<small>${STAR} ${fmt(p.price_stars)} · ${fmt(p.price_uzs)} ${_t('uzs')}</small></span></button>`;
+    : `<button class="btn-ink" data-buy="${esc(p.id)}"><span class="col tnum">${_t(p.owned ? 'buy_again' : 'buy')} · ${sum(p.price_uzs)}${priceSub(p) ? `<small>${priceSub(p)}</small>` : ''}</span></button>`;
   return `${send}${buy}`;
 }
 const xDyn = (p) => `<div class="acts" id="xacts">${xActs(p)}</div>${outOfStock(p) ? `<p class="xsold" role="status">${esc(_t('soldout_page'))}</p>` : hiddenNote(p)}`;
@@ -861,7 +865,7 @@ function pageHtmlX(p) {
       <div id="itemsHost">${itemsHtml(p)}</div>
       <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${esc(_t('sec_in', inSec(sec).length, _t('sec_' + sec)))}</span></div></div>
       ${desc ? `<div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">${_t('more')}</div></div>` : ''}
-      ${rel.length ? `<div class="rel"><h4>${esc(_t('next_' + sec))}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}"><div class="rel-cv" style="${xGrad(r)}">${r.poster ? `<img src="${esc(r.poster)}" alt="" loading="lazy" decoding="async">` : genCover(r)}${r.soldOut && !r.owned ? `<span class="xc-rib sm">${esc(_t('soldout'))}</span>` : ''}</div><div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(r.duration || catL(r.category))}</p><p class="pr tnum">${r.owned ? _t('owned_check') : r.soldOut ? esc(_t('soldout')) : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>` : ''}
+      ${rel.length ? `<div class="rel"><h4>${esc(_t('next_' + sec))}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}"><div class="rel-cv" style="${xGrad(r)}">${r.poster ? `<img src="${esc(r.poster)}" alt="" loading="lazy" decoding="async">` : genCover(r)}${r.soldOut && !r.owned ? `<span class="xc-rib sm">${esc(_t('soldout'))}</span>` : ''}</div><div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(r.duration || catL(r.category))}</p><p class="pr tnum">${r.owned ? _t('owned_check') : r.soldOut ? esc(_t('soldout')) : sum(r.price_uzs)}</p></div></div>`).join('')}</div>` : ''}
     </div></div>`;
 }
 
@@ -983,12 +987,12 @@ function openProduct(id) {
         <p class="tagline" style="margin-top:6px">${esc(p.tagline)}</p></div>
       <div class="acts">
         ${p.owned ? `<button class="btn-mint" data-dl="${p.orderId}">${ic('down', 'sm')}${_t('download')}</button><button class="btn-glass" data-send="${p.orderId}">${ic('send', 'sm')}${_t('send_bot')}</button>`
-          : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">${_t('buy')} · ${STAR} ${fmt(p.price_stars)}</button>`}
+          : `<button class="btn-ink tnum" data-buy="${esc(p.id)}">${_t('buy')} · ${sum(p.price_uzs)}</button>`}
         <button class="btn-glass" data-pshare="${esc(p.id)}">${ic('share', 'sm')}${_t('share')}</button>
       </div>${hiddenNote(p)}
       <div class="chan">${avatar(p)}<div><b>Plugin Market</b><span>${_t('plugins_in', inSec('plugin').length, esc(catL(p.category)))}</span></div></div>
       <div class="dbox" data-dbox><p>${esc(desc)}</p><div class="more">${_t('more')}</div></div>
-      <div class="rel"><h4>${_t('next_plugins')}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(catL(r.category))} · ${esc(viewsTxt(r, true))}</p><p class="pr tnum">${r.owned ? _t('owned_check') : `${STAR} ${fmt(r.price_stars)}`}</p></div></div>`).join('')}</div>
+      <div class="rel"><h4>${_t('next_plugins')}</h4>${rel.map((r) => `<div class="rel-i" data-open="${esc(r.id)}">${thumb(r, { small: true })}<div class="yt-txt"><h3>${esc(r.name)}</h3><p>${esc(catL(r.category))} · ${esc(viewsTxt(r, true))}</p><p class="pr tnum">${r.owned ? _t('owned_check') : sum(r.price_uzs)}</p></div></div>`).join('')}</div>
     </div></div>`;
   buyBar(p);
   showAnimated($('#sheet')); document.body.classList.add('lock'); $('#sBody').scrollTop = 0;
@@ -1037,14 +1041,21 @@ function openPay(p) {
   if (!isListed(p)) return;
   if (p.soldOut) { toast(_t('soldout_msg'), true); return; }
   track('buy', p.id);
+  const pm = state.payments || {};
   const canBal = state.me.balance >= p.price_uzs;
   const canWal = (state.me.stars || 0) >= p.price_stars;
+  const lack = p.price_stars - (state.me.stars || 0);
+  // so'm first: Click, so'm balance, card; then Telegram Stars and the Stars wallet - only what the admin switched on
+  const opts = [
+    pm.click ? `<button class="pay-opt click" data-pay="click" data-id="${esc(p.id)}"><div><b><i class="click-dot"></i>${_t('pay_click')}</b><small>${_t('pay_click_s')}</small></div><span class="amt tnum">${sum(p.price_uzs)}</span></button>` : '',
+    pm.balance && canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} ${_t('pay_bal')}</b><small>${_t('pay_bal_s', fmt(state.me.balance))}</small></div><span class="amt tnum">${sum(p.price_uzs)}</span></button>` : '',
+    pm.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} ${_t('pay_card')}</b><small>${_t('pay_card_s')}</small></div><span class="amt tnum">${sum(p.price_uzs)}</span></button>` : '',
+    pm.stars ? `<button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_stars')}</b><small>${paidMsg(p, 'pay_stars_s')}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : '',
+    !pm.wallet ? '' : canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_s', fmt(state.me.stars))}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>`
+      : (state.me.stars || 0) > 0 ? `<button class="pay-opt wal off" data-topup="${lack}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_off', fmt(p.price_stars), fmt(state.me.stars || 0), fmt(lack))}</small></div><span class="amt tnum">+</span></button>` : '',
+  ].filter(Boolean);
   $('#payCard').innerHTML = `<h3>${esc(_t('pay_title', p.name))}</h3>
-    <button class="pay-opt stars" data-pay="stars" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_stars')}</b><small>${paidMsg(p, 'pay_stars_s')}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>
-    ${canWal ? `<button class="pay-opt wal" data-pay="wallet" data-id="${esc(p.id)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_s', fmt(state.me.stars))}</small></div><span class="amt tnum">${STAR} ${fmt(p.price_stars)}</span></button>` : `<button class="pay-opt wal off" data-topup="${p.price_stars - (state.me.stars || 0)}"><div><b>${STAR} ${_t('pay_wal')}</b><small>${_t('pay_wal_off', fmt(p.price_stars), fmt(state.me.stars || 0), fmt(p.price_stars - (state.me.stars || 0)))}</small></div><span class="amt tnum">+</span></button>`}
-    ${canBal ? `<button class="pay-opt bal" data-pay="balance" data-id="${esc(p.id)}"><div><b>${ic('wallet', 'sm')} ${_t('pay_bal')}</b><small>${_t('pay_bal_s', fmt(state.me.balance))}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
-    ${state.payments.click ? `<button class="pay-opt click" data-pay="click" data-id="${esc(p.id)}"><div><b><i class="click-dot"></i>${_t('pay_click')}</b><small>${_t('pay_click_s')}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
-    ${state.payments.card ? `<button class="pay-opt bank" data-pay="card" data-id="${esc(p.id)}"><div><b>${ic('card', 'sm')} ${_t('pay_card')}</b><small>${_t('pay_card_s')}</small></div><span class="amt tnum">${fmt(p.price_uzs)}</span></button>` : ''}
+    ${opts.join('\n    ') || `<p class="note">${_t('pay_none')}</p>`}
     <button class="btn-glass btn-block" data-payclose>${_t('close')}</button>`;
   showAnimated($('#pay'));
 }

@@ -709,15 +709,22 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (route === 'GET /settings') {
       const base = core.httpsUrl() || core.publicUrl();
       const ck = core.click;
-      return json(res, 200, { card_text: db.getSetting('card_text') || '',
+      return json(res, 200, { card_text: db.getSetting('card_text') || '', pay: { switches: core.paySwitches(), live: core.payMethods() },
         click: { enabled: ck.enabled(), merchantApi: ck.merchantApi(), fiscal: ck.fiscal(), serviceId: ck.cfg.serviceId, merchantId: ck.cfg.merchantId,
           prepareUrl: base ? `${base}/click/prepare` : '', completeUrl: base ? `${base}/click/complete` : '', https: !!core.httpsUrl(),
           stats: await db.clickStats() } });
     }
     if (route === 'POST /settings') {   // referral_percent (the old 10 % scheme) is ignored if an old client still sends it
       const b = await readJson(req);
-      await db.setSetting('card_text', String(b.card_text ?? '').slice(0, 1000).trim());
-      return json(res, 200, { ok: true });
+      if (b.card_text !== undefined) await db.setSetting('card_text', String(b.card_text ?? '').slice(0, 1000).trim());
+      if (b.pay_methods !== undefined) {   // { click, balance, card, stars, wallet }: true / false; at least one must stay on
+        if (!b.pay_methods || typeof b.pay_methods !== 'object') return json(res, 400, { error: "To'lov usullari noto'g'ri", field: 'pay_methods' });
+        const next = { ...core.paySwitches() };
+        for (const m of core.PAY_METHODS) if (typeof b.pay_methods[m] === 'boolean') next[m] = b.pay_methods[m];
+        if (!core.PAY_METHODS.some((m) => next[m])) return json(res, 400, { error: "Kamida bitta to'lov usuli yoqilgan bo'lishi kerak", field: 'pay_methods' });
+        await db.setSetting('pay_methods', JSON.stringify(next));
+      }
+      return json(res, 200, { ok: true, pay: { switches: core.paySwitches(), live: core.payMethods() } });
     }
 
     // ---------- referral: Stars per friend + the channels a friend must join ----------

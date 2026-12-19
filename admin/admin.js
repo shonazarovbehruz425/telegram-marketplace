@@ -1365,6 +1365,24 @@ async function skClick(e) {
 
 // ---------- settings ----------
 const bubbleText = (t) => esc(t).replace(/&lt;(\/?)(b|i|u|s|code|blockquote|tg-spoiler)&gt;/g, (m, c, tg) => tg === 'tg-spoiler' ? `<${c}span class="spoil">` : `<${c}${tg}>`);
+// payment methods the customers see (so'm first). A switched-on method that cannot work yet says why.
+const PAY_INFO = {
+  click: ['🔵', 'Click', "Uzcard / Humo / Click ilovasi - avtomatik", (s) => (s.click?.enabled ? '' : "Click sozlanmagan (Render: CLICK_SERVICE_ID, CLICK_MERCHANT_ID, CLICK_SECRET_KEY)")],
+  balance: ['💰', "So'm balans", "Mijozning bot balansidan", () => ''],
+  card: ['💳', 'Karta orqali (chek)', "Mijoz chek yuboradi, siz tasdiqlaysiz", (s) => (s.card_text ? '' : "Karta rekvizitlari yozilmagan (pastdagi \"Karta orqali to'lov\")")],
+  stars: ['⭐', 'Telegram Stars', "Telegram ichida, darhol", () => ''],
+  wallet: ['🌟', 'Stars hisobi', "Mijoz oldindan to'ldirgan Stars hisobidan (to'ldirish ham shu)", () => ''],
+};
+function payCard(pay, s) {
+  if (!pay) return '';
+  return `<div class="card pm-card" style="margin-top:18px"><div class="card-h"><h3>To'lov usullari</h3><span class="muted">mijozlarga ko'rinadigan usullar · so'm birinchi</span></div>
+    <div class="pm-list">${Object.entries(PAY_INFO).map(([k, [icon, name, sub, why]]) => {
+      const on = !!pay.switches[k]; const live = !!pay.live[k]; const reason = on && !live ? why(s) : '';
+      return `<label class="pm-row${on ? ' on' : ''}"><span class="pm-ic">${icon}</span><span class="pm-t"><b>${name}</b><small>${esc(sub)}</small>${reason ? `<em class="warn">${esc(reason)}</em>` : ''}</span>
+        <span class="switch"><input type="checkbox" data-paym="${k}"${on ? ' checked' : ''}><i></i></span></label>`;
+    }).join('')}</div>
+    <p class="muted" style="font-size:12.5px;margin:10px 0 0">Narxlar mijozlarga so'mda ko'rsatiladi. Stars narxi faqat Telegram Stars yoki Stars hisobi yoqilgan bo'lsa qo'shimcha ko'rinadi.</p></div>`;
+}
 // Click: status, the two URLs for the Click cabinet, what is still missing
 function clickCard(c) {
   if (!c) return '';
@@ -1387,6 +1405,7 @@ async function settings(el) {
       <label class="field"><span>Rekvizitlar</span><textarea name="card_text" id="cardText" placeholder="Karta: 8600 0000 0000 0000&#10;Egasi: Ism Familiya">${esc(s.card_text)}</textarea></label>
       <div style="margin-top:20px"><button class="btn primary">Saqlash</button></div></div>
     <div><div class="muted" style="margin:0 0 8px;font-weight:600">Mijoz ko'radigan ko'rinish</div><div class="bubble-wrap"><div class="bubble" id="cardPrev"></div></div></div></form>
+    ${payCard(s.pay, s)}
     ${clickCard(s.click)}
     <div class="card rf" id="rfCard" style="margin-top:18px"></div>`;
   const prev = () => { const t = $('#cardText').value.trim(); $('#cardPrev').innerHTML = `💳 <b>Karta orqali to'lov</b>\n\n<blockquote>${t ? esc(t) : '<i>Karta o\'chiq - mijozga ko\'rinmaydi</i>'}</blockquote>\n\n<b>Qanday to'lanadi:</b>\n1️⃣ Kartaga summani o'tkazing\n2️⃣ <b>Chek rasmini</b> shu chatga yuboring\n3️⃣ Admin tasdiqlaydi - mahsulot avtomatik keladi`; };
@@ -1696,7 +1715,15 @@ async function watchBroadcast() {
 }
 
 // ---------- events ----------
-document.addEventListener('change', (e) => {
+document.addEventListener('change', async (e) => {
+  if (e.target.dataset?.paym) {
+    const el = e.target; const k = el.dataset.paym;
+    el.disabled = true;
+    const r = await act(() => api('/settings', { pay_methods: { [k]: el.checked } }), el.checked ? 'Yoqildi' : "O'chirildi");
+    if (!r) el.checked = !el.checked;
+    if (view === 'settings') show('settings');
+    return;
+  }
   if (e.target.id !== 'balcur') return;
   const x = e.target.value === 'XTR'; $('#quickUzs').hidden = x; $('#quickXtr').hidden = !x;
   $('#balform').delta.placeholder = x ? '+100 yoki -50 (Stars)' : '+50000 yoki -20000';

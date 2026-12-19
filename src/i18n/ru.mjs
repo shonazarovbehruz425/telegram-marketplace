@@ -8,7 +8,8 @@ export default {
 
   whats_inside: 'Что внутри:',
   owned_tail: '✔️ <b>Вы уже купили</b>',
-  price_tail: (stars, uzs) => `💰 <b>⭐ ${fmt(stars)}</b> Stars  или  <b>${fmt(uzs)}</b> сум`,
+  price_tail: (uzs, stars) => `💰 <b>${fmt(uzs)} сум</b>${stars ? `  ·  или <b>⭐ ${fmt(stars)}</b> Stars` : ''}`,
+  uzs_short: 'сум',
   btn_dl_again: '⬇️ Отправить файл ещё раз',
   btn_buy_stars: (n) => `⭐ Купить за Stars (${fmt(n)})`,
   btn_buy_wallet: (price, bal) => `⭐ Со счёта Stars (${fmt(price)} / ${fmt(bal)})`,
@@ -107,7 +108,7 @@ export default {
 
   a_wallet_low: 'Недостаточно Stars на счёте', a_balance_low: 'Недостаточно средств на балансе', a_owned: 'Вы уже купили этот плагин',
   a_owned_sending: 'Вы уже купили этот плагин - отправляем файл', a_paid_wallet: 'Оплачено со счёта Stars ✅', a_paid_balance: 'Оплачено с баланса ✅',
-  a_card_off: 'Оплата картой пока не включена. Используйте Stars.', a_not_found: 'Не найдено', a_loading: 'Загрузка...', a_sending: 'Отправляем...',
+  a_method_off: 'Этот способ оплаты сейчас отключён.', a_card_off: 'Оплата картой пока не включена. Используйте Stars.', a_not_found: 'Не найдено', a_loading: 'Загрузка...', a_sending: 'Отправляем...',
 
   pre_topup: 'Неверная сумма. Попробуйте ещё раз.',
   pre_cancelled: (id, ttl) => `Заказ (${id}) отменён, так как не был оплачен в течение ${ttl}. Пожалуйста, оформите заказ заново.`,
@@ -128,11 +129,11 @@ export default {
 
   cmd: { start: 'Начать', catalog: 'Каталог плагинов', about: 'Что такое плагин?', profile: 'Профиль, баланс, рефералы', my: 'Мои покупки', lang: 'Til / Language', help: 'Помощь' },
   menu_btn: '🛒 Магазин',
-  bot_desc: 'Магазин плагинов для AI-видео: у каждого плагина есть демо-видео. Платите Stars или картой - файл приходит сразу.',
+  bot_desc: 'Магазин плагинов для AI-видео: у каждого плагина есть демо-видео. Платите в сумах (Click, карта) или Stars - файл приходит сразу.',
   bot_short: 'Магазин плагинов для AI-видео 🎬',
 
   e_open_tg: 'Откройте внутри Telegram (initData не подтверждён)', e_many: 'Слишком много запросов', e_blocked: 'Аккаунт заблокирован',
   e_no_product: 'Товар недоступен', e_owned: 'Вы уже купили этот плагин', e_invoice: 'Не удалось создать счёт',
-  e_card_off: 'Оплата картой пока не включена', e_start_bot: 'Сначала отправьте боту /start', e_wallet_low: 'Недостаточно Stars на счёте', e_balance_low: 'Недостаточно средств на балансе',
+  e_method_off: 'Этот способ оплаты сейчас отключён', e_card_off: 'Оплата картой пока не включена', e_start_bot: 'Сначала отправьте боту /start', e_wallet_low: 'Недостаточно Stars на счёте', e_balance_low: 'Недостаточно средств на балансе',
   e_amount: (min, max) => `Сумма должна быть от ${min} до ${max}`, e_order_nf: 'Заказ не найден', e_url_unset: 'Адрес сервера не настроен', e_lang: 'Неверный язык',
 };

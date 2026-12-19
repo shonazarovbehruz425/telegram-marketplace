@@ -190,7 +190,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         // from the verified Telegram initData: name, @username and the profile photo URL (shown on the Profile tab)
         user: { id: user.id, name: user.first_name, last_name: user.last_name || '', username: user.username || '', photo: user.photo_url || '' },
         bot: bot.me?.username || null,
-        payments: { stars: true, card: !!core.cardText(), click: core.click.enabled(), balance: true, wallet: true },
+        payments: core.payMethods(),
         topup: { min: core.TOPUP_MIN, max: core.TOPUP_MAX, presets: core.TOPUP_PRESETS },
         me: {
           lang: row.lang, lang_chosen: !!row.lang_chosen, balance: prof?.balance_uzs || 0, stars: prof?.balance_stars || 0, phone: prof?.phone || null, phone_verified: !!prof?.phone_verified,
@@ -235,6 +235,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     }
 
     if (url.pathname === '/api/buy/stars') {
+      if (!core.payOn('stars')) return json(res, 409, { error: t.e_method_off, code: 'method_off' });
       const p = core.product(String(body.id));
       if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
       if (await core.owns(user.id, p.id)) return json(res, 409, { error: t.e_owned });
@@ -244,9 +245,9 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       catch (e) { console.error('[invoice]', e.message); return json(res, 502, { error: t.e_invoice }); }
     }
     if (url.pathname === '/api/buy/card') {
+      if (!core.payOn('card')) return json(res, 409, { error: t.e_method_off, code: 'method_off' });
       const p = core.product(String(body.id));
       if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
-      if (!core.cardText()) return json(res, 409, { error: t.e_card_off });
       if (await core.owns(user.id, p.id)) return json(res, 409, { error: t.e_owned });
       let order;
       try { order = await core.cardOrderFor(user.id, p.id); } catch (e) { if (e.code === 'SOLD_OUT') return soldOut(res, t); throw e; }
@@ -254,16 +255,17 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       if (!sent) return json(res, 409, { error: t.e_start_bot });
       return json(res, 200, { orderId: order.id, amount: order.amount });
     }
-    if (url.pathname === '/api/buy/click') {   // a so'm order paid on my.click.uz; the product arrives in the bot chat once CLICK confirms
+    if (url.pathname === '/api/buy/click') {
+      if (!core.payOn('click')) return json(res, 409, { error: t.e_method_off, code: 'method_off' });   // a so'm order paid on my.click.uz; the product arrives in the bot chat once CLICK confirms
       const p = core.product(String(body.id));
       if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });
-      if (!core.click.enabled()) return json(res, 409, { error: t.click_off });
       if (await core.owns(user.id, p.id)) return json(res, 409, { error: t.e_owned });
       let order;
       try { order = await core.clickOrderFor(user.id, p.id); } catch (e) { if (e.code === 'SOLD_OUT') return soldOut(res, t); throw e; }
       return json(res, 200, { orderId: order.id, publicId: order.public_id, amount: order.amount, url: await core.click.payUrl(order) });
     }
     if (url.pathname === '/api/buy/balance') {
+      if (!core.payOn('balance')) return json(res, 409, { error: t.e_method_off, code: 'method_off' });
       const p = core.product(String(body.id));
       if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
       const r = await db.payWithBalance(user.id, p.id, p.price_uzs);
@@ -276,6 +278,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       return json(res, 200, { ok: true, orderId: r.order.id });
     }
     if (url.pathname === '/api/buy/wallet') {
+      if (!core.payOn('wallet')) return json(res, 409, { error: t.e_method_off, code: 'method_off' });
       const p = core.product(String(body.id));
       if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
       const r = await db.payWithStarsBalance(user.id, p.id, p.price_stars);
@@ -293,6 +296,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       return json(res, 200, { ok: true, code: r.code, stars: r.stars, uzs: r.uzs });
     }
     if (url.pathname === '/api/topup/stars') {
+      if (!core.payOn('wallet')) return json(res, 409, { error: t.e_method_off, code: 'method_off' });
       const n = Number(body.amount);
       if (!core.validTopup(n)) return json(res, 400, { error: t.e_amount(core.TOPUP_MIN, core.TOPUP_MAX) });
       try { return json(res, 200, { link: await core.topupLink(user.id, n) }); }

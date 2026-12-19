@@ -8,7 +8,8 @@ export default {
 
   whats_inside: "What's inside:",
   owned_tail: '✔️ <b>You own this</b>',
-  price_tail: (stars, uzs) => `💰 <b>⭐ ${fmt(stars)}</b> Stars  or  <b>${fmt(uzs)}</b> UZS`,
+  price_tail: (uzs, stars) => `💰 <b>${fmt(uzs)} UZS</b>${stars ? `  ·  or <b>⭐ ${fmt(stars)}</b> Stars` : ''}`,
+  uzs_short: 'UZS',
   btn_dl_again: '⬇️ Send the file again',
   btn_buy_stars: (n) => `⭐ Buy with Stars (${fmt(n)})`,
   btn_buy_wallet: (price, bal) => `⭐ From Stars balance (${fmt(price)} / ${fmt(bal)})`,
@@ -107,7 +108,7 @@ export default {
 
   a_wallet_low: 'Not enough Stars on your balance', a_balance_low: 'Not enough balance', a_owned: 'You already own this',
   a_owned_sending: 'You already own this - sending the file', a_paid_wallet: 'Paid from Stars balance ✅', a_paid_balance: 'Paid from balance ✅',
-  a_card_off: 'Card payment is not enabled yet. Please use Stars.', a_not_found: 'Not found', a_loading: 'Loading...', a_sending: 'Sending...',
+  a_method_off: 'This payment method is switched off for now.', a_card_off: 'Card payment is not enabled yet. Please use Stars.', a_not_found: 'Not found', a_loading: 'Loading...', a_sending: 'Sending...',
 
   pre_topup: 'The amount is invalid. Please try again.',
   pre_cancelled: (id, ttl) => `Order (${id}) was cancelled because it was not paid within ${ttl}. Please place a new order.`,
@@ -128,11 +129,11 @@ export default {
 
   cmd: { start: 'Start', catalog: 'Plugin catalog', about: 'What is a plugin?', profile: 'Profile, balance, referrals', my: 'My purchases', lang: 'Til / Language', help: 'Help' },
   menu_btn: '🛒 Shop',
-  bot_desc: 'AI video plugin store: a sample video for every plugin. Pay with Stars or by card - the file is delivered instantly.',
+  bot_desc: 'AI video plugin store: a sample video for every plugin. Pay in UZS (Click, card) or with Stars - the file is delivered instantly.',
   bot_short: 'AI video plugin store 🎬',
 
   e_open_tg: 'Open inside Telegram (initData was not verified)', e_many: 'Too many requests', e_blocked: 'Account is blocked',
   e_no_product: 'Product is not available', e_owned: 'You already own this', e_invoice: 'Could not create the invoice',
-  e_card_off: 'Card payment is not enabled yet', e_start_bot: 'Send /start to the bot first', e_wallet_low: 'Not enough Stars on your balance', e_balance_low: 'Not enough balance',
+  e_method_off: 'This payment method is switched off for now', e_card_off: 'Card payment is not enabled yet', e_start_bot: 'Send /start to the bot first', e_wallet_low: 'Not enough Stars on your balance', e_balance_low: 'Not enough balance',
   e_amount: (min, max) => `The amount must be between ${min} and ${max}`, e_order_nf: 'Order not found', e_url_unset: 'Server address is not configured', e_lang: 'Invalid language',
 };
