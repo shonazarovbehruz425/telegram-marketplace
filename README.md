@@ -82,6 +82,24 @@ ONE database transaction; delivery / refund are stored follow-ups (`click_transa
   (timeout) is never retried automatically - admins are alerted to check by hand.
 * Tests: `node scripts/test-click.mjs`.
 
+## Reseller API (AI subscriptions on demand, +50 %) - temporary
+`src/reseller.mjs`. Admin -> **AI reseller**: switch the feature on, pick supplier products ("Sotuvda"). Each picked product becomes an
+`ai` product `rs-<id>` (delivery `text`, unique stock). Price = supplier cost (USDT) x USD rate (Central Bank, or a manual rate) x (1 +
+markup, default 50 %), rounded up to 1 000 so'm; Stars = so'm / "1 Stars = N so'm" (default 200). Prices follow the supplier every 10 min.
+
+* Nothing is bought in advance: the item is bought (POST `?action=order`, unique idempotent `external_order_id`) when the customer really
+  pays - Stars pre-checkout, Click Prepare, so'm balance / Stars wallet purchase, card approval, admin gift - and stored as a sealed stock
+  item, so delivery, "Xaridlarim", re-delivery and automatic refunds are the existing ones.
+* A refused purchase -> the payment fails / is refunded automatically, admins alerted. An unknown outcome (timeout, 5xx, "processing") is
+  `pending`: the same external id is asked again on every sync (never a second charge) and the item goes to stock when it arrives; after
+  24 h admins are told. Pending purchases and bought-but-unsold items count toward the pool limit (default 2), so unpaid checkouts cannot
+  drain the API balance.
+* Env (Render, `sync: false`): `RESELLER_API_KEY` (+ optional `RESELLER_API_URL`). Tests: `node scripts/test-reseller.mjs`.
+* **Removing it:** switch it off in the admin panel (all `rs-` products disappear at once). To delete the code: remove `src/reseller.mjs`,
+  the `reseller` lines in `src/core.mjs` (`createReseller`, `isRs`, `readyStock`, `readyOrder`, the `reseller?.` checks in `product()`),
+  `readyOrder` in `src/click.mjs`, `readyStock` in `src/http.mjs` / `src/bot.mjs`, the `/reseller` routes in `src/admin.mjs`, `resellerPage`
+  in `admin/admin.js`, the two tables `reseller_products` / `reseller_orders` and `scripts/test-reseller.mjs`.
+
 ## Referral (35 Stars per invited friend)
 The inviter gets **N Stars** (setting `ref_stars`, default **35**, 1-10000) into the **Stars wallet** for every friend who (1) starts the bot through the inviter's link (`/start ref_<CODE>`)
 and (2) joined **every active channel** of the referral channel list. No active channel = the bonus is paid as soon as the friend starts the bot. Only NEW users count (user row at most 10 minutes

@@ -38,7 +38,7 @@ const who = (r) => `<div class="who">${avatar({ ...r, telegram_id: r.telegram_id
 const TITLES = {
   dash: ['Dashboard', "Do'kon holati bir qarashda"], users: ['Mijozlar', 'Qidiring, balans bering, plagin sovg\'a qiling'],
   orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], analytics: ['Analitika', "Mijozlar qayerga kirib, nimani bosib, qayerdan chiqib ketayotgani"], promos: ['Promokodlar', "Stars yoki so'm sovg'a qiluvchi kodlar"], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Plaginlar, dasturlar va AI obunalari: narx, zaxira va ko\'rinish'],
-  broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', "To'lov usullari va karta rekvizitlari"], click: ['Click', "Avtomatik to'lov: holat, statistika, kabinet manzillari"], referral: ['Referal dasturi', "Do'st taklif qilganlarga Stars va majburiy kanallar"],
+  broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', "To'lov usullari va karta rekvizitlari"], click: ['Click', "Avtomatik to'lov: holat, statistika, kabinet manzillari"], reseller: ['AI reseller', "Yetkazuvchidan avtomatik sotiladigan AI obunalari (+ustama)"], referral: ['Referal dasturi', "Do'st taklif qilganlarga Stars va majburiy kanallar"],
 };
 let view = 'dash';
 const stAn = { days: 7 };
@@ -165,7 +165,7 @@ async function show(v) {
   $('#title').textContent = TITLES[v][0]; $('#subtitle').textContent = TITLES[v][1];
   const el = $('#view');
   el.innerHTML = skeleton(110, 3);
-  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast, click: clickPage, referral }[v])(el); }
+  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast, click: clickPage, referral, reseller: resellerPage }[v])(el); }
   catch (e) { if (e.message !== 'Sessiya tugadi') el.innerHTML = `<div class="card empty">${ic('x')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`; }
   el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
 }
@@ -1411,6 +1411,58 @@ async function settings(el) {
       <button class="card go-card" data-go="referral"><span class="chip-ic acc">${ic('link')}</span><span><b>Referal dasturi</b><small>Stars miqdori, kunlik chegara, majburiy kanallar</small></span>${ic('right')}</button></div>`;
   const prev = () => { const t = $('#cardText').value.trim(); $('#cardPrev').innerHTML = `💳 <b>Karta orqali to'lov</b>\n\n<blockquote>${t ? esc(t) : '<i>Karta o\'chiq - mijozga ko\'rinmaydi</i>'}</blockquote>\n\n<b>Qanday to'lanadi:</b>\n1️⃣ Kartaga summani o'tkazing\n2️⃣ <b>Chek rasmini</b> shu chatga yuboring\n3️⃣ Admin tasdiqlaydi - mahsulot avtomatik keladi`; };
   $('#cardText').addEventListener('input', prev); prev();
+}
+// ---------- Reseller API: AI subscriptions bought from the supplier at payment time, sold with a markup ----------
+let rsQ = '';
+async function resellerPage(el, data) {
+  const d = data || await api('/reseller');
+  const s = d.settings;
+  const usd = (n) => (n === null || n === undefined ? '—' : `${Number(n).toFixed(2)} USDT`);
+  const items = d.items.filter((x) => !rsQ || `${x.name} ${x.category || ''} ${x.sid}`.toLowerCase().includes(rsQ.toLowerCase()));
+  const on = d.items.filter((x) => x.enabled).length;
+  const profit = (x) => (x.price && s.rateUsed && x.cost ? x.price.uzs - Math.round(x.cost * s.rateUsed) : null);
+  el.innerHTML = `<div class="card rs-top">
+      <div class="card-h"><h3>${ic('spark')}Reseller API</h3><label class="switch rs-master"><input type="checkbox" id="rsOn"${d.on ? ' checked' : ''}${d.keySet ? '' : ' disabled'}><i></i>${d.on ? 'Yoqilgan' : "O'chiq"}</label></div>
+      ${d.keySet ? '' : `<div class="dm-note warn">${ic('alert')}Render → Environment'ga <code>RESELLER_API_KEY</code> qo'shing (yetkazuvchi botidagi API kalit). Kalitsiz hech narsa sotilmaydi.</div>`}
+      ${d.error ? `<div class="dm-note warn">${ic('alert')}${esc(d.error)}</div>` : ''}
+      <div class="ck-stats rs-stats">
+        <div><b class="tnum">${usd(d.balance)}</b><span>API balansi</span></div>
+        <div><b class="tnum">${on}</b><span>sotuvdagi mahsulot</span></div>
+        <div><b class="tnum">${fmt(d.stats.ok)}</b><span>yetkazuvchidan olingan${d.stats.failed ? ` · ${fmt(d.stats.failed)} xato` : ''}</span></div>
+        <div><b class="tnum">${usd(d.stats.spent)}</b><span>sarflangan</span></div>
+      </div>
+      <p class="muted" style="margin:0;font-size:12.5px">Mijoz to'lagan zahoti mahsulot yetkazuvchidan sotib olinadi va avtomatik yuboriladi. Olinmasa - mijozning puli avtomatik qaytariladi.
+        ${d.syncedAt ? `Oxirgi yangilanish: ${ago(d.syncedAt)}.` : ''} <button class="btn sm" id="rsSync">${ic('refresh')}Yangilash</button></p>
+    </div>
+    <form class="card rs-set" id="rsForm" style="margin-top:16px"><div class="card-h"><h3>Narx qoidasi</h3><span class="muted">narx = tannarx × kurs × (1 + ustama)</span></div>
+      <div class="rs-grid">
+        <label class="field"><span>Ustama (foyda), %</span><input name="markup" inputmode="decimal" value="${esc(s.markup)}"></label>
+        <label class="field"><span>Dollar kursi, so'm <em class="muted">(bo'sh = Markaziy bank${s.autoRate ? `: ${fmt(Math.round(s.autoRate))}` : ''})</em></span><input name="rate" inputmode="decimal" placeholder="${s.autoRate ? Math.round(s.autoRate) : 'masalan 12800'}" value="${s.rate ?? ''}"></label>
+        <label class="field"><span>1 ⭐ Stars = so'm</span><input name="starUzs" inputmode="decimal" value="${esc(s.starUzs)}"></label>
+        <label class="field"><span>Oldindan olinadigan zaxira <em class="muted">(1-50)</em></span><input name="pool" inputmode="numeric" value="${esc(s.pool)}"></label>
+      </div>
+      <div class="row-act" style="justify-content:space-between;margin-top:12px"><span class="muted" style="font-size:12.5px">Hozirgi kurs: <b>${s.rateUsed ? `${fmt(Math.round(s.rateUsed))} so'm` : "noma'lum"}</b> · narxlar 1 000 so'mgacha yuqoriga yaxlitlanadi</span><button class="btn primary">Saqlash</button></div>
+    </form>
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>Yetkazuvchi mahsulotlari</h3><label class="gsearch" style="width:280px">${ic('search')}<input id="rsQ" placeholder="Qidirish…" value="${esc(rsQ)}"></label></div>
+      ${d.items.length ? `<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Mahsulot</th><th class="num">Tannarx</th><th class="num">Zaxira</th><th class="num">Sotuv narxi</th><th class="num">Foyda</th><th>Holat</th><th class="act-col">Sotuvda</th></tr></thead><tbody>
+        ${items.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="muted" style="font-size:12px">${esc([x.category, x.duration].filter(Boolean).join(' · ') || x.sid)}</div></td>
+          <td class="num">${x.cost ? `${x.cost.toFixed(2)} $` : '—'}</td><td class="num">${x.stock === null || x.stock === undefined ? '∞' : fmt(x.stock)}</td>
+          <td class="num">${x.price ? `<b>${fmt(x.price.uzs)} so'm</b><div class="muted" style="font-size:12px">⭐ ${fmt(x.price.stars)}</div>` : '—'}</td>
+          <td class="num">${profit(x) !== null ? `<span class="ok">+${fmt(profit(x))}</span>` : '—'}</td>
+          <td>${x.missing ? '<span class="tag bad">yetkazuvchida yo\'q</span>' : x.enabled ? (x.live ? '<span class="tag ok">sotilmoqda</span>' : '<span class="tag warn">vaqtincha yo\'q</span>') : '<span class="tag">o\'chiq</span>'}${x.sold ? ` <span class="muted" style="font-size:12px">${fmt(x.sold)} ta sotilgan</span>` : ''}</td>
+          <td class="act-col"><label class="switch"><input type="checkbox" data-rsp="${esc(x.sid)}"${x.enabled ? ' checked' : ''}><i></i></label></td></tr>`).join('') || `<tr><td colspan="7">${emptyState('Topilmadi')}</td></tr>`}
+      </tbody></table></div></div>` : emptyState(d.keySet ? "Mahsulotlar yuklanmadi" : 'API kalit kerak', d.keySet ? '"Yangilash" ni bosing' : "RESELLER_API_KEY sozlangach ro'yxat shu yerda chiqadi")}
+    </div>
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>Yetkazuvchidan olinganlar</h3></div>
+      ${d.orders.length ? d.orders.map((o) => `<div class="list-i"><div class="l"><b>${esc(o.product_name || o.product_id)}</b><span><code>${esc(o.external_id)}</code>${o.supplier_id ? ` · #${esc(o.supplier_id)}` : ''} · ${ago(o.created_at)}${o.error ? ` · <span class="bad">${esc(o.error)}</span>` : ''}</span></div><div class="r">${o.cost !== null ? `${Number(o.cost).toFixed(2)} $` : ''}<small>${o.status === 'ok' ? '<span class="tag ok">olingan</span>' : o.status === 'pending' ? '<span class="tag warn">kutilmoqda</span>' : '<span class="tag bad">xato</span>'}</small></div></div>`).join('') : emptyState("Hali buyurtma yo'q", "Mijoz AI obunasini sotib olganda shu yerda ko'rinadi")}
+    </div>
+    ${d.sample ? `<details class="card" style="margin-top:16px"><summary class="muted" style="cursor:pointer;font-weight:600">Yetkazuvchi javobi namunasi (texnik)</summary><pre class="rs-raw">${esc(JSON.stringify(d.sample, null, 2)).slice(0, 3000)}</pre></details>` : ''}`;
+  const redraw = (x) => resellerPage(el, x);
+  $('#rsSync')?.addEventListener('click', async (e) => { e.preventDefault(); e.target.disabled = true; const r = await act(() => api('/reseller/sync', {}), 'Yangilandi'); if (r) redraw(r); else e.target.disabled = false; });
+  $('#rsOn')?.addEventListener('change', async (e) => { const r = await act(() => api('/reseller/on', { on: e.target.checked }), e.target.checked ? 'Yoqildi' : "O'chirildi"); if (r) redraw(r); else e.target.checked = !e.target.checked; });
+  $('#rsForm').addEventListener('submit', async (e) => { e.preventDefault(); e.stopPropagation(); const fd = Object.fromEntries(new FormData(e.target)); const r = await act(() => api('/reseller/settings', fd), 'Saqlandi'); if (r) redraw(r); });
+  el.querySelectorAll('[data-rsp]').forEach((c) => c.addEventListener('change', async () => { c.disabled = true; const r = await act(() => api('/reseller/product', { sid: c.dataset.rsp, enabled: c.checked }), c.checked ? 'Sotuvga qo\'yildi' : 'Sotuvdan olindi'); if (r) redraw(r); else { c.checked = !c.checked; c.disabled = false; } }));
+  const q = $('#rsQ'); q?.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(() => { rsQ = q.value.trim(); redraw(d).then(() => { const n = $('#rsQ'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 250); });
 }
 // sidebar pages split out of Sozlamalar
 async function clickPage(el) {

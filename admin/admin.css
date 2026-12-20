@@ -742,3 +742,12 @@ select.btn{width:auto}
 .go-card b{font-size:14.5px}.go-card small{font-size:12.5px;color:var(--mut)}
 .go-card>.ic{color:var(--dim);flex:none}
 #nav .nav-dot{width:8px;height:8px;border-radius:50%;background:var(--warn);margin-left:auto;box-shadow:0 0 0 3px var(--warn-bg)}
+
+/* AI reseller page */
+.rs-top h3{display:flex;align-items:center;gap:8px}
+.rs-master{font-size:13px;color:var(--txt)}
+.rs-stats{margin:12px 0}
+.rs-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.rs-grid .field{margin:0}
+.rs-raw{max-height:320px;overflow:auto;margin:10px 0 0;padding:12px;border-radius:12px;background:var(--elev);font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.dm-note code{font-size:12px}

@@ -659,6 +659,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       const existing = db.getProduct(id);
       if (creating) {
         if (!/^[a-z0-9][a-z0-9-]{2,39}$/.test(id)) return json(res, 400, { error: 'ID: 3-40 belgi, faqat kichik lotin harflari, raqam va "-"' });
+        if (id.startsWith('rs-')) return json(res, 400, { error: '"rs-" bilan boshlanadigan ID Reseller API uchun band', field: 'id' });
         if (existing) return json(res, 409, { error: 'Bu ID band, boshqasini tanlang' });
       } else if (!existing) return json(res, 404, { error: 'Mahsulot topilmadi' });
       const kind = resolveKind(b, creating, existing || {});
@@ -704,6 +705,29 @@ export function createAdmin({ db, core, tg, env, root }) {
       }
       for (const k of [p.pkg_key, p.preview_key, p.poster_key]) if (k) await core.storage.remove(k);
       return json(res, 200, { ok: true });
+    }
+
+    // ---------- Reseller API (AI subscriptions bought on demand from the supplier, +markup) ----------
+    if (route === 'GET /reseller') return json(res, 200, await core.reseller.overview());
+    if (route === 'POST /reseller/sync') { await core.reseller.sync(); return json(res, 200, await core.reseller.overview()); }
+    if (route === 'POST /reseller/on') {
+      const b = await readJson(req);
+      if (b.on && !core.reseller.enabled()) return json(res, 400, { error: "Avval Render'da RESELLER_API_KEY ni sozlang", field: 'on' });
+      await core.reseller.setOn(!!b.on);
+      return json(res, 200, await core.reseller.overview());
+    }
+    if (route === 'POST /reseller/settings') {
+      const r = await core.reseller.saveSettings(await readJson(req));
+      if (r.error) return json(res, 400, r);
+      return json(res, 200, await core.reseller.overview());
+    }
+    if (route === 'POST /reseller/product') {
+      const b = await readJson(req);
+      const sid = String(b.sid ?? '').trim();
+      if (!sid || sid.length > 120) return json(res, 400, { error: 'Mahsulot ID noto\'g\'ri', field: 'sid' });
+      const r = await core.reseller.setProduct(sid, !!b.enabled);
+      if (r.error) return json(res, 400, r);
+      return json(res, 200, await core.reseller.overview());
     }
 
     if (route === 'GET /settings') {

@@ -24,7 +24,7 @@ function loadEnv(file) {
   return out;
 }
 
-const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'STOCK_KEY', 'CLICK_SERVICE_ID', 'CLICK_MERCHANT_ID', 'CLICK_SECRET_KEY', 'CLICK_MERCHANT_USER_ID', 'CLICK_SPIC', 'CLICK_PACKAGE_CODE', 'CLICK_VAT_PERCENT', 'CLICK_TIN', 'CLICK_PINFL', 'CLICK_RETURN_URL'].includes(k))) };
+const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'STOCK_KEY', 'CLICK_SERVICE_ID', 'CLICK_MERCHANT_ID', 'CLICK_SECRET_KEY', 'CLICK_MERCHANT_USER_ID', 'CLICK_SPIC', 'CLICK_PACKAGE_CODE', 'CLICK_VAT_PERCENT', 'CLICK_TIN', 'CLICK_PINFL', 'CLICK_RETURN_URL', 'RESELLER_API_KEY', 'RESELLER_API_URL'].includes(k))) };
 if (!/^\d+:[\w-]{30,}$/.test(env.BOT_TOKEN || '')) { console.error('BOT_TOKEN missing/invalid in .env'); process.exit(1); }
 
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
@@ -48,6 +48,7 @@ const storage = createStorage({ r2, dataDir });
 console.log(`[storage] ${storage.mode === 'r2' ? 'Cloudflare R2' : 'local folder data/uploads (set R2_* env for production)'}`);
 const core = createCore({ db, tg, env, root, r2, storage });
 await core.init();
+await core.reseller.init();   // which products are reseller products, before the first request
 const bot = createBot({ db, tg, core, env });
 
 if (!core.adminIds().length && !db.getSetting('setup_code')) await db.setSetting('setup_code', crypto.randomBytes(5).toString('hex'));
@@ -61,6 +62,7 @@ const server = createHttp({ db, core, bot, env, root, admin });
 const port = Number(env.PORT || 8787);
 server.listen(port, '0.0.0.0', () => console.log(`[http] listening on :${port}  products: ${core.products().length}`));
 if (env.NO_BOT !== '1') core.startSweeper(); // cancels unpaid orders after 2 hours and tells the customer
+core.reseller.start();   // Reseller API (AI subscriptions on demand): catalog / price sync every 10 minutes
 core.click.start();   // CLICK follow-ups (delivery / refund) that a crash or an error left behind, every 2 minutes
 (env.NO_BOT === '1' ? bot.init() : bot.start({ webhook: !!env.RENDER || env.WEBHOOK === '1' })).catch((e) => { console.error('[bot] fatal', e); process.exit(1); });
 

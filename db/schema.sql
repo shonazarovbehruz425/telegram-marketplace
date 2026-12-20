@@ -274,6 +274,30 @@ CREATE TABLE IF NOT EXISTS click_transactions (
 );
 CREATE INDEX IF NOT EXISTS click_tx_order_idx ON click_transactions (order_id);
 
+-- Reseller API (AI subscriptions bought on demand from a wholesale supplier). Removable: drop these two tables + src/reseller.mjs.
+-- sid = the supplier's product id; product_id = our products row ('rs-...') once the admin put it on sale
+CREATE TABLE IF NOT EXISTS reseller_products (
+  sid        TEXT PRIMARY KEY,
+  product_id TEXT UNIQUE,
+  enabled    BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- one row per purchase from the supplier (external_order_id is unique: a retry never charges twice)
+CREATE TABLE IF NOT EXISTS reseller_orders (
+  id          BIGSERIAL PRIMARY KEY,
+  external_id TEXT NOT NULL UNIQUE,
+  product_id  TEXT NOT NULL,
+  sid         TEXT NOT NULL,
+  supplier_id TEXT,
+  status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','ok','failed','hold')),   -- pending = outcome unknown (re-asked with the same external id); hold = item received, not stocked
+  cost        NUMERIC(14,4),
+  error       TEXT,
+  item_data   TEXT,                                   -- the received item, sealed with STOCK_KEY (recovery if stocking failed)
+  item_enc    BOOLEAN,
+  tries       INTEGER NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- ============ SETTINGS / FILE CACHE ============
 CREATE TABLE IF NOT EXISTS settings   (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_cache (k TEXT PRIMARY KEY, file_id TEXT NOT NULL);

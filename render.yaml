@@ -35,5 +35,7 @@ services:
         sync: false          # secret: signs CLICK's Prepare / Complete requests (never share)
       - key: CLICK_MERCHANT_USER_ID
         sync: false          # optional: Merchant API (automatic refunds, fiscal receipts)
+      - key: RESELLER_API_KEY
+        sync: false          # optional: wholesale supplier API key (AI subscriptions bought on demand, +50 % markup)
       - key: NODE_VERSION
         value: "24"

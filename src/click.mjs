@@ -200,6 +200,7 @@ export function createClick({ env, db, core, fetchImpl = (...a) => fetch(...a), 
       // CLICK reports a failed / cancelled payment: annul it on our side and answer -9 (the order stays open for another try)
       if (Number(p.error) < 0) { await db.clickFinish(tx.id, 'cancelled', String(p.error_note || p.error).slice(0, 200)); return out(ERR.cancelled); }
       if (!tx.click_paydoc_id && ID.test(p.click_paydoc_id || '')) { await db.clickSetPaydoc(tx.id, p.click_paydoc_id); tx.click_paydoc_id = p.click_paydoc_id; }
+      await core.readyOrder(order).catch((e) => console.error('[click ready]', e.message));   // reseller: the item is bought / re-reserved now
       let r;
       try { r = await db.clickCompletePay(tx.id, order.id, `click:${tx.click_trans_id}`); }
       catch (e) {

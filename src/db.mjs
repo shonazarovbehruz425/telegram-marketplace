@@ -299,6 +299,27 @@ export async function createDb(conn, opts = {}) {
     await query('CREATE INDEX IF NOT EXISTS click_tx_order_idx ON click_transactions (order_id)');
     await query('ALTER TABLE click_transactions ADD COLUMN IF NOT EXISTS followup TEXT');      // deliver | delivering | undo | undoing | done | manual
     await query('ALTER TABLE click_transactions ADD COLUMN IF NOT EXISTS followup_at TIMESTAMPTZ');
+    // ---- reseller API (on-demand AI subscriptions); see src/reseller.mjs ----
+    await query(`CREATE TABLE IF NOT EXISTS reseller_products (
+      sid        TEXT PRIMARY KEY,
+      product_id TEXT UNIQUE,
+      enabled    BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+    await query(`CREATE TABLE IF NOT EXISTS reseller_orders (
+      id          BIGSERIAL PRIMARY KEY,
+      external_id TEXT NOT NULL UNIQUE,
+      product_id  TEXT NOT NULL,
+      sid         TEXT NOT NULL,
+      supplier_id TEXT,
+      status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','ok','failed','hold')),
+      cost        NUMERIC(14,4),
+      error       TEXT,
+      item_data   TEXT,
+      item_enc    BOOLEAN,
+      tries       INTEGER NOT NULL DEFAULT 0,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING`);
     await query(`CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
@@ -792,6 +813,34 @@ export async function createDb(conn, opts = {}) {
       }
       await touchStock();
       return { added, duplicates: rows.length - added, invalid };
+    },
+    // stock nobody holds right now / stock not sold yet (free + live reservations): the reseller module keeps a small pool
+    freeStock: async (productId) => Number((await query(`SELECT count(*) AS n FROM product_stock WHERE product_id = $1 AND ${stockFree()}`, [productId]))[0].n),
+    unsoldStock: async (productId) => Number((await query(`SELECT count(*) AS n FROM product_stock WHERE product_id = $1 AND status <> 'sold'`, [productId]))[0].n),
+    // ---- reseller API ----
+    resellerMap: () => query('SELECT sid, product_id, enabled FROM reseller_products'),
+    async resellerUpsert(sid, productId, enabled) {
+      await query(`INSERT INTO reseller_products (sid, product_id, enabled) VALUES ($1, $2, $3)
+        ON CONFLICT (sid) DO UPDATE SET product_id = COALESCE(EXCLUDED.product_id, reseller_products.product_id), enabled = EXCLUDED.enabled, updated_at = now()`, [sid, productId, enabled]);
+    },
+    async resellerOrderStart(externalId, productId, sid, cost) {
+      return (await query(`INSERT INTO reseller_orders (external_id, product_id, sid, cost) VALUES ($1, $2, $3, $4) RETURNING id`, [externalId, productId, sid, cost]))[0];
+    },
+    resellerOrderDone: (externalId, status, supplierId, error) => query(`UPDATE reseller_orders SET status = $2, supplier_id = COALESCE($3, supplier_id), error = $4, tries = tries + 1 WHERE external_id = $1`,
+      [externalId, status, supplierId || null, error ? String(error).slice(0, 300) : null]),
+    // keep the received item (sealed) BEFORE it goes into stock: a failed insert can be retried, nothing bought is ever lost
+    resellerOrderItem: (externalId, text) => { const s2 = sealer.seal({ text }); return query('UPDATE reseller_orders SET item_data = $2, item_enc = $3 WHERE external_id = $1', [externalId, s2.data, s2.enc]); },
+    resellerOrderItemText(row) { const o = row?.item_data ? sealer.open(row.item_data, row.item_enc) : null; return o?.text || null; },
+    // purchases whose outcome is unknown (re-asked) / received but not stocked (re-stocked); oldest first
+    resellerOpen: () => query(`SELECT * FROM reseller_orders WHERE status IN ('pending', 'hold') AND created_at < now() - interval '20 seconds' ORDER BY id LIMIT 20`),
+    resellerOpenCount: async (productId) => Number((await query(`SELECT count(*) AS n FROM reseller_orders WHERE product_id = $1 AND status IN ('pending', 'hold')`, [productId]))[0].n),
+    resellerOrderAge: async (externalId) => Number((await query('SELECT extract(epoch from now() - created_at)::bigint AS s FROM reseller_orders WHERE external_id = $1', [externalId]))[0]?.s || 0),
+    resellerOrders: (limit = 30) => query(`SELECT o.id, o.external_id, o.product_id, p.name AS product_name, o.sid, o.supplier_id, o.status, o.cost, o.error, o.tries,
+      extract(epoch from o.created_at)::bigint AS created_at FROM reseller_orders o LEFT JOIN products p ON p.id = o.product_id ORDER BY o.id DESC LIMIT $1`, [limit]),
+    async resellerStats() {
+      const r = (await query(`SELECT count(*) FILTER (WHERE status = 'ok') AS ok, count(*) FILTER (WHERE status = 'failed') AS failed,
+        COALESCE(sum(cost) FILTER (WHERE status = 'ok'), 0) AS spent FROM reseller_orders`))[0];
+      return { ok: Number(r.ok), failed: Number(r.failed), spent: Number(r.spent) };
     },
     // only items nobody holds can be deleted (available, or a reservation that ran out); sold items are the audit trail
     async deleteStock(productId, stockId) {

@@ -788,7 +788,8 @@ export function createBot({ db, tg, core, env }) {
       // A unique-stock order must hold its item while the receipt waits. A rejected receipt released it, so a re-sent receipt takes one again;
       // when the last item went to somebody else meanwhile, the buyer is told at once. The receipt still reaches the admin (the money may
       // really have been paid) with a warning: restock + approve delivers it, otherwise it is refunded by hand.
-      const gone = !!(p?.stockBased && p.stockMode === 'unique') && !(await db.reserveStock(order.id, p.id, core.STOCK_TTL_SEC));
+      // (a reseller product buys its item only when the admin approves the receipt)
+      const gone = !!(p?.stockBased && p.stockMode === 'unique') && !core.reseller.isReseller(p.id) && !(await db.reserveStock(order.id, p.id, core.STOCK_TTL_SEC));
       await db.setReceipt(order.id, fileId, kind);
       await send(chat, gone ? t.receipt_nostock(order.public_id, p.name) : t.receipt_ok(order.public_id));
       const cap = `🧾 <b>Yangi chek</b> · <code>${order.public_id}</code>\n📦 ${esc(p?.name)}\n💰 ${fmt(order.amount)} so'm\n👤 ${esc(msg.from.first_name)} ${msg.from.username ? '@' + esc(msg.from.username) : ''} (<code>${uid}</code>)${gone ? "\n\n⚠️ <b>Zaxira tugagan!</b> Mahsulot qolmadi: zaxira qo'shib tasdiqlang yoki pulni qaytaring. Mijozga ogohlantirish yuborildi." : ''}`;
@@ -875,7 +876,7 @@ export function createBot({ db, tg, core, env }) {
       const p = core.product(arg);
       if (!p?.purchasable) return answer(cb.id, t.product_gone_short, true);
       return serial(`${uid}:${p.id}`, async () => {
-        const r = await payFreeingOwnHold(uid, p, async () => (await db.starsBalance(uid)) >= p.price_stars, () => db.payWithStarsBalance(uid, p.id, p.price_stars));
+        const r = await payFreeingOwnHold(uid, p, async () => (await db.starsBalance(uid)) >= p.price_stars, async () => { await core.readyStock(p.id); return db.payWithStarsBalance(uid, p.id, p.price_stars); });
         if (r.error === 'insufficient') return answer(cb.id, t.a_wallet_low, true);
         if (r.error === 'duplicate') return answer(cb.id, t.a_dup, true);
         if (r.error === 'owned') return answer(cb.id, t.a_owned, true);
@@ -926,7 +927,7 @@ export function createBot({ db, tg, core, env }) {
       const p = core.product(arg);
       if (!p?.purchasable) return answer(cb.id, t.product_gone_short, true);
       return serial(`${uid}:${p.id}`, async () => {
-        const r = await payFreeingOwnHold(uid, p, async () => ((await db.getUser(uid))?.balance_uzs ?? 0) >= p.price_uzs, () => db.payWithBalance(uid, p.id, p.price_uzs));
+        const r = await payFreeingOwnHold(uid, p, async () => ((await db.getUser(uid))?.balance_uzs ?? 0) >= p.price_uzs, async () => { await core.readyStock(p.id); return db.payWithBalance(uid, p.id, p.price_uzs); });
         if (r.error === 'insufficient') return answer(cb.id, t.a_balance_low, true);
         if (r.error === 'duplicate') return answer(cb.id, t.a_dup, true);
         if (r.error === 'owned') return answer(cb.id, t.a_owned, true);

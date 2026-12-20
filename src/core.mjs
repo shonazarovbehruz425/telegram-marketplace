@@ -7,6 +7,7 @@ import { FORMATS, guessFormat } from './format.mjs';
 import { esc, fmt } from './util.mjs';
 import { tr } from './i18n.mjs';
 import { createClick } from './click.mjs';
+import { createReseller } from './reseller.mjs';
 import { isSection, SECTION_DELIVERIES, isStockDelivery, isRepeatable } from './sections.mjs';
 export { esc, fmt };
 const DOC_LIMIT = 49 * 1024 * 1024;
@@ -17,7 +18,8 @@ export const STOCK_TTL_SEC = 30 * 60;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const soldOutError = () => Object.assign(new Error('sold out'), { code: 'SOLD_OUT' });
 
-export function createCore({ db, tg, env, root, r2 = null, storage = null, clickFetch }) {
+export function createCore({ db, tg, env, root, r2 = null, storage = null, clickFetch, resellerFetch }) {
+  let reseller = null;   // set at the end (src/reseller.mjs); product() asks it about 'rs-' products
   const catalog = JSON.parse(fs.readFileSync(path.join(root, 'catalog.json'), 'utf8')).products;
   const byId = new Map(catalog.map((p) => [p.id, p]));
   const init = () => db.seedProducts(catalog);
@@ -96,7 +98,10 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
     let available; let listed;
     if (isPlugin) { available = !!(row.active && (hasUp || hasLegacy) && hasFile); listed = available; }
     else if (!stockBased) { available = !!(row.active && hasFile); listed = available; }
-    else { available = !!(row.active && (stockMode === 'shared' ? sharedOk : counts.available > 0)); listed = !!(row.active && configured); }
+    else if (stockMode === 'unique' && reseller?.isReseller(id)) {   // reseller: an item can be bought from the supplier at payment time
+      const supplier = reseller.supplierOk(id);
+      available = !!(row.active && (counts.available > 0 || supplier)); listed = !!(row.active && (counts.total > 0 || supplier));
+    } else { available = !!(row.active && (stockMode === 'shared' ? sharedOk : counts.available > 0)); listed = !!(row.active && configured); }
     return {
       id,
       name: row.name || c.name || id,
@@ -116,7 +121,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
       listed,
       soldOut: listed && !available,
       // can an order be started right now? (a sold-out unique-stock product stays "purchasable": the reservation itself decides, atomically)
-      purchasable: stockBased ? !!(row.active && configured && (stockMode !== 'shared' || sharedOk)) : available,
+      purchasable: stockBased ? !!(row.active && (configured || (stockMode === 'unique' && !!reseller?.supplierOk(id))) && (stockMode !== 'shared' || sharedOk)) : available,
       section,
       delivery,
       stockBased,
@@ -208,10 +213,20 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
   // ---------- orders / payments ----------
   // Stars / card orders of a unique-stock product RESERVE their item right away (SOLD_OUT when none is left) and renew the hold when reused.
   // A customer holds at most ONE unpaid reservation at a time (exclusive): a new one frees the previous ones, so no account can pin the shelf.
-  const hold = (orderId, productId) => db.reserveStock(orderId, productId, STOCK_TTL_SEC, { exclusive: true });
+  const isRs = (productId) => !!reseller?.isReseller(productId);
+  // reserve an item for the order; a reseller product first buys one from the supplier when no free item is left
+  const hold = async (orderId, productId) => {
+    if (await db.reserveStock(orderId, productId, STOCK_TTL_SEC, { exclusive: true })) return true;
+    if (!isRs(productId) || !(await reseller.ensureFree(productId))) return false;
+    return db.reserveStock(orderId, productId, STOCK_TTL_SEC, { exclusive: true });
+  };
+  // right before a stock item is taken outside an order hold (balance / Stars wallet purchase): make sure one exists
+  const readyStock = async (productId) => (isRs(productId) ? reseller.ensureFree(productId) : true);
+  // an existing order about to be marked paid (Click Complete, card approval, gift): reseller products reserve / buy their item now
+  const readyOrder = async (order) => (isRs(order.product_id) ? hold(order.id, order.product_id) : true);
   const starsOrderFor = (userId, productId) => serial(`ord:${userId}`, async () => {
     const p = product(productId);
-    const stocked = p.stockBased && p.stockMode === 'unique';
+    const stocked = p.stockBased && p.stockMode === 'unique' && !isRs(productId);   // reseller items are bought at payment time (canPay)
     const open = await db.openStarsOrder(userId, productId);
     if (open && open.amount === p.price_stars) {
       if (stocked && !(await hold(open.id, productId))) throw soldOutError();
@@ -226,7 +241,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
   // Click: an order in so'm waiting for the my.click.uz payment (reused while the customer comes back to the same product at the same price)
   const clickOrderFor = (userId, productId) => serial(`ord:${userId}`, async () => {
     const p = product(productId);
-    const stocked = p.stockBased && p.stockMode === 'unique';
+    const stocked = p.stockBased && p.stockMode === 'unique' && !isRs(productId);   // reseller items are bought at payment time (canPay)
     const open = await db.openClickOrder(userId, productId);
     if (open && open.amount === p.price_uzs) {
       if (stocked && !(await hold(open.id, productId))) throw soldOutError();
@@ -244,7 +259,11 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
     if (!p || !p.active) return false;
     if (p.stockBased) {
       if (!p.purchasable) return false;
-      return p.stockMode === 'shared' ? p.hasShared : !!(await hold(order.id, p.id));
+      if (p.stockMode === 'shared') return p.hasShared;
+      // a reseller purchase must fit Telegram's 10 s pre-checkout window: past 8.5 s the answer is "no" (no charge); the item still
+      // lands in stock for the next buyer
+      if (isRs(p.id)) return !!(await Promise.race([hold(order.id, p.id), new Promise((r) => setTimeout(() => r(false), 8500))]));
+      return !!(await hold(order.id, p.id));
     }
     return p.available;
   }
@@ -305,7 +324,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
 
   const cardOrderFor = (userId, productId) => serial(`ord:${userId}`, async () => {
     const p = product(productId);
-    const stocked = p.stockBased && p.stockMode === 'unique';
+    const stocked = p.stockBased && p.stockMode === 'unique' && !isRs(productId);   // reseller items are bought at payment time (canPay)
     const open = await db.latestAwaiting(userId);
     if (open && open.product_id === productId && open.amount === p.price_uzs) {
       if (stocked && !(await hold(open.id, productId))) throw soldOutError();
@@ -639,6 +658,8 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
   // Marks the order paid and delivers. Throws an error with code 'NO_STOCK' (after the refund / bookkeeping above) when a stock item could not be given.
   async function completeOrder(orderId, chargeId) {
     let r;
+    const pre = await db.getOrder(orderId);
+    if (pre && pre.status !== 'paid') await readyOrder(pre).catch((e) => console.error('[reseller ready]', e.message));
     try { r = await db.markPaid(orderId, chargeId); }
     catch (e) {
       if (e?.code === 'NO_STOCK') await onNoStock(orderId, chargeId).catch((err) => console.error('[no-stock]', err.message));
@@ -686,9 +707,11 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
   const api = {
     catalog, init, PAY_METHODS, paySwitches, payOn, payMethods, product, products, allProducts, listedProducts, coverUpload, stockSummary, canPay, STOCK_TTL_SEC, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
     refStars, refDailyCap, refChannels, refStatus, checkReferral, verifyTelegramChannel, trackedUrl, verifyGo,
-    redeemPromo, starsOrderFor, clickOrderFor, finishPaid, serial, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
+    redeemPromo, starsOrderFor, clickOrderFor, finishPaid, serial, readyStock, readyOrder, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
     onDuplicateOwned, notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, sweepReferrals, startSweeper, ORDER_TTL_SEC, langOf,
   };
+  reseller = createReseller({ env, db, core: api, ...(resellerFetch ? { fetchImpl: resellerFetch } : {}) });
+  api.reseller = reseller;
   api.click = createClick({ env, db, core: api, botUsername: botName, ...(clickFetch ? { fetchImpl: clickFetch } : {}) });
   return api;
 }

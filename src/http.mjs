@@ -268,6 +268,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       if (!core.payOn('balance')) return json(res, 409, { error: t.e_method_off, code: 'method_off' });
       const p = core.product(String(body.id));
       if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
+      if ((await db.getUser(user.id))?.balance_uzs >= p.price_uzs) await core.readyStock(p.id);   // reseller: buy the item first (no-op otherwise)
       const r = await db.payWithBalance(user.id, p.id, p.price_uzs);
       if (r.error === 'insufficient') return json(res, 409, { error: t.e_balance_low });
       if (r.error === 'duplicate') return json(res, 409, { error: t.e_dup, code: 'duplicate' });
@@ -281,6 +282,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       if (!core.payOn('wallet')) return json(res, 409, { error: t.e_method_off, code: 'method_off' });
       const p = core.product(String(body.id));
       if (!p?.purchasable) return p?.soldOut ? soldOut(res, t) : json(res, 404, { error: t.e_no_product });   // sold out / key mismatch: a clear 409, never a charge
+      if ((await db.starsBalance(user.id)) >= p.price_stars) await core.readyStock(p.id);   // reseller: buy the item first (no-op otherwise)
       const r = await db.payWithStarsBalance(user.id, p.id, p.price_stars);
       if (r.error === 'insufficient') return json(res, 409, { error: t.e_wallet_low });
       if (r.error === 'duplicate') return json(res, 409, { error: t.e_dup, code: 'duplicate' });

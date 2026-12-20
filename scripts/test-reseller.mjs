@@ -1,0 +1,345 @@
+// Reseller API: AI subscriptions bought from a (fake) wholesale supplier at payment time and sold with a markup.
+// Pricing (CBU rate, markup, Stars), catalog visibility, purchases through so'm balance / Stars wallet / Telegram Stars / Click / card approval,
+// supplier failures -> automatic refunds, idempotent retries, the pool guard, the master switch, the admin API. Usage: node scripts/test-reseller.mjs
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { connect } from '../src/pgconn.mjs';
+import { createDb } from '../src/db.mjs';
+import { createCore } from '../src/core.mjs';
+import { createBot } from '../src/bot.mjs';
+import { createHttp } from '../src/http.mjs';
+import { createAdmin } from '../src/admin.mjs';
+import { createStorage } from '../src/storage.mjs';
+import { normalizeProducts, parseOrder, normalizeBalance } from '../src/reseller.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
+const db = await createDb(conn, { stockKey: 'reseller-test-stock-key-0123456789' });
+const storage = createStorage({ r2: null, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mkt-rs-')) });
+let n = 0; const ok = (m) => console.log('ok', ++n, m);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- parsers (the supplier's JSON is not documented: common shapes must all work) ----------
+{
+  assert.deepEqual(normalizeProducts([{ id: 7, name: 'ChatGPT Plus', price: '4.5' }]).map((x) => [x.sid, x.cost]), [['7', 4.5]]);
+  assert.equal(normalizeProducts({ data: { products: [{ product_id: 'a', title: 'A', wholesale_price: 2, stock: 0 }] } })[0].stock, 0);
+  assert.equal(normalizeProducts({ items: [{ id: 'x', name: 'No price' }] }).length, 0, 'a product without a price is ignored');
+  assert.equal(normalizeProducts({ products: [{ id: 'x', name: 'Off', price: 1, status: 'inactive' }] })[0].active, false);
+  assert.equal(normalizeBalance({ balance: '12.50' }), 12.5); assert.equal(normalizeBalance({ data: { balance: 3 } }), 3); assert.equal(normalizeBalance({ wallet: { usdt: 9 } }), 9);
+  let o = parseOrder({ status: 'completed', order_id: 77, items: [{ email: 'a@b.c', password: 'p1', id: 5, price: 4 }] });
+  assert.equal(o.ok, true); assert.equal(o.supplierId, '77'); assert.equal(o.items[0], 'Email: a@b.c\nParol: p1', 'ids / prices are not shown to the customer');
+  o = parseOrder({ success: true, order: { id: 9, status: 'delivered', delivery: 'https://invite.example/abc' } }); assert.equal(o.ok, true); assert.equal(o.items[0], 'https://invite.example/abc');
+  o = parseOrder({ status: 'processing', order_id: 3 }); assert.equal(o.ok, false); assert.equal(o.pending, true);
+  o = parseOrder({ success: false, detail: 'Insufficient balance' }); assert.equal(o.ok, false); assert.equal(o.error, 'Insufficient balance');
+  o = parseOrder({ status: 'completed', codes: ['KEY-123-456'] }); assert.equal(o.items[0], 'KEY-123-456');
+  // statuses / ids are never taken as the goods; one credentials object is; internal fields stay hidden
+  o = parseOrder({ success: true, status: 'pending', order: 'ORD-123' }); assert.equal(o.ok, false); assert.equal(o.pending, true);
+  o = parseOrder({ ok: true, result: 'Order queued' }); assert.equal(o.ok, false); assert.deepEqual(o.items, []);
+  o = parseOrder({ status: 'completed', data: { credentials: { email: 'a@b.c', password: 'p', id: 9, price: 4, reseller_price: 3 } } }); assert.equal(o.items[0], 'Email: a@b.c\nParol: p');
+  o = parseOrder({ status: 'completed', items: [{ login: 'u', password: 'p', expires_at: '2027-01-01', product_id: 'x', wholesale_cost: '3', profile: 'Main' }] });
+  assert.equal(o.items[0], 'Login: u\nParol: p\nAmal qiladi: 2027-01-01\nprofile: Main');
+  assert.equal(normalizeProducts([{ id: 'u', name: 'U', price: 1, stock: 'unlimited' }])[0].stock, null, '"unlimited" is not 0');
+  assert.equal(normalizeProducts([{ id: 'u', name: 'U', price: '1,234.50' }])[0].cost, 1234.5);
+  ok('tolerant parsers: product lists, balance, order deliveries (objects, strings, nested), pending / failed orders');
+}
+
+// ---------- fake supplier + fake CBU ----------
+const sup = { products: [
+  { id: 'gpt-plus-1m', name: 'ChatGPT Plus 1 oy', price: 4.2, stock: 50, category: 'ChatGPT', duration: '1 oy' },
+  { id: 'mj-basic', name: 'Midjourney Basic', price: 7, stock: 0 },
+  { id: 'claude-pro', name: 'Claude Pro', price: 10, stock: 9 },
+], balance: 100, orders: new Map(), fail: null, dropFirst: false, calls: [] };
+let seq = 0;
+const resellerFetch = async (url, opts = {}) => {
+  const u = new URL(url);
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  if (u.hostname === 'cbu.uz') return json([{ Ccy: 'USD', Rate: '12500.00' }]);
+  assert.equal(opts.headers.Authorization, 'Bearer test-key-123', 'Bearer key on every call');
+  const action = u.searchParams.get('action');
+  sup.calls.push({ action, body: opts.body ? JSON.parse(opts.body) : null });
+  if (action === 'products') return json({ products: sup.products });
+  if (action === 'balance') return json({ balance: sup.balance.toFixed(2) });
+  if (action === 'order') {
+    const b = JSON.parse(opts.body);
+    if (sup.dropFirst) { sup.dropFirst = false; sup.balance -= sup.products.find((x) => x.id === b.product_id).price; sup.orders.set(b.external_order_id, 'paid-but-lost'); throw new TypeError('fetch failed'); }   // charged, but the answer is lost
+    if (sup.fail) return json({ detail: sup.fail }, 400);
+    if (sup.mode === 'charged500') {   // charged on the first call, then 5xx on every call while the mode lasts: the outcome stays unknown
+      if (!sup.orders.has(b.external_order_id)) {
+        const pr0 = sup.products.find((x) => x.id === b.product_id); sup.balance -= pr0.price;
+        sup.orders.set(b.external_order_id, { status: 'completed', order_id: `S${++seq}`, items: [{ email: `late${seq}@mail.test`, password: 'pw-late' }] });
+      }
+      return json({ detail: 'gateway timeout' }, 504);
+    }
+    if (sup.mode === 'processing') {
+      if (!sup.orders.has(b.external_order_id)) {
+        const pr0 = sup.products.find((x) => x.id === b.product_id); sup.balance -= pr0.price;
+        sup.orders.set(b.external_order_id, { status: 'completed', order_id: `S${++seq}`, items: [{ email: `slow${seq}@mail.test`, password: 'pw-slow' }] });
+      }
+      return json({ status: 'processing', order_id: `S${seq}` });
+    }
+    const pr = sup.products.find((x) => x.id === b.product_id);
+    if (sup.orders.has(b.external_order_id) && sup.orders.get(b.external_order_id) !== 'paid-but-lost') return json(sup.orders.get(b.external_order_id));   // idempotent
+    if (sup.orders.get(b.external_order_id) !== 'paid-but-lost') sup.balance -= pr.price;
+    const res = { status: 'completed', order_id: `S${++seq}`, items: [{ email: `user${seq}@mail.test`, password: `pw-${seq}` }] };
+    sup.orders.set(b.external_order_id, res);
+    return json(res);
+  }
+  return json({ detail: 'unknown' }, 404);
+};
+
+const calls = [];
+const tg = { token: '1:test', call: async (method, params = {}, files) => {
+  calls.push({ method, params, files });
+  if (method === 'getMe') return { id: 1, username: 'testbot' };
+  if (method === 'createInvoiceLink') return 'https://t.me/invoice/x';
+  if (method === 'refundStarPayment') return true;
+  return { message_id: 1 };
+} };
+async function boot(env) {
+  const core = createCore({ db, tg, env, root, storage, resellerFetch }); await core.init(); await core.reseller.init();
+  const bot = createBot({ db, tg, core, env }); await bot.init();
+  const admin = createAdmin({ db, core, tg, env, root });
+  const server = createHttp({ db, core, bot, env, root, admin });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const U = async (uid, p, body) => { const r = await fetch(url + p, { method: body === undefined ? 'GET' : 'POST', headers: { 'x-dev-user': String(uid), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const lr = await fetch(url + '/telegram-plugin/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: 'boss', password: 'correct-horse-battery' }) });
+  const cookie = lr.headers.get('set-cookie').split(';')[0];
+  const A = async (p, body) => { const r = await fetch(url + '/telegram-plugin/api' + p, { method: body === undefined ? 'GET' : 'POST', headers: { cookie, ...(body === undefined ? {} : { 'content-type': 'application/json', 'x-admin': '1' }) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  return { core, bot, server, url, U, A };
+}
+const baseEnv = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', PUBLIC_URL: 'https://shop.example.test' };
+
+// ---------- no key: nothing happens ----------
+{
+  const X = await boot(baseEnv);
+  const o = (await X.A('/reseller')).body;
+  assert.equal(o.keySet, false); assert.equal(o.on, false);
+  assert.equal((await X.A('/reseller/on', { on: true })).status, 400, 'cannot switch on without a key');
+  assert.equal(sup.calls.length, 0);
+  X.server.close();
+  ok('without RESELLER_API_KEY: page explains, switch refused, the supplier is never called');
+}
+
+const S = await boot({ ...baseEnv, RESELLER_API_KEY: 'test-key-123' });
+const { core, bot, U, A } = S;
+const PID = 'rs-gpt-plus-1m';
+const stateProduct = async (uid = 7001) => (await U(uid, '/api/state')).body.products.find((p) => p.id === PID);
+
+// ---------- catalog, prices, picking products ----------
+{
+  let o = (await A('/reseller/sync', {})).body;
+  assert.equal(o.error, ''); assert.equal(o.balance, 100); assert.equal(o.settings.rateUsed, 12500);
+  const g = o.items.find((x) => x.sid === 'gpt-plus-1m');
+  assert.deepEqual(g.price, { uzs: 79000, stars: 395 }, '4.20 $ x 12 500 x 1.5 = 78 750 -> 79 000 so\'m; / 200 = 395 Stars');
+  assert.equal(o.items.find((x) => x.sid === 'mj-basic').stock, 0);
+  // pick it while the feature is still off: the row exists but is hidden
+  o = (await A('/reseller/product', { sid: 'gpt-plus-1m', enabled: true })).body;
+  assert.equal(o.items.find((x) => x.sid === 'gpt-plus-1m').productId, PID);
+  assert.equal(await stateProduct(), undefined, 'feature off: not in the Mini App');
+  o = (await A('/reseller/on', { on: true })).body; assert.equal(o.on, true);
+  const p = await stateProduct();
+  assert.ok(p, 'on: listed'); assert.equal(p.section, 'ai'); assert.equal(p.price_uzs, 79000); assert.equal(p.price_stars, 395); assert.equal(p.soldOut, false, 'no local stock, still for sale');
+  assert.equal(p.delivery, 'text'); assert.equal(p.repeatable, true, 'each purchase = its own item');
+  // a supplier product with zero stock is "vaqtincha yo'q"
+  await A('/reseller/product', { sid: 'mj-basic', enabled: true });
+  const mj = (await U(7001, '/api/state')).body.products.find((x) => x.id === 'rs-mj-basic');
+  assert.ok(!mj || mj.soldOut || !mj.listed, 'supplier stock 0 -> not buyable');
+  // markup change re-prices at once
+  o = (await A('/reseller/settings', { markup: 100 })).body;
+  assert.equal((await stateProduct()).price_uzs, 105000, '+100 %: 4.2 x 12 500 x 2');
+  await A('/reseller/settings', { markup: 50, starUzs: 200 });
+  assert.equal((await A('/reseller/settings', { markup: -1 })).status, 400);
+  assert.equal((await A('/reseller/settings', { rate: 5 })).status, 400);
+  o = (await A('/reseller/settings', { rate: 13000 })).body; assert.equal(o.settings.rateUsed, 13000, 'manual rate wins');
+  assert.equal((await stateProduct()).price_uzs, 82000);
+  await A('/reseller/settings', { rate: '' });
+  assert.equal((await stateProduct()).price_uzs, 79000, 'empty = back to the central bank rate');
+  ok('catalog sync, price = cost x CBU rate x (1 + 50 %) rounded up to 1 000 so\'m, Stars from so\'m, manual rate, markup, pick / feature switch');
+}
+
+// ---------- so'm balance: the item is bought at payment time and delivered ----------
+const sent = (uid, re) => calls.filter((c) => c.params?.chat_id === uid && re.test(c.params.text || c.params.caption || ''));
+{
+  sup.calls.length = 0; calls.length = 0;
+  await U(7002, '/api/state'); await db.creditBalance(7002, 79000, 'admin', 't');
+  const r = await U(7002, '/api/buy/balance', { id: PID });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const orderCalls = sup.calls.filter((c) => c.action === 'order');
+  assert.equal(orderCalls.length, 1, 'exactly one supplier purchase');
+  assert.equal(orderCalls[0].body.product_id, 'gpt-plus-1m'); assert.equal(orderCalls[0].body.quantity, 1); assert.match(orderCalls[0].body.external_order_id, /^mk-rs-gpt-plus-1m-/);
+  await sleep(150);
+  assert.ok(sent(7002, /user\d+@mail\.test/).length, 'the credentials reached the buyer');
+  assert.equal((await db.getUser(7002)).balance_uzs, 0);
+  const st = (await A('/reseller')).body;
+  assert.equal(st.stats.ok, 1); assert.equal(st.orders[0].status, 'ok'); assert.ok(st.orders[0].supplier_id);
+  assert.equal(core.product(PID).stock.sold, 1); assert.equal(core.product(PID).stock.available, 0, 'nothing bought in advance');
+  ok("so'm balance purchase: one supplier order (product id, quantity 1, unique external id), item sealed into stock, sold and delivered");
+}
+
+// ---------- the supplier refuses: no charge, admins told ----------
+{
+  sup.fail = 'Insufficient API balance'; calls.length = 0;
+  await U(7003, '/api/state'); await db.creditBalance(7003, 79000, 'admin', 't');
+  const r = await U(7003, '/api/buy/balance', { id: PID });
+  assert.equal(r.status, 409, 'sold out answer');
+  assert.equal((await db.getUser(7003)).balance_uzs, 79000, 'the customer was not charged');
+  assert.ok(sent(9001, /Reseller API: mahsulot olinmadi/).length, 'admins alerted');
+  assert.equal((await A('/reseller')).body.orders[0].status, 'failed');
+  sup.fail = null;
+  ok('supplier refuses: the balance purchase fails cleanly (409, nothing charged), the failed supplier order is logged, admins alerted');
+}
+
+// ---------- lost answer: the retry uses the SAME external id (never charged twice) ----------
+{
+  sup.dropFirst = true; sup.calls.length = 0;
+  const before = sup.balance;
+  await U(7004, '/api/state'); await db.creditBalance(7004, 79000, 'admin', 't');
+  const r = await U(7004, '/api/buy/balance', { id: PID });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const ids = sup.calls.filter((c) => c.action === 'order').map((c) => c.body.external_order_id);
+  assert.equal(ids.length, 2); assert.equal(ids[0], ids[1], 'same external_order_id on the retry');
+  assert.equal(Math.round((before - sup.balance) * 100) / 100, 4.2, 'charged once');
+  ok('a lost supplier answer is retried with the same external_order_id: charged once, delivered');
+}
+
+// ---------- Telegram Stars: invoice creation buys nothing; pre-checkout buys + reserves; payment delivers ----------
+{
+  sup.calls.length = 0; calls.length = 0;
+  const inv = await U(7005, '/api/buy/stars', { id: PID });
+  assert.equal(inv.status, 200, JSON.stringify(inv.body));
+  assert.equal(sup.calls.filter((c) => c.action === 'order').length, 0, 'opening the invoice buys nothing');
+  const oid = inv.body.orderId;
+  await bot.handle({ update_id: 101, pre_checkout_query: { id: 'pq1', from: { id: 7005, first_name: 'S' }, currency: 'XTR', total_amount: 395, invoice_payload: `o:${oid}` } });
+  assert.equal(calls.find((c) => c.method === 'answerPreCheckoutQuery').params.ok, true);
+  assert.equal(sup.calls.filter((c) => c.action === 'order').length, 1, 'bought at pre-checkout');
+  assert.equal(await db.holdsStock(oid), true, 'reserved for this order');
+  await bot.handle({ update_id: 102, message: { message_id: 5, date: 1, chat: { id: 7005, type: 'private' }, from: { id: 7005, first_name: 'S' }, successful_payment: { invoice_payload: `o:${oid}`, telegram_payment_charge_id: 'ch_rs1', currency: 'XTR', total_amount: 395 } } });
+  await sleep(150);
+  assert.equal((await db.getOrder(oid)).status, 'paid'); assert.ok(sent(7005, /user\d+@mail\.test/).length);
+  ok('Telegram Stars: invoice = no purchase, pre-checkout buys + reserves the item, successful payment delivers it');
+}
+
+// ---------- pre-checkout while the supplier refuses -> Telegram is told no (nobody pays) ----------
+{
+  sup.fail = 'Out of stock'; calls.length = 0;
+  const inv = await U(7006, '/api/buy/stars', { id: PID });
+  await bot.handle({ update_id: 103, pre_checkout_query: { id: 'pq2', from: { id: 7006, first_name: 'S' }, currency: 'XTR', total_amount: 395, invoice_payload: `o:${inv.body.orderId}` } });
+  assert.equal(calls.find((c) => c.method === 'answerPreCheckoutQuery').params.ok, false, 'refused before any money moves');
+  sup.fail = null;
+  ok('supplier refuses at pre-checkout: Telegram refuses the payment (no charge)');
+}
+
+// ---------- pool guard: at most N bought-but-unsold items ----------
+{
+  await A('/reseller/settings', { pool: 1 });
+  sup.calls.length = 0;
+  // two customers open Stars invoices and confirm (pre-checkout) without paying: only one item may wait
+  const a = await U(7007, '/api/buy/stars', { id: PID }); const b = await U(7008, '/api/buy/stars', { id: PID });
+  await bot.handle({ update_id: 104, pre_checkout_query: { id: 'pq3', from: { id: 7007, first_name: 'A' }, currency: 'XTR', total_amount: 395, invoice_payload: `o:${a.body.orderId}` } });
+  calls.length = 0;
+  await bot.handle({ update_id: 105, pre_checkout_query: { id: 'pq4', from: { id: 7008, first_name: 'B' }, currency: 'XTR', total_amount: 395, invoice_payload: `o:${b.body.orderId}` } });
+  assert.equal(calls.find((c) => c.method === 'answerPreCheckoutQuery').params.ok, false, 'second unpaid purchase refused');
+  assert.equal(sup.calls.filter((c) => c.action === 'order').length, 1, 'only one item bought in advance');
+  // the first customer gives up: the reservation lapses and the next buyer gets THAT item (no new supplier purchase)
+  await db.releaseStock(a.body.orderId); await db.refreshStock();
+  sup.calls.length = 0;
+  await U(7009, '/api/state'); await db.creditBalance(7009, 79000, 'admin', 't');
+  assert.equal((await U(7009, '/api/buy/balance', { id: PID })).status, 200);
+  assert.equal(sup.calls.filter((c) => c.action === 'order').length, 0, 'the waiting item was reused');
+  await A('/reseller/settings', { pool: 2 });
+  ok('pool guard: unpaid reservations cannot drain the API balance; an abandoned item goes to the next buyer');
+}
+
+// ---------- card receipt: bought only when the admin approves ----------
+{
+  await db.setSetting('card_text', 'Karta: 8600 0000 0000 0000');
+  sup.calls.length = 0;
+  const r = await U(7010, '/api/buy/card', { id: PID });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(sup.calls.filter((c) => c.action === 'order').length, 0, 'no purchase for an unpaid card order');
+  await db.setReceipt(r.body.orderId, 'file1', 'photo'); await db.setStatus(r.body.orderId, 'review');
+  const ap = await A(`/orders/${r.body.orderId}/approve`, {});
+  assert.equal(ap.status, 200, JSON.stringify(ap.body));
+  assert.equal(sup.calls.filter((c) => c.action === 'order').length, 1, 'bought at approval');
+  assert.equal((await db.getOrder(r.body.orderId)).status, 'paid');
+  await db.setSetting('card_text', '');
+  ok('card payment: nothing bought until the admin approves the receipt; approval buys and delivers');
+}
+
+// ---------- unknown outcome: never treated as "failed"; asked again with the same id; counts toward the pool ----------
+{
+  await A('/reseller/settings', { pool: 1 });
+  for (const mode of ['charged500', 'processing']) {
+    sup.mode = mode; sup.calls.length = 0;
+    const uid = mode === 'charged500' ? 7020 : 7021;
+    await U(uid, '/api/state'); await db.creditBalance(uid, 79000, 'admin', 't');
+    assert.equal((await U(uid, '/api/buy/balance', { id: PID })).status, 409, `${mode}: this purchase fails`);
+    assert.equal((await db.getUser(uid)).balance_uzs, 79000, `${mode}: customer not charged`);
+    const ro = (await A('/reseller')).body.orders[0];
+    assert.equal(ro.status, 'pending', `${mode}: outcome unknown -> pending, not failed`);
+    // while it is open, the pool is full: nobody triggers another purchase
+    sup.mode = null; sup.calls.length = 0;
+    await U(7022, '/api/state'); await db.creditBalance(7022, 79000, 'admin', 't');
+    assert.equal((await U(7022, '/api/buy/balance', { id: PID })).status, 409);
+    assert.equal(sup.calls.filter((c) => c.action === 'order').length, 0, `${mode}: pending purchase counts toward the pool`);
+    await db.creditBalance(7022, -79000, 'admin', 't');
+    // the sync asks again with the SAME external id -> the item arrives and goes to stock
+    await conn.query("UPDATE reseller_orders SET created_at = now() - interval '1 minute' WHERE status = 'pending'");
+    sup.calls.length = 0;
+    await core.reseller.sync();
+    const re = sup.calls.filter((c) => c.action === 'order');
+    assert.equal(re.length, 1); assert.equal(re[0].body.external_order_id, ro.external_id, 'same external_order_id');
+    assert.equal((await A('/reseller')).body.orders.find((x) => x.external_id === ro.external_id).status, 'ok');
+    assert.equal(core.product(PID).stock.available, 1, `${mode}: recovered item waits in stock`);
+    // the next buyer gets it without a new supplier purchase
+    sup.calls.length = 0;
+    assert.equal((await U(uid, '/api/buy/balance', { id: PID })).status, 200);
+    assert.equal(sup.calls.filter((c) => c.action === 'order').length, 0);
+  }
+  await A('/reseller/settings', { pool: 2 });
+  ok('unknown outcome (5xx after charging / "processing"): pending, customer not charged, blocks the pool, re-asked with the same id, recovered item sold next');
+}
+
+// ---------- three buyers at once: one purchase each, no extra items ----------
+{
+  await A('/reseller/settings', { pool: 3 });
+  sup.calls.length = 0;
+  const ids = [7031, 7032, 7033];
+  for (const id of ids) { await U(id, '/api/state'); await db.creditBalance(id, 79000, 'admin', 't'); }
+  const rs = await Promise.all(ids.map((id) => U(id, '/api/buy/balance', { id: PID })));
+  assert.deepEqual(rs.map((r) => r.status), [200, 200, 200]);
+  assert.equal(sup.calls.filter((c) => c.action === 'order').length, 3, 'exactly one supplier purchase per sale');
+  assert.equal(core.product(PID).stock.available, 0, 'nothing extra bought');
+  await A('/reseller/settings', { pool: 2 });
+  ok('concurrent buyers: purchases are queued per product, one supplier order per sale, no extras');
+}
+
+// ---------- admin validation ----------
+{
+  assert.equal((await A('/reseller/settings', { markup: '' })).status, 400, 'blank markup is not 0 %');
+  assert.equal((await A('/reseller/settings', { markup: '  ', pool: 3 })).status, 400);
+  assert.equal((await A('/reseller')).body.settings.pool, 2, 'nothing saved when one field is invalid');
+  assert.equal((await A('/products', { id: 'rs-fake', name: 'X', section: 'ai', delivery: 'text', price_stars: 1, price_uzs: 1000 })).status, 400, '"rs-" ids are reserved');
+  ok('admin: blank markup refused (never 0 %), all-or-nothing settings, "rs-" product ids reserved');
+}
+
+// ---------- master switch off: hidden, never bought ----------
+{
+  await A('/reseller/on', { on: false });
+  assert.equal(await stateProduct(), undefined, 'off: gone from the Mini App');
+  sup.calls.length = 0;
+  await U(7011, '/api/state'); await db.creditBalance(7011, 79000, 'admin', 't');
+  assert.ok((await U(7011, '/api/buy/balance', { id: PID })).status >= 400);
+  assert.equal(sup.calls.filter((c) => c.action === 'order').length, 0);
+  assert.equal((await db.getUser(7011)).balance_uzs, 79000);
+  ok('switch off: every reseller product disappears and nothing is bought (purchases still in Xaridlarim)');
+}
+
+S.server.close();
+console.log(`ALL ${n} RESELLER CHECKS PASSED`);
+process.exit(0);
