@@ -1611,7 +1611,15 @@ const TT_MODEL = {
   auto: ['Avtomatik (tavsiya)', "s3-pro ishlatiladi (eng sifatli, $15 / 1 mln bayt). Fish Audio hisobida kredit tugasa - o'zi bepul s3-pro-free ga o'tadi, mijoz kutib qolmaydi."],
   's3-pro': ['Faqat s3-pro', "Pullik, eng sifatli: $15 / 1 mln bayt. Kredit tugasa ovoz yaratilmaydi va mijozning puli avtomatik qaytariladi."],
   's3-pro-free': ['Faqat s3-pro-free', "Bepul ($0), Fish Audio'ning adolatli foydalanish (fair use) chegarasi bilan. Sinov va kichik hajm uchun."],
+  's2.1-pro': ['S2.1 Pro', "Oldingi avlod, pullik. S3 ovozingizga mos kelmasa sinab ko'ring."],
+  's2.1-pro-free': ['S2.1 Pro (bepul)', "Oldingi avlod, bepul (fair use chegarasi bilan)."],
+  's2-pro': ['S2 Pro', "Oldingi avlod, pullik: $15 / 1 mln bayt."],
+  'drama-3': ['Drama 3', "Hissiyotli, o'yinli (drama) o'qish uchun maxsus model."],
+  s1: ['S1 (eski)', "Eski model, 2026-yil 31-dekabrda o'chiriladi - tavsiya etilmaydi."],
 };
+// the model as Render's FISH_MODEL sets it (locked here) or as chosen in this form
+const ttModelLock = (c) => (c.modelEnv ? `<p class="tt-hint" style="color:var(--warn)">🔒 Model Render → Environment → <b>FISH_MODEL</b> = <code>${esc(c.modelEnv)}</code> orqali tanlangan. O'zgartirish uchun Render'da qiymatni o'zgartiring (yoki o'chirib, shu yerdan tanlang).</p>` : '')
+  + (c.modelEnvBad ? `<p class="tt-hint" style="color:var(--bad)">⚠️ Render'dagi <b>FISH_MODEL</b> = <code>${esc(c.modelEnvBad)}</code> noto'g'ri, e'tiborsiz qoldirildi. To'g'ri qiymatlar: ${Object.keys(TT_MODEL).map((k) => `<code>${esc(k)}</code>`).join(', ')}.</p>` : '');
 const TT_SRC = { bot: ['Bot', 'info'], app: ['Mini App', 'acc'], admin: ['Admin', ''] };
 const ttFirst = (s) => (clean(s).match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
 const ttHue = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
@@ -1677,8 +1685,8 @@ async function ttsPage(el, data) {
     </div>
     <div class="two tt-two">
     <form class="card" id="ttForm" novalidate><div class="card-h"><h3>Model va narxlar</h3><span class="muted" style="font-size:12px">Fish: s3-pro $15 / 1 mln bayt</span></div>
-      <label class="field" style="margin-top:0"><span>Fish Audio modeli</span><select name="model">${Object.entries(TT_MODEL).map(([k, [l]]) => `<option value="${k}"${c.model === k ? ' selected' : ''}>${esc(l)} - ${k}</option>`).join('')}</select></label>
-      <p class="tt-hint" id="ttModelHint">${esc(TT_MODEL[c.model]?.[1] || '')}</p>
+      <label class="field" style="margin-top:0"><span>Fish Audio modeli</span><select name="model"${c.modelEnv ? ' disabled' : ''}>${Object.entries(TT_MODEL).map(([k, [l]]) => `<option value="${k}"${c.model === k ? ' selected' : ''}>${esc(l)} - ${k}</option>`).join('')}</select></label>
+      <p class="tt-hint" id="ttModelHint">${esc(TT_MODEL[c.model]?.[1] || '')}</p>${ttModelLock(c)}
       <div class="tt-grid">
         <label class="field"><span>Kunlik bepul belgilar <em class="muted">(har mijozga, 0 = yo'q)</em></span><input name="free_daily" inputmode="numeric" value="${esc(c.freeDaily)}"></label>
         <label class="field"><span>Narx: 1 000 belgi uchun, so'm</span><input name="price" inputmode="numeric" value="${esc(c.price)}"><small class="muted">Fish tannarxi / 1 000 belgi: ~$0.015 lotin · ~$0.03 kirill</small></label>
@@ -1724,7 +1732,7 @@ async function ttsPage(el, data) {
   f.addEventListener('submit', async (e) => {
     e.preventDefault(); e.stopPropagation();
     const err = $('#ttErr'); err.hidden = true; $$('.invalid', f).forEach((x) => x.classList.remove('invalid'));
-    try { const r = await api(`/tts/settings?days=${ttsSt.days}`, { model: f.model.value, free_daily: f.free_daily.value.trim(), price: f.price.value.trim(), max: f.max.value.trim() }); toast('Saqlandi'); redraw(r); }
+    try { const r = await api(`/tts/settings?days=${ttsSt.days}`, { ...(f.model.disabled ? {} : { model: f.model.value }), free_daily: f.free_daily.value.trim(), price: f.price.value.trim(), max: f.max.value.trim() }); toast('Saqlandi'); redraw(r); }
     catch (e2) { if (e2.message === 'Sessiya tugadi') return; err.textContent = e2.message; err.hidden = false; if (e2.field && f[e2.field]) { f[e2.field].classList.add('invalid'); f[e2.field].focus(); } }
   });
   calc();

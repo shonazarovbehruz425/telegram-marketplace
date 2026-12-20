@@ -10,6 +10,7 @@ import { serveFile } from './http.mjs';
 import { aspectOf } from './imgsize.mjs';
 import { FORMATS } from './format.mjs';
 import { isSection, SECTION_DELIVERIES, STOCK_MODES, isStockDelivery, cleanItemFields, parseStockText, STOCK_MAX_ENTRIES } from './sections.mjs';
+import { MODELS as TTS_MODEL_IDS } from './tts.mjs';
 
 const BASE = '/telegram-plugin';
 const SESSION_TTL = 12 * 3600;
@@ -331,7 +332,7 @@ export function createAdmin({ db, core, tg, env, root }) {
   // ---------- text -> voice (Fish Audio) ----------
   // [body key, setting, min, max, label]: the same bounds the customer side clamps to, so what is saved is what customers get
   const TTS_NUMS = [['free_daily', 'tts_free_daily', 0, 100000, 'Kunlik bepul belgilar'], ['price', 'tts_price', 0, 1000000, '1000 belgi narxi'], ['max', 'tts_max', 50, 5000, 'Bir so\'rovdagi belgilar']];
-  const TTS_MODELS = ['auto', 's3-pro', 's3-pro-free'];
+  const TTS_MODELS = ['auto', ...TTS_MODEL_IDS];
   const TTS_LANGS = ['uz', 'en', 'ru'];
   const TTS_MAX_VOICES = 30;
   const VOICE_ID = /^[a-zA-Z0-9_-]{8,64}$/;
@@ -816,7 +817,7 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (route === 'POST /tts/settings') {   // { on, model, free_daily, price, max }: every key optional; all are checked before anything is stored
       const b = await readJson(req);
       const set = [];
-      if (b.model !== undefined) { if (!TTS_MODELS.includes(b.model)) return json(res, 400, { error: 'Model noto\'g\'ri (auto / s3-pro / s3-pro-free)', field: 'model' }); set.push(['tts_model', b.model]); }
+      if (b.model !== undefined) { if (!TTS_MODELS.includes(b.model)) return json(res, 400, { error: `Model noto'g'ri (${TTS_MODELS.join(' / ')})`, field: 'model' }); set.push(['tts_model', b.model]); }
       for (const [k, s, lo, hi, label] of TTS_NUMS) {
         if (b[k] === undefined) continue;
         const v = int(b[k]);

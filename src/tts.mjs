@@ -5,12 +5,15 @@
 // (price per 1000 characters). Money is taken BEFORE the call and given back if Fish Audio fails. The audio is sent to the
 // customer's Telegram chat as a voice message; its file_id is kept, so the Mini App can play it again without storing files here.
 //
-// Settings (admin panel -> Ovoz): tts_on, tts_model (auto | s3-pro | s3-pro-free), tts_free_daily, tts_price, tts_max, tts_voices (JSON)
+// Settings (admin panel -> Ovoz): tts_on, tts_model, tts_free_daily, tts_price, tts_max, tts_voices (JSON).
+// env FISH_MODEL (Render -> Environment) picks the model and overrides the admin panel: auto | s3-pro | s3-pro-free | s2.1-pro | s2.1-pro-free | s2-pro | drama-3 | s1
 import crypto from 'node:crypto';
 
 export const TTS_DEFAULTS = { on: false, model: 'auto', freeDaily: 500, price: 1000, max: 1500 };
 export const SPEEDS = [0.75, 0.9, 1, 1.15, 1.3, 1.5];
-const MODELS = ['s3-pro', 's3-pro-free'];
+// the model header values Fish Audio accepts (https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech); 'auto' = s3-pro, then s3-pro-free without credit
+export const MODELS = ['s3-pro', 's3-pro-free', 's2.1-pro', 's2.1-pro-free', 's2-pro', 'drama-3', 's1'];
+const modelOk = (m) => m === 'auto' || MODELS.includes(m);
 
 // start of the current day in Tashkent (UTC+5, no DST) as an ISO timestamp: the daily free allowance resets at local midnight
 export function tashkentDayStart(now = Date.now()) {
@@ -27,6 +30,7 @@ export const mp3Seconds = (bytes, kbps = 128) => Math.round((bytes * 8) / (kbps 
 
 export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a) }) {
   const key = String(env.FISH_API_KEY || '').trim();
+  const envModel = String(env.FISH_MODEL || '').trim().toLowerCase();   // set in Render: wins over the admin panel's choice
   const num = (k, d, lo, hi) => { const v = Number(db.getSetting(k)); return Number.isFinite(v) && db.getSetting(k) !== null && db.getSetting(k) !== '' ? Math.min(hi, Math.max(lo, v)) : d; };
 
   function voices() {
@@ -40,7 +44,9 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     return {
       on: db.getSetting('tts_on') === '1',
       keySet: !!key,
-      model: MODELS.includes(db.getSetting('tts_model')) ? db.getSetting('tts_model') : 'auto',
+      model: modelOk(envModel) ? envModel : modelOk(db.getSetting('tts_model')) ? db.getSetting('tts_model') : 'auto',
+      modelEnv: modelOk(envModel) ? envModel : null,          // the admin panel shows the choice as locked
+      modelEnvBad: envModel && !modelOk(envModel) ? envModel : null,   // a typo in Render: ignored, shown as a warning
       freeDaily: Math.round(num('tts_free_daily', TTS_DEFAULTS.freeDaily, 0, 1_000_000)),
       price: Math.round(num('tts_price', TTS_DEFAULTS.price, 0, 10_000_000)),
       max: Math.round(num('tts_max', TTS_DEFAULTS.max, 50, 5000)),

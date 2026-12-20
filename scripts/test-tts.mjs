@@ -9,7 +9,7 @@ import { connect } from '../src/pgconn.mjs';
 import { createDb } from '../src/db.mjs';
 import { createCore } from '../src/core.mjs';
 import { createStorage } from '../src/storage.mjs';
-import { tashkentDayStart, cleanText, charCount, mp3Seconds } from '../src/tts.mjs';
+import { tashkentDayStart, cleanText, charCount, mp3Seconds, createTts } from '../src/tts.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
@@ -161,6 +161,21 @@ ok('admin voice search maps the Fish Audio model list');
   assert.equal((await pending).ok, true); fish.delay = 0;
 }
 ok('review fixes: shown price is a ceiling, undeliverable voices refunded once, in-flight jobs survive the sweep');
+
+// ---------- FISH_MODEL (Render env) picks the model and wins over the admin panel ----------
+{
+  await db.setSetting('tts_model', 's3-pro-free');
+  const mk = (FISH_MODEL) => createTts({ env: { ...env, FISH_MODEL }, db, core, tg, fetchImpl: ttsFetch });
+  let t2 = mk('s2.1-pro');
+  assert.equal(t2.config().model, 's2.1-pro'); assert.equal(t2.config().modelEnv, 's2.1-pro');
+  const r2 = await t2.generate(ADMIN, { text: 'env model' });
+  assert.equal(r2.ok, true); assert.equal(fish.calls.at(-1).model, 's2.1-pro'); assert.equal(r2.job.model, 's2.1-pro');
+  t2 = mk('S3-PRO-FREE'); assert.equal(t2.config().model, 's3-pro-free', 'case-insensitive');
+  t2 = mk('gpt-voice'); assert.equal(t2.config().model, 's3-pro-free', 'a typo is ignored: the admin choice stays'); assert.equal(t2.config().modelEnvBad, 'gpt-voice'); assert.equal(t2.config().modelEnv, null);
+  t2 = mk(''); assert.equal(t2.config().modelEnv, null); assert.equal(t2.config().model, 's3-pro-free');
+  await db.setSetting('tts_model', 'auto');
+}
+ok('FISH_MODEL env: picks the Fish model (any documented one), overrides the admin panel, typos ignored + reported');
 
 // CORE_TESTS_END
 
