@@ -341,6 +341,10 @@ const sent = (uid, re) => calls.filter((c) => c.params?.chat_id === uid && re.te
   sup.products.push({ id: 'ps-9', name: '(ps:5340117210747282516) Notion Business 3 Months', price: 2, stock: 4 });
   await core.reseller.sync();
   assert.equal((await A('/reseller')).body.items.find((x) => x.sid === 'ps-9').name, 'Notion Business 3 Months');
+  sup.products.push({ id: 'pe-1', name: '{pe:5240117210747282516} Notion Business 1M', price: 2, stock: 4, category: '{pe:5240117210747282516} Notion Business' });
+  await core.reseller.sync();
+  const pe = (await A('/reseller')).body.items.find((x) => x.sid === 'pe-1');
+  assert.equal(pe.name, 'Notion Business 1M'); assert.equal(pe.category, 'Notion Business', 'curly-brace tags stripped from names and categories');
   ok('supplier stock 0 -> hidden automatically, restocked -> back automatically (a waiting item keeps it on sale); "(ps:...)" tags stripped');
 }
 

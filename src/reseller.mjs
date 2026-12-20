@@ -44,7 +44,7 @@ const listOf = (data, keys) => {
   return [];
 };
 // supplier names may start with an internal tag like "(ps:5340117210747282516)": customers never see it
-const TAG = /^\s*[([]\s*[a-z]{1,5}\s*[:#-]\s*\d{3,}\s*[)\]]\s*/i;
+const TAG = /^\s*[([{]\s*[a-z]{1,5}\s*[:#-]\s*\d{3,}\s*[)\]}]\s*/i;   // (ps:123…) [ps:123…] {pe:123…}
 export const cleanName = (v) => str(v, 160).replace(TAG, '').trim().slice(0, 120);
 // one supplier product -> { sid, name, description, category, duration, cost, stock, active }
 export function normalizeProduct(r) {
@@ -61,7 +61,7 @@ export function normalizeProduct(r) {
   return {
     sid, name, cost,
     description: str(pick(r, ['description', 'desc', 'details', 'info', 'short_description']), 1200),
-    category: str(pick(r, ['category', 'category_name', 'type', 'group', 'service']), 60),
+    category: cleanName(pick(r, ['category', 'category_name', 'type', 'group', 'service'])).slice(0, 60),
     duration: str(pick(r, ['duration', 'period', 'validity', 'term', 'plan']), 40),
     stock, active,
   };
@@ -202,6 +202,7 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
     const patch = { active: isOn() && m.enabled && !!price && (inStock || (p.stock?.available || 0) > 0) };
     if (it && price) Object.assign(patch, { price_uzs: price.uzs, price_stars: price.stars });   // name / texts are set once; admin edits stay
     if (TAG.test(p.name || '')) patch.name = cleanName(p.name);   // rows created before the tag was stripped
+    if (TAG.test(p.category || '')) patch.category = cleanName(p.category) || 'AI';
     const same = Object.entries(patch).every(([k, v]) => (k === 'active' ? p.active === v : p[k] === v));
     if (!same) await db.updateProduct(m.product_id, patch);
   }
