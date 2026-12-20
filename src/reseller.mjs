@@ -17,7 +17,7 @@ import { esc, fmt } from './util.mjs';
 
 const DEFAULT_URL = 'https://ssondigitalworks.online/api/reseller';
 const CBU_URL = 'https://cbu.uz/uz/arkhiv-kursov-valyut/json/USD/';
-const SYNC_MS = 10 * 60 * 1000;
+const SYNC_MS = 3 * 60 * 1000;   // stock / price check every 3 minutes: out-of-stock products disappear, restocked ones come back
 const RATE_MS = 6 * 60 * 60 * 1000;
 
 // ---------- tolerant readers: the supplier's JSON shape is not documented, so common field names are all accepted ----------
@@ -43,11 +43,14 @@ const listOf = (data, keys) => {
   }
   return [];
 };
+// supplier names may start with an internal tag like "(ps:5340117210747282516)": customers never see it
+const TAG = /^\s*[([]\s*[a-z]{1,5}\s*[:#-]\s*\d{3,}\s*[)\]]\s*/i;
+export const cleanName = (v) => str(v, 160).replace(TAG, '').trim().slice(0, 120);
 // one supplier product -> { sid, name, description, category, duration, cost, stock, active }
 export function normalizeProduct(r) {
   if (!r || typeof r !== 'object') return null;
   const sid = str(pick(r, ['id', 'product_id', 'productId', 'sku', 'code', 'slug']), 120);
-  const name = str(pick(r, ['name', 'title', 'product_name', 'productName']), 120);
+  const name = cleanName(pick(r, ['name', 'title', 'product_name', 'productName']));
   const cost = num(pick(r, ['wholesale_price', 'wholesalePrice', 'reseller_price', 'resellerPrice', 'cost', 'price_usdt', 'priceUsdt', 'unit_price', 'unitPrice', 'price', 'amount']));
   if (!sid || !name || !(cost > 0)) return null;
   const stockRaw = pick(r, ['stock', 'quantity', 'qty', 'available_stock', 'availableStock', 'count', 'in_stock', 'inStock', 'available']);
@@ -187,8 +190,11 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
     const p = core.product(m.product_id);
     if (!p) return;
     const price = it ? priceOf(it.cost) : null;
-    const patch = { active: isOn() && m.enabled && !!it && !!price };
+    // on sale only while the supplier has it (or an item already waits in our stock): sold out -> hidden, restocked -> back, automatically
+    const inStock = !!it && it.active && it.stock !== 0 && (st.balance === null || st.balance >= it.cost);
+    const patch = { active: isOn() && m.enabled && !!price && (inStock || (p.stock?.available || 0) > 0) };
     if (it && price) Object.assign(patch, { price_uzs: price.uzs, price_stars: price.stars });   // name / texts are set once; admin edits stay
+    if (TAG.test(p.name || '')) patch.name = cleanName(p.name);   // rows created before the tag was stripped
     const same = Object.entries(patch).every(([k, v]) => (k === 'active' ? p.active === v : p[k] === v));
     if (!same) await db.updateProduct(m.product_id, patch);
   }

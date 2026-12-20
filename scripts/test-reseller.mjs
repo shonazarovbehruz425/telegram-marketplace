@@ -319,6 +319,31 @@ const sent = (uid, re) => calls.filter((c) => c.params?.chat_id === uid && re.te
   ok('concurrent buyers: purchases are queued per product, one supplier order per sale, no extras');
 }
 
+// ---------- supplier stock runs out -> hidden automatically; restocked -> back automatically ----------
+{
+  const g = sup.products.find((x) => x.id === 'gpt-plus-1m');
+  assert.equal(core.product(PID).stock.available, 0, 'no item waiting in our stock');
+  g.stock = 0; await core.reseller.sync();
+  assert.equal(await stateProduct(), undefined, 'sold out at the supplier: gone from the Mini App');
+  assert.equal((await A('/reseller')).body.items.find((x) => x.sid === 'gpt-plus-1m').live, false);
+  await U(7040, '/api/state'); await db.creditBalance(7040, 79000, 'admin', 't');
+  assert.ok((await U(7040, '/api/buy/balance', { id: PID })).status >= 400, 'cannot be bought');
+  g.stock = 12; await core.reseller.sync();
+  const back = await stateProduct();
+  assert.ok(back && !back.soldOut, 'restocked: back on sale without touching the admin panel');
+  // an item already waiting in our stock keeps the product on sale even when the supplier runs out
+  await db.addStock(PID, [{ text: 'Login: spare\nParol: x' }]);
+  g.stock = 0; await core.reseller.sync();
+  assert.ok(await stateProduct(), 'a waiting item is still sold');
+  g.stock = 50; await core.reseller.sync();
+  await db.creditBalance(7040, -79000, 'admin', 't');
+  // supplier tags never reach customers
+  sup.products.push({ id: 'ps-9', name: '(ps:5340117210747282516) Notion Business 3 Months', price: 2, stock: 4 });
+  await core.reseller.sync();
+  assert.equal((await A('/reseller')).body.items.find((x) => x.sid === 'ps-9').name, 'Notion Business 3 Months');
+  ok('supplier stock 0 -> hidden automatically, restocked -> back automatically (a waiting item keeps it on sale); "(ps:...)" tags stripped');
+}
+
 // ---------- admin validation ----------
 {
   assert.equal((await A('/reseller/settings', { markup: '' })).status, 400, 'blank markup is not 0 %');

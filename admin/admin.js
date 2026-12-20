@@ -1431,7 +1431,7 @@ async function resellerPage(el, data) {
         <div><b class="tnum">${fmt(d.stats.ok)}</b><span>yetkazuvchidan olingan${d.stats.failed ? ` · ${fmt(d.stats.failed)} xato` : ''}</span></div>
         <div><b class="tnum">${usd(d.stats.spent)}</b><span>sarflangan</span></div>
       </div>
-      <p class="muted" style="margin:0;font-size:12.5px">Mijoz to'lagan zahoti mahsulot yetkazuvchidan sotib olinadi va avtomatik yuboriladi. Olinmasa - mijozning puli avtomatik qaytariladi.
+      <p class="muted" style="margin:0;font-size:12.5px">Mijoz to'lagan zahoti mahsulot yetkazuvchidan sotib olinadi va avtomatik yuboriladi. Olinmasa - mijozning puli avtomatik qaytariladi. Zaxira har 3 daqiqada tekshiriladi: tugagan mahsulot o'zi yashiriladi, qaytsa o'zi yana sotuvga chiqadi.
         ${d.syncedAt ? `Oxirgi yangilanish: ${ago(d.syncedAt)}.` : ''} <button class="btn sm" id="rsSync">${ic('refresh')}Yangilash</button></p>
     </div>
     <form class="card rs-set" id="rsForm" style="margin-top:16px"><div class="card-h"><h3>Narx qoidasi</h3><span class="muted">narx = tannarx × kurs × (1 + ustama)</span></div>
@@ -1449,7 +1449,9 @@ async function resellerPage(el, data) {
           <td class="num">${x.cost ? `${x.cost.toFixed(2)} $` : '—'}</td><td class="num">${x.stock === null || x.stock === undefined ? '∞' : fmt(x.stock)}</td>
           <td class="num">${x.price ? `<b>${fmt(x.price.uzs)} so'm</b><div class="muted" style="font-size:12px">⭐ ${fmt(x.price.stars)}</div>` : '—'}</td>
           <td class="num">${profit(x) !== null ? `<span class="ok">+${fmt(profit(x))}</span>` : '—'}</td>
-          <td>${x.missing ? '<span class="tag bad">yetkazuvchida yo\'q</span>' : x.enabled ? (x.live ? '<span class="tag ok">sotilmoqda</span>' : '<span class="tag warn">vaqtincha yo\'q</span>') : '<span class="tag">o\'chiq</span>'}${x.sold ? ` <span class="muted" style="font-size:12px">${fmt(x.sold)} ta sotilgan</span>` : ''}</td>
+          <td>${x.missing ? '<span class="tag bad">yetkazuvchida yo\'q</span>' : !x.enabled ? '<span class="tag">o\'chiq</span>' : x.live ? '<span class="tag ok">sotilmoqda</span>'
+            : x.stock === 0 || x.active === false ? '<span class="tag warn" title="Yetkazuvchida qolmadi: mijozlarga ko\'rinmaydi. Qaytib kelsa o\'zi yana sotuvga chiqadi">zaxira tugagan · yashirildi</span>'
+            : d.balance !== null && x.cost && d.balance < x.cost ? '<span class="tag bad" title="API balansini to\'ldiring">API balansi yetmaydi</span>' : '<span class="tag warn">vaqtincha yo\'q</span>'}${x.sold ? ` <span class="muted" style="font-size:12px">${fmt(x.sold)} ta sotilgan</span>` : ''}</td>
           <td class="act-col"><label class="switch"><input type="checkbox" data-rsp="${esc(x.sid)}"${x.enabled ? ' checked' : ''}><i></i></label></td></tr>`).join('') || `<tr><td colspan="7">${emptyState('Topilmadi')}</td></tr>`}
       </tbody></table></div></div>` : emptyState(d.keySet ? "Mahsulotlar yuklanmadi" : 'API kalit kerak', d.keySet ? '"Yangilash" ni bosing' : "RESELLER_API_KEY sozlangach ro'yxat shu yerda chiqadi")}
     </div>
