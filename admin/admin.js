@@ -1534,6 +1534,16 @@ function rsMetaDialog(x, done) {
 
 // ---------- product texts in 3 languages: auto-translated, editable per language ----------
 const I18N_L = { uz: "O'zbekcha", en: 'English', ru: 'Русский' };
+const I18N_PROV = { google: 'Google Cloud', azure: 'Microsoft Azure', gtx: 'Google (kalitsiz)', mymemory: 'MyMemory' };
+// translator problems in plain words + what fixes them for good
+function i18nIssue(st) {
+  if (!st.error) return '';
+  const until = Object.values(st.quotaUntil || {}).filter(Boolean);
+  const when = until.length ? new Date(Math.min(...until)).toLocaleString('uz-UZ', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '';
+  const fix = st.keySet ? '' : `<br>Doimiy va cheklovsiz ishlashi uchun Render → Environment'ga qo'shing: <b>AZURE_TRANSLATOR_KEY</b> (+ <b>AZURE_TRANSLATOR_REGION</b>; oyiga 2 mln belgi bepul) yoki <b>GOOGLE_TRANSLATE_KEY</b> (oyiga 500 ming belgi bepul).${st.email ? '' : ` Tezkor yechim: <b>MYMEMORY_EMAIL</b> = o'zingizning emailingiz - bepul limit 10 baravar oshadi.`}`;
+  const head = st.quota ? `Bepul tarjima limiti tugadi${when ? ` - ${esc(when)} dan keyin avtomatik davom etadi` : ''}. Shu vaqtgacha mijozlar asl matnni ko'radi.` : `Tarjimon xatosi: ${esc(st.error)}`;
+  return `<p class="${st.quota ? 'warn' : 'bad'}" style="font-size:12.5px;margin:8px 0 0;line-height:1.5;padding:9px 11px;border-radius:10px;background:var(${st.quota ? '--warn-bg' : '--bad-bg'})">${head}${fix}</p>`;
+}
 async function i18nDialog(id) {
   let d = await api(`/products/${encodeURIComponent(id)}/i18n`);
   let cur = 'uz';
@@ -1553,7 +1563,10 @@ async function i18nDialog(id) {
       <label class="field"><span>Qisqa tavsif</span><input name="tagline" maxlength="160" value="${esc(r.tagline || '')}"></label>
       <label class="field"><span>Batafsil tavsif</span><textarea name="description" maxlength="1200" style="min-height:130px">${esc(r.description || '')}</textarea></label>
       <label class="field"><span>Imkoniyatlar <em class="muted">(har qatorda bittadan)</em></span><textarea name="features" style="min-height:90px">${esc((r.features || []).join('\n'))}</textarea></label>
-      <p class="muted" style="font-size:12px;margin:6px 0 0">Asl til: <b>${esc(I18N_L[d.from] || 'aniqlanmagan')}</b>${st.provider ? ` · tarjimon: ${esc(st.provider)}` : ''}${st.error ? ` · <span class="bad">oxirgi xato: ${esc(st.error)}</span>` : ''}</p>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;margin:6px 0 0" class="muted">
+        <span>Asl til: <select id="i18nFrom" style="width:auto;padding:4px 8px;font-size:12px" title="Noto'g'ri aniqlangan bo'lsa, tanlang va «Qaytadan tarjima qilish»ni bosing"><option value="">Avtomatik aniqlash</option>${Object.keys(I18N_L).map((l) => `<option value="${l}"${l === d.from ? ' selected' : ''}>${I18N_L[l]}</option>`).join('')}</select></span>
+        ${st.provider ? `<span>Tarjimon: <b>${esc(I18N_PROV[st.provider] || st.provider)}</b></span>` : ''}</div>
+      ${i18nIssue(st)}
       <p class="pm-err bad" id="i18nErr" hidden></p>
       <div class="dlg-act" style="margin-top:14px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><button type="button" class="btn" id="i18nRedo" title="Qo'lda tuzatishlar o'chadi">↻ Qaytadan tarjima qilish</button>
         <div style="display:flex;gap:8px"><button type="button" class="btn" data-pm-close>Yopish</button><button class="btn primary" id="i18nSave">${ic('check')}${I18N_L[cur]} saqlash</button></div></div></form>`;
@@ -1563,7 +1576,7 @@ async function i18nDialog(id) {
     f.querySelectorAll('[data-i18l]').forEach((b) => b.addEventListener('click', () => { cur = b.dataset.i18l; draw(); }));
     $('#i18nRedo').addEventListener('click', async (e) => {
       const b = e.currentTarget; b.disabled = true; b.textContent = 'Tarjima qilinmoqda…'; err.hidden = true;
-      try { d = await api(`/products/${encodeURIComponent(id)}/i18n/redo`, {}); toast('Qayta tarjima qilindi'); draw(); } catch (e2) { fail(e2); b.disabled = false; b.textContent = '↻ Qaytadan tarjima qilish'; }
+      try { d = await api(`/products/${encodeURIComponent(id)}/i18n/redo`, { from: $('#i18nFrom').value || null }); toast('Qayta tarjima qilindi'); draw(); } catch (e2) { fail(e2); b.disabled = false; b.textContent = '↻ Qaytadan tarjima qilish'; }
     });
     f.addEventListener('submit', async (e) => {
       e.preventDefault(); e.stopPropagation(); err.hidden = true; const b = $('#i18nSave'); b.disabled = true;

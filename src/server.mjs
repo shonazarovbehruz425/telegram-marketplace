@@ -24,7 +24,7 @@ function loadEnv(file) {
   return out;
 }
 
-const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'STOCK_KEY', 'CLICK_SERVICE_ID', 'CLICK_MERCHANT_ID', 'CLICK_SECRET_KEY', 'CLICK_MERCHANT_USER_ID', 'CLICK_SPIC', 'CLICK_PACKAGE_CODE', 'CLICK_VAT_PERCENT', 'CLICK_TIN', 'CLICK_PINFL', 'CLICK_RETURN_URL', 'RESELLER_API_KEY', 'RESELLER_API_URL', 'GOOGLE_TRANSLATE_KEY'].includes(k))) };
+const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'STOCK_KEY', 'CLICK_SERVICE_ID', 'CLICK_MERCHANT_ID', 'CLICK_SECRET_KEY', 'CLICK_MERCHANT_USER_ID', 'CLICK_SPIC', 'CLICK_PACKAGE_CODE', 'CLICK_VAT_PERCENT', 'CLICK_TIN', 'CLICK_PINFL', 'CLICK_RETURN_URL', 'RESELLER_API_KEY', 'RESELLER_API_URL', 'GOOGLE_TRANSLATE_KEY', 'AZURE_TRANSLATOR_KEY', 'AZURE_TRANSLATOR_REGION', 'MYMEMORY_EMAIL'].includes(k))) };
 if (!/^\d+:[\w-]{30,}$/.test(env.BOT_TOKEN || '')) { console.error('BOT_TOKEN missing/invalid in .env'); process.exit(1); }
 
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));

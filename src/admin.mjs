@@ -708,7 +708,8 @@ export function createAdmin({ db, core, tg, env, root }) {
     m = /^POST \/products\/([a-z0-9-]+)\/i18n\/redo$/.exec(route);
     if (m) {
       if (!core.product(m[1])) return json(res, 404, { error: 'Mahsulot topilmadi' });
-      try { return json(res, 200, await core.texts.redo(m[1])); } catch (e) { return json(res, 502, { error: `Tarjima qilinmadi: ${e.message}` }); }
+      const b = await readJson(req);
+      try { return json(res, 200, await core.texts.redo(m[1], b.from)); } catch (e) { return json(res, 502, { error: `Tarjima qilinmadi: ${e.message}` }); }
     }
     m = /^POST \/products\/([a-z0-9-]+)\/delete$/.exec(route);
     if (m) {
