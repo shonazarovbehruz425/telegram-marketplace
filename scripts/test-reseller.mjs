@@ -135,7 +135,7 @@ const stateProduct = async (uid = 7001) => (await U(uid, '/api/state')).body.pro
   let o = (await A('/reseller/sync', {})).body;
   assert.equal(o.error, ''); assert.equal(o.balance, 100); assert.equal(o.settings.rateUsed, 12500);
   const g = o.items.find((x) => x.sid === 'gpt-plus-1m');
-  assert.deepEqual(g.price, { uzs: 79000, stars: 395 }, '4.20 $ x 12 500 x 1.5 = 78 750 -> 79 000 so\'m; / 200 = 395 Stars');
+  assert.deepEqual({ uzs: g.price.uzs, stars: g.price.stars }, { uzs: 79000, stars: 395 }, '4.20 $ x 12 500 x 1.5 = 78 750 -> 79 000 so\'m; / 200 = 395 Stars');
   assert.equal(o.items.find((x) => x.sid === 'mj-basic').stock, 0);
   // pick it while the feature is still off: the row exists but is hidden
   o = (await A('/reseller/product', { sid: 'gpt-plus-1m', enabled: true })).body;
@@ -342,6 +342,30 @@ const sent = (uid, re) => calls.filter((c) => c.params?.chat_id === uid && re.te
   await core.reseller.sync();
   assert.equal((await A('/reseller')).body.items.find((x) => x.sid === 'ps-9').name, 'Notion Business 3 Months');
   ok('supplier stock 0 -> hidden automatically, restocked -> back automatically (a waiting item keeps it on sale); "(ps:...)" tags stripped');
+}
+
+// ---------- the admin's own price per product ----------
+{
+  let r = await A('/reseller/price', { sid: 'gpt-plus-1m', uzs: '95 000' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  let it = r.body.items.find((x) => x.sid === 'gpt-plus-1m');
+  assert.deepEqual([it.price.uzs, it.price.stars, it.price.custom], [95000, 475, true], 'Stars follow the own so\'m price');
+  assert.equal(it.auto.uzs, 79000, 'the automatic price is still shown');
+  assert.equal((await stateProduct()).price_uzs, 95000);
+  r = await A('/reseller/price', { sid: 'gpt-plus-1m', uzs: 95000, stars: 450 }); assert.equal((await stateProduct()).price_stars, 450);
+  // markup changes and syncs leave an own price alone
+  await A('/reseller/settings', { markup: 80 }); await core.reseller.sync();
+  assert.equal((await stateProduct()).price_uzs, 95000);
+  await A('/reseller/settings', { markup: 50 });
+  // never below the cost (4.20 $ x 12 500 = 52 500)
+  r = await A('/reseller/price', { sid: 'gpt-plus-1m', uzs: 50000 }); assert.equal(r.status, 400); assert.equal(r.body.field, 'uzs'); assert.match(r.body.error, /tannarxdan past/);
+  assert.equal((await A('/reseller/price', { sid: 'gpt-plus-1m', uzs: 'abc' })).status, 400);
+  assert.equal((await A('/reseller/price', { sid: 'gpt-plus-1m', uzs: '', stars: 10 })).body.field, 'uzs', 'Stars alone: asks for the so\'m price');
+  assert.equal((await A('/reseller/price', { sid: 'gpt-plus-1m', uzs: '', stars: '' })).status, 200, 'both empty = automatic');
+  assert.equal((await A('/reseller/price', { sid: 'gemini-x', uzs: 90000 })).status, 400, 'not picked yet');
+  it = (await A('/reseller')).body.items.find((x) => x.sid === 'gpt-plus-1m');
+  assert.equal(it.price.custom, false); assert.equal((await stateProduct()).price_uzs, 79000, 'back to automatic');
+  ok("own price per product: so'm (+ optional Stars), kept through syncs / markup changes, never below cost, empty = automatic");
 }
 
 // ---------- admin validation ----------

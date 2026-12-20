@@ -280,6 +280,8 @@ CREATE TABLE IF NOT EXISTS reseller_products (
   sid        TEXT PRIMARY KEY,
   product_id TEXT UNIQUE,
   enabled    BOOLEAN NOT NULL DEFAULT FALSE,
+  price_uzs   BIGINT,                                 -- the admin's own price (NULL = automatic: cost x rate x (1 + markup))
+  price_stars INTEGER,                                -- NULL = from the so'm price
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- one row per purchase from the supplier (external_order_id is unique: a retry never charges twice)

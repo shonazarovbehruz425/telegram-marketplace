@@ -1447,7 +1447,14 @@ async function resellerPage(el, data) {
       ${d.items.length ? `<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Mahsulot</th><th class="num">Tannarx</th><th class="num">Zaxira</th><th class="num">Sotuv narxi</th><th class="num">Foyda</th><th>Holat</th><th class="act-col">Sotuvda</th></tr></thead><tbody>
         ${items.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="muted" style="font-size:12px">${esc([x.category, x.duration].filter(Boolean).join(' · ') || x.sid)}</div></td>
           <td class="num">${x.cost ? `${x.cost.toFixed(2)} $` : '—'}</td><td class="num">${x.stock === null || x.stock === undefined ? '∞' : fmt(x.stock)}</td>
-          <td class="num">${x.price ? `<b>${fmt(x.price.uzs)} so'm</b><div class="muted" style="font-size:12px">⭐ ${fmt(x.price.stars)}</div>` : '—'}</td>
+          <td class="num rs-pc">${x.price ? `<button type="button" class="rs-price${x.price.custom ? ' custom' : ''}" data-rsedit="${esc(x.sid)}" title="${x.productId ? "Narxni o'zgartirish" : "Avval sotuvga qo'ying"}"${x.productId ? '' : ' disabled'}>
+              <b>${fmt(x.price.uzs)} so'm</b><span class="muted">⭐ ${fmt(x.price.stars)}</span>${x.price.custom ? `<em class="tag acc">qo'lda</em>` : ''}${x.productId ? ic('edit') : ''}</button>` : '—'}
+            <form class="rs-pform" data-rsform="${esc(x.sid)}" hidden>
+              <label><span>so'm</span><input name="uzs" inputmode="numeric" value="${x.price?.custom ? x.price.uzs : ''}" placeholder="${x.auto ? x.auto.uzs : ''}"></label>
+              <label><span>⭐</span><input name="stars" inputmode="numeric" value="${x.price?.custom && x.price.stars !== Math.ceil(x.price.uzs / s.starUzs) ? x.price.stars : ''}" placeholder="avto"></label>
+              <div class="rs-pact"><button class="btn sm primary">${ic('check')}Saqlash</button>${x.price?.custom ? `<button type="button" class="btn sm ghost" data-rsauto="${esc(x.sid)}">Avtomatik</button>` : ''}<button type="button" class="btn sm ghost" data-rscancel>${ic('x')}</button></div>
+              ${x.auto ? `<small class="muted">Avtomatik: ${fmt(x.auto.uzs)} so'm · ⭐ ${fmt(x.auto.stars)}</small>` : ''}
+            </form></td>
           <td class="num">${profit(x) !== null ? `<span class="ok">+${fmt(profit(x))}</span>` : '—'}</td>
           <td>${x.missing ? '<span class="tag bad">yetkazuvchida yo\'q</span>' : !x.enabled ? '<span class="tag">o\'chiq</span>' : x.live ? '<span class="tag ok">sotilmoqda</span>'
             : x.stock === 0 || x.active === false ? '<span class="tag warn" title="Yetkazuvchida qolmadi: mijozlarga ko\'rinmaydi. Qaytib kelsa o\'zi yana sotuvga chiqadi">zaxira tugagan · yashirildi</span>'
@@ -1464,6 +1471,15 @@ async function resellerPage(el, data) {
   $('#rsOn')?.addEventListener('change', async (e) => { const r = await act(() => api('/reseller/on', { on: e.target.checked }), e.target.checked ? 'Yoqildi' : "O'chirildi"); if (r) redraw(r); else e.target.checked = !e.target.checked; });
   $('#rsForm').addEventListener('submit', async (e) => { e.preventDefault(); e.stopPropagation(); const fd = Object.fromEntries(new FormData(e.target)); const r = await act(() => api('/reseller/settings', fd), 'Saqlandi'); if (r) redraw(r); });
   el.querySelectorAll('[data-rsp]').forEach((c) => c.addEventListener('change', async () => { c.disabled = true; const r = await act(() => api('/reseller/product', { sid: c.dataset.rsp, enabled: c.checked }), c.checked ? 'Sotuvga qo\'yildi' : 'Sotuvdan olindi'); if (r) redraw(r); else { c.checked = !c.checked; c.disabled = false; } }));
+  // own price per product: click the price -> small form; empty = automatic again
+  el.querySelectorAll('[data-rsedit]').forEach((b) => b.addEventListener('click', () => {
+    el.querySelectorAll('.rs-pform').forEach((f) => { f.hidden = true; }); el.querySelectorAll('.rs-price').forEach((x) => { x.hidden = false; });
+    const f = el.querySelector(`[data-rsform="${CSS.escape(b.dataset.rsedit)}"]`); b.hidden = true; f.hidden = false; f.uzs.focus(); f.uzs.select();
+  }));
+  el.querySelectorAll('[data-rscancel]').forEach((b) => b.addEventListener('click', () => { const f = b.closest('form'); f.hidden = true; f.parentElement.querySelector('.rs-price').hidden = false; }));
+  const savePrice = async (sid, uzs, stars) => { const r = await act(() => api('/reseller/price', { sid, uzs, stars }), uzs === '' ? 'Avtomatik narx' : 'Narx saqlandi'); if (r) redraw(r); };
+  el.querySelectorAll('[data-rsform]').forEach((f) => f.addEventListener('submit', (e) => { e.preventDefault(); e.stopPropagation(); savePrice(f.dataset.rsform, f.uzs.value, f.stars.value); }));
+  el.querySelectorAll('[data-rsauto]').forEach((b) => b.addEventListener('click', () => savePrice(b.dataset.rsauto, '', '')));
   const q = $('#rsQ'); q?.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(() => { rsQ = q.value.trim(); redraw(d).then(() => { const n = $('#rsQ'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 250); });
 }
 // sidebar pages split out of Sozlamalar

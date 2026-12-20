@@ -150,6 +150,13 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
     return { uzs, stars: Math.max(1, Math.ceil(uzs / starUzs())) };
   }
 
+  // the price customers pay: the admin's own price when set (Stars from it unless given), otherwise the automatic one
+  function priceFor(m, it) {
+    if (m?.price_uzs > 0) return { uzs: m.price_uzs, stars: m.price_stars > 0 ? m.price_stars : Math.max(1, Math.ceil(m.price_uzs / starUzs())), custom: true };
+    const a = it ? priceOf(it.cost) : null;
+    return a ? { ...a, custom: false } : null;
+  }
+
   // ---- HTTP ----
   async function call(action, { method = 'GET', body, timeout = 20000 } = {}) {
     const r = await fetchImpl(`${base}?action=${encodeURIComponent(action)}`, {
@@ -182,14 +189,14 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
     const it = st.catalog.get(m.sid);
     if (!it || !it.active || it.stock === 0) return false;
     if (st.balance !== null && st.balance < it.cost) return false;
-    return !!priceOf(it.cost);
+    return !!priceFor(m, it);
   }
   // write the supplier's name / price / availability into our products row
   async function applyProduct(m) {
     const it = st.catalog.get(m.sid);
     const p = core.product(m.product_id);
     if (!p) return;
-    const price = it ? priceOf(it.cost) : null;
+    const price = priceFor(m, it);
     // on sale only while the supplier has it (or an item already waits in our stock): sold out -> hidden, restocked -> back, automatically
     const inStock = !!it && it.active && it.stock !== 0 && (st.balance === null || st.balance >= it.cost);
     const patch = { active: isOn() && m.enabled && !!price && (inStock || (p.stock?.available || 0) > 0) };
@@ -322,9 +329,9 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
     await loadMap();
     const items = [...st.catalog.values()].map((it) => {
       const m = [...st.map.values()].find((x) => x.sid === it.sid);
-      const price = priceOf(it.cost);
+      const price = priceFor(m, it); const auto = priceOf(it.cost);
       const p = m?.product_id ? core.product(m.product_id) : null;
-      return { ...it, price, productId: m?.product_id || null, enabled: !!m?.enabled, live: !!m && supplierOk(m.product_id), sold: p?.stock?.sold || 0 };
+      return { ...it, price, auto, productId: m?.product_id || null, enabled: !!m?.enabled, live: !!m && supplierOk(m.product_id), sold: p?.stock?.sold || 0 };
     }).sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
     // picked products the supplier no longer lists
     for (const m of st.map.values()) if (!st.catalog.has(m.sid)) items.push({ sid: m.sid, name: core.product(m.product_id)?.name || m.sid, cost: null, price: null, productId: m.product_id, enabled: m.enabled, live: false, missing: true });
@@ -333,6 +340,24 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
       settings: { markup: markup(), rate: manualRate(), autoRate: st.rate, rateUsed: rate(), starUzs: starUzs(), pool: poolMax() },
       stats: await db.resellerStats(), orders: await db.resellerOrders(20), items, sample: st.sample ?? null,
     };
+  }
+  // the admin's own price for one product ('' / null = back to automatic). Never below the cost: that would sell at a loss.
+  async function setPrice(sid, uzsIn, starsIn) {
+    await loadMap();
+    const m = [...st.map.values()].find((x) => x.sid === sid);
+    if (!m || !m.product_id) return { error: 'Avval mahsulotni sotuvga qo\'ying', field: 'sid' };
+    const blank = (v) => v === undefined || v === null || String(v).trim() === '';
+    const uzs = blank(uzsIn) ? null : Math.round(Number(String(uzsIn).replace(/\s/g, '')));
+    const stars = blank(starsIn) ? null : Math.round(Number(String(starsIn).replace(/\s/g, '')));
+    if (uzs !== null && !(Number.isFinite(uzs) && uzs >= 1000 && uzs <= 100000000)) return { error: "Narx 1 000 - 100 000 000 so'm bo'lsin", field: 'uzs' };
+    if (stars !== null && !(Number.isFinite(stars) && stars >= 1 && stars <= 100000)) return { error: 'Stars narxi 1 - 100 000 bo\'lsin', field: 'stars' };
+    if (stars !== null && uzs === null) return { error: "Stars narxini qo'yish uchun so'm narxini ham yozing", field: 'uzs' };
+    const it = st.catalog.get(sid); const r = rate();
+    if (uzs !== null && it && r && uzs < Math.ceil(it.cost * r)) return { error: `Bu narx tannarxdan past (${fmt(Math.ceil(it.cost * r))} so'm) - zarar bo'ladi`, field: 'uzs' };
+    await db.resellerPrice(sid, uzs, uzs === null ? null : stars);
+    await loadMap();
+    await applyProduct(st.map.get(m.product_id));
+    return { ok: true };
   }
   async function setOn(on) { await db.setSetting('rs_on', on ? '1' : '0'); await applyAll(); }
   async function saveSettings(b) {
@@ -376,5 +401,5 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
   }
   const init = () => loadMap().catch(() => {});
 
-  return { isReseller, supplierOk, ensureFree, sync, start, init, overview, setOn, saveSettings, setProduct, priceOf, isOn, enabled: () => !!key };
+  return { isReseller, supplierOk, ensureFree, sync, start, init, overview, setOn, saveSettings, setProduct, setPrice, priceOf, isOn, enabled: () => !!key };
 }

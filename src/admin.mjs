@@ -721,6 +721,12 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (r.error) return json(res, 400, r);
       return json(res, 200, await core.reseller.overview());
     }
+    if (route === 'POST /reseller/price') {   // { sid, uzs, stars }: '' = automatic again
+      const b = await readJson(req);
+      const r = await core.reseller.setPrice(String(b.sid ?? '').trim(), b.uzs, b.stars);
+      if (r.error) return json(res, 400, r);
+      return json(res, 200, await core.reseller.overview());
+    }
     if (route === 'POST /reseller/product') {
       const b = await readJson(req);
       const sid = String(b.sid ?? '').trim();
