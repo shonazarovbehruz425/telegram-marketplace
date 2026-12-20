@@ -358,6 +358,8 @@ export async function createDb(conn, opts = {}) {
     await query('CREATE INDEX IF NOT EXISTS tts_jobs_created_idx ON tts_jobs (created_at)');
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_voice TEXT');
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_speed REAL NOT NULL DEFAULT 1');
+    await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_format TEXT');
+    await query(`ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3'`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING`);
     await query(`CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
@@ -1327,7 +1329,7 @@ export async function createDb(conn, opts = {}) {
     // ---------- text-to-speech (src/tts.mjs) ----------
     // Reserve one generation: under a lock on the customer's row, take what is left of today's free allowance, charge the rest from
     // the so'm balance and record a 'pending' job. -> { job, cost, freeChars, balance } | { error: 'insufficient', cost, balance } | { error: 'user' }
-    async ttsReserve(userId, { text, chars, voiceId, voiceName = '', speed = 1, model = '', source = 'bot', freeDaily = 0, price = 0, dayStart, exempt = false, maxCost = null }) {
+    async ttsReserve(userId, { text, chars, voiceId, voiceName = '', speed = 1, model = '', format = 'mp3', source = 'bot', freeDaily = 0, price = 0, dayStart, exempt = false, maxCost = null }) {
       try {
         return await tx(async (q) => {
           const u = (await q('SELECT balance_uzs FROM users WHERE telegram_id = $1 FOR UPDATE', [userId]))[0];
@@ -1338,8 +1340,8 @@ export async function createDb(conn, opts = {}) {
           let balance = Number(u.balance_uzs);
           if (maxCost !== null && maxCost !== undefined && Number.isFinite(Number(maxCost)) && cost > Number(maxCost)) return { error: 'price', cost, balance };
           if (cost > balance) return { error: 'insufficient', cost, balance };
-          const job = (await q(`INSERT INTO tts_jobs (user_id, source, text, chars, free_chars, cost_uzs, voice_id, voice_name, speed, model)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [userId, source, text, chars, freeChars, cost, voiceId, voiceName, speed, model]))[0];
+          const job = (await q(`INSERT INTO tts_jobs (user_id, source, text, chars, free_chars, cost_uzs, voice_id, voice_name, speed, model, format)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`, [userId, source, text, chars, freeChars, cost, voiceId, voiceName, speed, model, format === 'wav' ? 'wav' : 'mp3']))[0];
           if (cost > 0) balance = Number((await q(`SELECT credit_balance($1, $2, 'purchase', NULL, $3) AS b`, [userId, -cost, `Ovoz #${job.id}: ${chars} belgi`]))[0].b);
           return { job, cost, freeChars, balance };
         });
@@ -1376,12 +1378,13 @@ export async function createDb(conn, opts = {}) {
     async ttsFreeUsed(userId, dayStart) {
       return Number((await query(`SELECT COALESCE(sum(free_chars), 0) AS n FROM tts_jobs WHERE user_id = $1 AND status <> 'failed' AND created_at >= $2`, [userId, dayStart]))[0].n);
     },
-    ttsHistory: (userId, n = 12) => query(`SELECT id, source, text, chars, free_chars, cost_uzs, voice_id, voice_name, speed, status, duration, extract(epoch from created_at)::bigint AS created_at
+    ttsHistory: (userId, n = 12) => query(`SELECT id, source, text, chars, free_chars, cost_uzs, voice_id, voice_name, speed, format, status, duration, extract(epoch from created_at)::bigint AS created_at
       FROM tts_jobs WHERE user_id = $1 AND status = 'ok' ORDER BY id DESC LIMIT $2`, [userId, n]),
-    async setTtsPrefs(userId, { voice, speed } = {}) {
-      await query('UPDATE users SET tts_voice = COALESCE($2, tts_voice), tts_speed = COALESCE($3, tts_speed) WHERE telegram_id = $1', [userId, voice ?? null, speed ?? null]);
+    async setTtsPrefs(userId, { voice, speed, format } = {}) {
+      const f = format === 'wav' || format === 'mp3' ? format : null;
+      await query('UPDATE users SET tts_voice = COALESCE($2, tts_voice), tts_speed = COALESCE($3, tts_speed), tts_format = COALESCE($4, tts_format) WHERE telegram_id = $1', [userId, voice ?? null, speed ?? null, f]);
     },
-    getTtsPrefs: async (userId) => (await query('SELECT tts_voice, tts_speed FROM users WHERE telegram_id = $1', [userId]))[0] || null,
+    getTtsPrefs: async (userId) => (await query('SELECT tts_voice, tts_speed, tts_format FROM users WHERE telegram_id = $1', [userId]))[0] || null,
     // admin: totals for a period + the latest jobs
     async ttsStats(days = 7) {
       const since = new Date(Date.now() - days * 86400e3).toISOString();

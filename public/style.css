@@ -900,6 +900,11 @@ html.tg-fs .vp.pfs .vp-x{top:calc(12px + var(--tg-safe-area-inset-top,0px) + var
 .tts-sb{padding:7px 0;border:2px solid var(--ink);border-radius:12px;background:#fff;font:700 12.5px/16px var(--f-mono);box-shadow:2px 2px 0 var(--ink);transition:transform .1s,box-shadow .1s,background .15s,color .15s}
 .tts-sb:active{transform:translate(2px,2px);box-shadow:none}
 .tts-sb.on{background:var(--ink);color:var(--yellow)}
+.tts-fmc{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.tts-fb{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:8px 12px;border:2px solid var(--ink);border-radius:14px;background:#fff;box-shadow:2px 2px 0 var(--ink);text-align:left;transition:transform .1s,box-shadow .1s,background .15s,color .15s}
+.tts-fb b{font:800 14px/18px var(--f-mono)}.tts-fb small{font:600 11.5px/15px var(--f-body);opacity:.72}
+.tts-fb:active{transform:translate(2px,2px);box-shadow:none}
+.tts-fb.on{background:var(--ink);color:var(--yellow)}.tts-fb.on small{opacity:.85}
 /* the big button; while busy it shows a moving waveform instead of being greyed out */
 .tts-go{position:relative;min-height:58px;border-radius:20px;font:800 18px/22px var(--f-head);letter-spacing:.2px;box-shadow:4px 4px 0 rgba(13,13,13,.35);overflow:hidden}
 .tts-go .tg-l,.tts-go .tg-b{display:inline-flex;align-items:center;justify-content:center;gap:10px}

@@ -1,5 +1,6 @@
-// Mini App "Ovoz" tab API: GET /api/tts (voices, prefs, quote, history), POST /api/tts (generate + voice message in the chat),
-// POST /api/tts/prefs (validated), the signed /tts/<id>.mp3 player route and /api/state tts.on. Fake Fish Audio + fake Telegram.
+// Mini App "Ovoz" tab API: GET /api/tts (voices, prefs, format, quote, history), POST /api/tts (generate + the FILE in the chat:
+// MP3 -> sendAudio with title/performer, WAV -> sendDocument), POST /api/tts/prefs (validated, incl. format), the signed
+// /tts/<id>.(mp3|wav) player route and /api/state tts.on. Fake Fish Audio (MP3 or a real WAV header) + fake Telegram.
 // Usage: node scripts/test-tts-app.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,7 +21,17 @@ const db = await createDb(conn, { stockKey: 'tts-app-test-stock-key-0123456789ab
 const storage = createStorage({ r2: null, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mkt-ttsapp-')) });
 let n = 0; const ok = (m) => console.log('ok', ++n, m);
 
-// ---------- fake Fish Audio: a recognisable MP3-ish body per call ----------
+// ---------- fake Fish Audio: a recognisable MP3-ish body per call, or a real-looking WAV when asked for one ----------
+const WAV_RATE = 48000;   // 24 kHz, 16-bit mono -> 48000 bytes per second
+const fakeWav = (seconds, fill) => {
+  const data = Math.round(WAV_RATE * seconds); const b = Buffer.alloc(44 + data, fill);
+  b.write('RIFF', 0, 'ascii'); b.writeUInt32LE(36 + data, 4); b.write('WAVE', 8, 'ascii');
+  b.write('fmt ', 12, 'ascii'); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(24000, 24);
+  b.writeUInt32LE(WAV_RATE, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
+  b.write('data', 36, 'ascii'); b.writeUInt32LE(0xFFFFFFFF, 40);   // streamed: placeholder data size, as Fish sends it
+  return b;
+};
+const MP3_BYTES = 24000;   // 1 s at 192 kbps (src/tts.mjs MP3_KBPS)
 const fish = { calls: [], fail: null };
 const ttsFetch = async (url, opts = {}) => {
   const u = new URL(url);
@@ -28,19 +39,28 @@ const ttsFetch = async (url, opts = {}) => {
     const body = JSON.parse(opts.body);
     fish.calls.push({ ...body, model: opts.headers.model });
     if (fish.fail) return new Response(JSON.stringify({ message: 'boom' }), { status: fish.fail });
-    const buf = Buffer.alloc(16000, fish.calls.length % 250); buf.write('ID3', 0);   // 16000 bytes = 1 s at 128 kbps
+    if (body.format === 'wav') return new Response(fakeWav(2, fish.calls.length % 250), { status: 200, headers: { 'content-type': 'audio/wav' } });
+    const buf = Buffer.alloc(MP3_BYTES, fish.calls.length % 250); buf.write('ID3', 0);
     return new Response(buf, { status: 200, headers: { 'content-type': 'audio/mpeg' } });
   }
   return new Response('nf', { status: 404 });
 };
 // ---------- fake Telegram ----------
-const calls = []; const tgState = { voiceFail: false };
+const calls = []; const tgState = { blocked: false, audioRefused: false };
+const blockedErr = () => Object.assign(new Error('Forbidden: bot was blocked by the user'), { code: 403 });
 const tg = { token: '1:test', call: async (method, params = {}, files) => {
   calls.push({ method, params, files });
   if (method === 'getMe') return { id: 1, username: 'testbot' };
-  if (method === 'sendVoice') { if (tgState.voiceFail) throw Object.assign(new Error('Forbidden: bot was blocked by the user'), { code: 403 }); if (tgState.voiceForbidden) throw Object.assign(new Error('Bad Request: VOICE_MESSAGES_FORBIDDEN'), { code: 400 }); return { message_id: 5, voice: { file_id: `VOICE-${calls.length}`, duration: 1 } }; }
+  if (method === 'sendVoice') throw new Error('sendVoice must not be used any more: results are files');
+  if (method === 'sendAudio') {
+    if (tgState.blocked) throw blockedErr();
+    if (tgState.audioRefused) throw Object.assign(new Error('Bad Request: wrong file type'), { code: 400 });
+    return { message_id: 5, audio: { file_id: `AUDIO-${calls.length}`, duration: 1 } };
+  }
+  if (method === 'sendDocument') { if (tgState.blocked) throw blockedErr(); return { message_id: 6, document: { file_id: `DOC-${calls.length}` } }; }
   return { message_id: 1 };
 } };
+const sends = (from) => calls.slice(from).filter((c) => c.method === 'sendAudio' || c.method === 'sendDocument' || c.method === 'sendVoice');
 const env = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', PUBLIC_URL: 'https://shop.example.test', FISH_API_KEY: 'fish-test-key' };
 const core = createCore({ db, tg, env, root, storage, ttsFetch }); await core.init();
 const bot = createBot({ db, tg, core, env }); await bot.init();
@@ -60,7 +80,8 @@ assert.equal(st.status, 200); assert.deepEqual(st.body.tts, { on: false }, '/api
 let r = await U(U1, '/api/tts');
 assert.equal(r.status, 200); assert.equal(r.body.on, false); assert.deepEqual(r.body.voices, []);
 r = await U(U1, '/api/tts', { text: 'salom' });
-assert.equal(r.status, 503); assert.equal(r.body.code, 'off'); assert.equal(r.body.error, "Ovoz yaratish hozircha o'chirilgan");
+assert.equal(r.status, 503); assert.equal(r.body.code, 'off'); assert.equal(r.body.error, "Ovoz generatsiya qilish hozircha o'chirilgan");
+assert.doesNotMatch(r.body.error, /yaratish/, 'customer wording: "Generatsiya qilish", never "yaratish"');
 assert.equal((await fetch(url + '/api/tts')).status, 401, 'no Telegram auth -> 401');
 ok('off by default: /api/state tts.on=false, POST /api/tts -> 503 off, unauthenticated -> 401');
 
@@ -82,20 +103,28 @@ assert.equal(r.body.voices[0].sample, 'https://cdn.example.test/aziz.mp3'); asse
 assert.equal(r.body.voices[1].default, true);
 assert.equal(r.body.voice, 'v-ru', 'no preference yet -> the default voice'); assert.equal(r.body.speed, 1);
 assert.deepEqual(r.body.speeds, [0.75, 0.9, 1, 1.15, 1.3, 1.5]);
+assert.equal(r.body.format, 'mp3', 'no preference yet -> MP3'); assert.deepEqual(r.body.formats, ['mp3', 'wav']);
 assert.deepEqual(r.body.quote, { freeLeft: 20, freeDaily: 20, price: 1000, max: 200, exempt: false });
 assert.equal(r.body.balance, 0); assert.deepEqual(r.body.history, []);
 const aq = (await U(ADMIN, '/api/tts')).body.quote; assert.equal(aq.exempt, true); assert.equal(aq.freeLeft, null, 'admins: no limit');
-ok('GET /api/tts: voices (https-only samples), default voice + speed, speeds, quote, balance, empty history');
+ok('GET /api/tts: voices (https-only samples), default voice + speed + format (mp3), speeds, formats, quote, balance, empty history');
 
 // ---------- prefs ----------
 r = await U(U1, '/api/tts/prefs', { voice: 'nope' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'no_voice');
 r = await U(U1, '/api/tts/prefs', { speed: 2 }); assert.equal(r.status, 400); assert.equal(r.body.code, 'speed');
 r = await U(U1, '/api/tts/prefs', { speed: 'fast' }); assert.equal(r.status, 400, 'not a number');
 r = await U(U1, '/api/tts/prefs', {}); assert.equal(r.status, 400);
-r = await U(U1, '/api/tts/prefs', { voice: 'v-uz', speed: 1.15 }); assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, voice: 'v-uz', speed: 1.15 });
+r = await U(U1, '/api/tts/prefs', { format: 'ogg' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'format');
+r = await U(U1, '/api/tts/prefs', { format: 'WAV' }); assert.equal(r.status, 400, 'format is exact: lower-case only');
+r = await U(U1, '/api/tts/prefs', { voice: 'v-uz', format: 'ogg' }); assert.equal(r.status, 400, 'a bad format refuses the whole update');
+assert.equal((await U(U1, '/api/tts')).body.voice, 'v-ru', 'nothing saved from a refused update');
+r = await U(U1, '/api/tts/prefs', { voice: 'v-uz', speed: 1.15 }); assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, voice: 'v-uz', speed: 1.15, format: 'mp3' });
 r = await U(U1, '/api/tts/prefs', { speed: 0.9 }); assert.equal(r.body.voice, 'v-uz', 'voice kept when only the speed changes'); assert.equal(r.body.speed, 0.9);
-r = await U(U1, '/api/tts'); assert.equal(r.body.voice, 'v-uz'); assert.equal(r.body.speed, 0.9);
-ok('POST /api/tts/prefs: unknown voice / speed refused, partial updates kept');
+r = await U(U1, '/api/tts/prefs', { format: 'wav' }); assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, voice: 'v-uz', speed: 0.9, format: 'wav' });
+r = await U(U1, '/api/tts'); assert.equal(r.body.voice, 'v-uz'); assert.equal(r.body.speed, 0.9); assert.equal(r.body.format, 'wav', 'format persisted');
+assert.equal((await db.getTtsPrefs(U1)).tts_format, 'wav');
+r = await U(U1, '/api/tts/prefs', { format: 'mp3' }); assert.equal(r.body.format, 'mp3'); assert.equal(r.body.speed, 0.9, 'speed kept when only the format changes');
+ok('POST /api/tts/prefs: unknown voice / speed / format refused (400 format), partial updates kept, format persisted');
 
 // ---------- generate: free allowance, chat voice message, history ----------
 const before = calls.length;
@@ -104,20 +133,28 @@ assert.equal(r.status, 200, JSON.stringify(r.body));
 assert.equal(r.body.ok, true); assert.equal(r.body.sent, true);
 assert.equal(r.body.job.chars, 13); assert.equal(r.body.job.cost, 0); assert.equal(r.body.job.voice, 'Aziz'); assert.equal(r.body.job.speed, 0.9);
 assert.equal(r.body.job.duration, 1);
+assert.equal(r.body.job.format, 'mp3');
 assert.match(r.body.job.url, new RegExp(`^/tts/${r.body.job.id}\\.mp3\\?u=${U1}&e=\\d+&s=[\\w-]{22}$`));
 assert.equal(r.body.balance, 0); assert.equal(r.body.quote.freeLeft, 7);
 assert.equal(fish.calls.at(-1).reference_id, 'v-uz'); assert.equal(fish.calls.at(-1).prosody.speed, 0.9); assert.equal(fish.calls.at(-1).text, 'Salom, dunyo!');
-const sv = calls.slice(before).find((c) => c.method === 'sendVoice');
-assert.ok(sv, 'sendVoice called'); assert.equal(sv.params.chat_id, U1); assert.ok(sv.files.voice.buffer.length > 1000);
-assert.match(sv.params.caption, /Aziz/); assert.match(sv.params.caption, /bepul/);
+assert.equal(fish.calls.at(-1).format, 'mp3'); assert.equal(fish.calls.at(-1).mp3_bitrate, 192);
+const sent1 = sends(before);
+assert.equal(sent1.length, 1, 'exactly one file sent'); const sv = sent1[0];
+assert.equal(sv.method, 'sendAudio', 'MP3 goes to the chat as an audio file (music player)');
+assert.equal(sv.params.chat_id, U1); assert.equal(sv.files.audio.buffer.length, MP3_BYTES);
+assert.equal(sv.files.audio.filename, 'Aziz - Salom, dunyo!.mp3', 'file name: "<voice> - <first words>.mp3"');
+assert.equal(sv.params.title, 'Salom, dunyo!', 'title = the text'); assert.equal(sv.params.performer, 'Aziz', 'performer = the voice'); assert.equal(sv.params.duration, 1);
+assert.match(sv.params.caption, /Aziz/); assert.match(sv.params.caption, /bepul/); assert.match(sv.params.caption, /MP3/);
+assert.equal(sv.params.parse_mode, 'HTML');
 const job1 = r.body.job;
-assert.equal((await db.ttsGet(job1.id)).file_id, `VOICE-${calls.indexOf(sv) + 1}`, 'the Telegram file_id is stored on the job');
-assert.equal((await db.ttsGet(job1.id)).source, 'app');
+assert.equal((await db.ttsGet(job1.id)).file_id, `AUDIO-${calls.indexOf(sv) + 1}`, 'the Telegram file_id is stored on the job');
+assert.equal((await db.ttsGet(job1.id)).source, 'app'); assert.equal((await db.ttsGet(job1.id)).format, 'mp3');
 r = await U(U1, '/api/tts');
 assert.equal(r.body.history.length, 1);
-assert.deepEqual(Object.keys(r.body.history[0]).sort(), ['at', 'chars', 'cost', 'duration', 'id', 'speed', 'text', 'url', 'voice']);
+assert.deepEqual(Object.keys(r.body.history[0]).sort(), ['at', 'chars', 'cost', 'duration', 'format', 'id', 'speed', 'text', 'url', 'voice']);
 assert.equal(r.body.history[0].id, job1.id); assert.equal(r.body.history[0].text, 'Salom, dunyo!'); assert.ok(r.body.history[0].at > 1e9);
-ok('POST /api/tts: free characters first, Fish Audio called with the chosen voice + speed, voice message sent to the chat, file_id kept, history');
+assert.equal(r.body.history[0].format, 'mp3'); assert.match(r.body.history[0].url, /^\/tts\/\d+\.mp3\?/);
+ok('POST /api/tts: free characters first, Fish Audio called with voice + speed + mp3 @192, MP3 file sent via sendAudio (title/performer/duration), file_id kept, history with format');
 
 // explicit voice / speed in the request win; an unknown voice is refused
 r = await U(U1, '/api/tts', { text: 'abc', voice: 'v-ru', speed: 1.5 });
@@ -144,39 +181,95 @@ await db.creditBalance(U1, 1000, 'admin', 'test');
 await U(U1, '/api/lang', { lang: 'en' });
 r = await U(U1, '/api/tts', { text: 'y'.repeat(150) });
 assert.equal(r.status, 200); assert.equal(r.body.job.cost, 146); assert.equal(r.body.balance, 854); assert.equal(r.body.quote.freeLeft, 0);
-assert.match(calls.filter((c) => c.method === 'sendVoice').at(-1).params.caption, /146 UZS/);
+assert.match(calls.filter((c) => c.method === 'sendAudio').at(-1).params.caption, /146 UZS/);
 r = await U(U1, '/api/tts', { text: 'z'.repeat(201) }); assert.match(r.body.error, /too long/);
 await U(U1, '/api/lang', { lang: 'uz' });
 ok("paid from the so'm balance (rounded up); captions and errors in the customer's language");
 
-// Telegram refuses the voice message: the customer still gets the result
-tgState.voiceFail = true;
+// the bot is blocked: the customer still gets the result in the app (and nothing else is tried after a 403)
+tgState.blocked = true;
+let mark = calls.length;
 r = await U(U1, '/api/tts', { text: 'bloklangan' });
 assert.equal(r.status, 200); assert.equal(r.body.ok, true); assert.equal(r.body.sent, false);
-tgState.voiceFail = false;
+assert.deepEqual(sends(mark).map((c) => c.method), ['sendAudio'], '403 -> no sendDocument retry');
+tgState.blocked = false;
 const job2 = r.body.job;
-// voice messages forbidden by the customer's privacy settings: the same MP3 goes as an audio file
-tgState.voiceForbidden = true;
-await U(7799, '/api/state'); r = await U(7799, '/api/tts', { text: 'ovozli xabar yopiq' });   // another customer: U1 is near its per-minute limit
-assert.equal(r.body.sent, true); assert.equal(calls.at(-1).method, 'sendAudio'); assert.ok(calls.at(-1).files.audio.buffer.length > 0);
-tgState.voiceForbidden = false;
+// the audio form refused (400): the same MP3 bytes go as a document
+tgState.audioRefused = true;
+await U(7799, '/api/state'); mark = calls.length;
+r = await U(7799, '/api/tts', { text: 'audio rad etildi' });   // another customer: U1 is near its per-minute limit
+assert.equal(r.body.sent, true);
+assert.deepEqual(sends(mark).map((c) => c.method), ['sendAudio', 'sendDocument'], 'falls back to sendDocument');
+assert.equal(calls.at(-1).files.document.buffer.length, MP3_BYTES); assert.match(calls.at(-1).files.document.filename, /\.mp3$/);
+assert.equal((await db.ttsGet(r.body.job.id)).file_id, `DOC-${calls.length}`, 'the document file_id is kept');
+tgState.audioRefused = false;
 // Fish Audio fails: refunded, 502 with the message
 fish.fail = 503;
 r = await U(U1, '/api/tts', { text: 'q'.repeat(10) });
 assert.equal(r.status, 502); assert.equal(r.body.code, 'failed'); assert.match(r.body.error, /10 so'm balansga qaytarildi/); assert.equal(r.body.balance, (await db.getUser(U1)).balance_uzs);
 fish.fail = null;
-ok('a failed chat send does not fail the request (sent:false); a Fish Audio failure -> 502 + refund message');
+ok('a blocked bot does not fail the request (sent:false); refused audio -> sendDocument; a Fish Audio failure -> 502 + refund message');
+
+// ---------- WAV: Fish asked for wav, the chat gets a .wav document, the job + link carry the format ----------
+const U3 = 7103;
+await db.touchUser({ id: U3, first_name: 'T' + U3, username: 'u' + U3, language_code: 'uz' });
+await db.creditBalance(U3, 1000, 'admin', 'test');   // past the 20 free characters
+mark = calls.length; const fishW = fish.calls.length;
+r = await U(U3, '/api/tts', { text: 'Salom do‘stlar, bugun', voice: 'v-uz', format: 'wav' });
+assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.sent, true);
+assert.equal(fish.calls.length, fishW + 1); assert.equal(fish.calls.at(-1).format, 'wav', 'Fish Audio asked for WAV');
+assert.equal(fish.calls.at(-1).mp3_bitrate, undefined, 'no mp3_bitrate for WAV');
+const wjob = r.body.job;
+assert.equal(wjob.format, 'wav');
+assert.match(wjob.url, new RegExp(`^/tts/${wjob.id}\\.wav\\?u=${U3}&e=\\d+&s=[\\w-]{22}$`));
+assert.equal(wjob.duration, 2, 'WAV duration from the header byte rate (data size placeholder ignored)');
+const ws = sends(mark);
+assert.equal(ws.length, 1); assert.equal(ws[0].method, 'sendDocument', 'WAV goes as a document');
+assert.equal(ws[0].params.chat_id, U3);
+assert.equal(ws[0].files.document.filename, 'Aziz - Salom do‘stlar, bugun.wav');
+assert.equal(ws[0].files.document.buffer.toString('ascii', 0, 4), 'RIFF'); assert.equal(ws[0].files.document.buffer.toString('ascii', 8, 12), 'WAVE');
+assert.match(ws[0].params.caption, /WAV/); assert.doesNotMatch(ws[0].params.caption, /MP3/);
+const wrow = await db.ttsGet(wjob.id);
+assert.equal(wrow.format, 'wav'); assert.equal(wrow.file_id, `DOC-${calls.indexOf(ws[0]) + 1}`);
+r = await U(U3, '/api/tts');
+assert.equal(r.body.format, 'wav', 'the format used is kept as the preference');
+assert.equal(r.body.history[0].id, wjob.id); assert.equal(r.body.history[0].format, 'wav'); assert.match(r.body.history[0].url, /^\/tts\/\d+\.wav\?/);
+// the saved preference is used when the request names no format; an unknown format in the request falls back to it
+mark = calls.length;
+r = await U(U3, '/api/tts', { text: 'ikkinchi' }); assert.equal(r.body.job.format, 'wav'); assert.equal(fish.calls.at(-1).format, 'wav');
+r = await U(U3, '/api/tts', { text: 'uchinchi', format: 'flac' }); assert.equal(r.status, 200); assert.equal(r.body.job.format, 'wav', 'unknown format ignored -> preference');
+assert.ok(sends(mark).every((c) => c.method === 'sendDocument'));
+r = await U(U3, '/api/tts', { text: 'mp3 ga', format: 'mp3' }); assert.equal(r.body.job.format, 'mp3'); assert.equal(calls.at(-1).method, 'sendAudio');
+assert.equal((await U(U3, '/api/tts')).body.format, 'mp3');
+ok('POST /api/tts format:wav: Fish called with wav, .wav document in the chat (caption WAV), job.format + .wav link, duration from the header, preference kept');
 
 // ---------- signed audio route ----------
 let a = await raw(job1.url);
-assert.equal(a.status, 200); assert.equal(a.headers.get('content-type'), 'audio/mpeg'); assert.equal(a.headers.get('content-length'), '16000');
+assert.equal(a.status, 200); assert.equal(a.headers.get('content-type'), 'audio/mpeg'); assert.equal(a.headers.get('content-length'), String(MP3_BYTES));
 assert.equal(a.headers.get('cache-control'), 'private, max-age=3600'); assert.equal(a.headers.get('accept-ranges'), 'bytes');
 let ab = Buffer.from(await a.arrayBuffer()); assert.equal(ab.subarray(0, 3).toString(), 'ID3');
 a = await raw(job1.url, { range: 'bytes=0-99' });
-assert.equal(a.status, 206); assert.equal(a.headers.get('content-range'), 'bytes 0-99/16000'); assert.equal((await a.arrayBuffer()).byteLength, 100);
+assert.equal(a.status, 206); assert.equal(a.headers.get('content-range'), `bytes 0-99/${MP3_BYTES}`); assert.equal((await a.arrayBuffer()).byteLength, 100);
 a = await raw(job1.url, { range: 'bytes=99999-' }); assert.equal(a.status, 416); await a.arrayBuffer();
-a = await raw(job1.url + '&dl=1'); assert.match(a.headers.get('content-disposition'), new RegExp(`attachment; filename="ovoz-${job1.id}.mp3"`)); await a.arrayBuffer();
-a = await fetch(url + job1.url, { method: 'HEAD' }); assert.equal(a.status, 200); assert.equal(a.headers.get('content-length'), '16000');
+a = await raw(job1.url + '&dl=1'); let cd = a.headers.get('content-disposition'); await a.arrayBuffer();
+assert.match(cd, new RegExp(`^attachment; filename="ovoz-${job1.id}\\.mp3"; filename\\*=UTF-8''`));
+assert.equal(decodeURIComponent(cd.split("filename*=UTF-8''")[1]), 'Aziz - Salom, dunyo!.mp3');
+assert.equal(a.headers.get('access-control-allow-origin'), 'https://web.telegram.org');
+a = await raw(job1.url); assert.equal(a.headers.get('content-disposition'), null, 'no attachment without ?dl=1'); await a.arrayBuffer();
+a = await fetch(url + job1.url, { method: 'HEAD' }); assert.equal(a.status, 200); assert.equal(a.headers.get('content-length'), String(MP3_BYTES));
+// WAV job: audio/wav, the RIFF bytes, ranges, a .wav attachment with a UTF-8 name
+a = await raw(wjob.url);
+assert.equal(a.status, 200); assert.equal(a.headers.get('content-type'), 'audio/wav'); assert.equal(a.headers.get('content-length'), String(44 + 2 * WAV_RATE));
+ab = Buffer.from(await a.arrayBuffer()); assert.equal(ab.toString('ascii', 0, 4), 'RIFF'); assert.equal(ab.readUInt32LE(28), WAV_RATE);
+a = await raw(wjob.url, { range: 'bytes=0-43' }); assert.equal(a.status, 206); assert.equal(a.headers.get('content-type'), 'audio/wav'); assert.equal((await a.arrayBuffer()).byteLength, 44);
+a = await raw(wjob.url + '&dl=1'); cd = a.headers.get('content-disposition'); await a.arrayBuffer();
+assert.match(cd, new RegExp(`^attachment; filename="ovoz-${wjob.id}\\.wav"; filename\\*=UTF-8''`));
+assert.equal(decodeURIComponent(cd.split("filename*=UTF-8''")[1]), 'Aziz - Salom do‘stlar, bugun.wav', 'UTF-8 file name survives');
+assert.match(cd, /^[\x20-\x7e]+$/, 'header stays ASCII');
+// the extension in the link does not decide the type: the job's own format does
+const wq = new URL(wjob.url, url).searchParams;
+a = await raw(`/tts/${wjob.id}.mp3?u=${U3}&e=${wq.get('e')}&s=${wq.get('s')}`); assert.equal(a.status, 200); assert.equal(a.headers.get('content-type'), 'audio/wav'); await a.arrayBuffer();
+assert.equal((await raw(`/tts/${wjob.id}.ogg?u=${U3}&e=${wq.get('e')}&s=${wq.get('s')}`)).status, 404, 'unknown extension -> 404');
 const q1 = new URL(job1.url, url).searchParams;
 const other = core.tts.audioUrl(job1.id, U2);   // a valid signature, but for someone who does not own the job
 assert.equal((await raw(other)).status, 404, 'signed for another customer -> 404');
@@ -190,12 +283,12 @@ assert.equal((await raw(`/tts/${job1.id}.mp3`)).status, 404, 'no signature');
 const failed = (await conn.query(`SELECT id FROM tts_jobs WHERE status = 'failed' ORDER BY id DESC LIMIT 1`))[0];
 assert.ok(failed?.id, 'a failed job exists');
 assert.equal((await raw(core.tts.audioUrl(failed.id, U1))).status, 404, 'failed job -> 404');
-ok('/tts/<id>.mp3: signed link plays (200 / 206 ranges / HEAD / download); wrong customer, bad or foreign signature, expired, failed job -> 404');
+ok('/tts/<id>.(mp3|wav): audio/mpeg vs audio/wav by job format, 200 / 206 / HEAD / UTF-8 download name; wrong customer, bad or foreign signature, expired, failed job -> 404');
 
 // an older job no longer in memory comes back from Telegram by its file_id (getFile + file download)
 {
-  const core2 = createCore({ db, tg: { token: '1:test', call: async (m, p) => (m === 'getFile' ? { file_path: `voice/${p.file_id}.oga` } : { message_id: 1 }) }, env, root, storage,
-    ttsFetch: async (u) => (String(u).startsWith('https://api.telegram.org/file/bot1:test/voice/') ? new Response(Buffer.from('FROMTG'), { status: 200 }) : new Response('nf', { status: 404 })) });
+  const core2 = createCore({ db, tg: { token: '1:test', call: async (m, p) => (m === 'getFile' ? { file_path: `music/${p.file_id}.mp3` } : { message_id: 1 }) }, env, root, storage,
+    ttsFetch: async (u) => (String(u).startsWith('https://api.telegram.org/file/bot1:test/music/') ? new Response(Buffer.from('FROMTG'), { status: 200 }) : new Response('nf', { status: 404 })) });
   await core2.init();
   const srv2 = createHttp({ db, core: core2, bot, env, root, admin });
   await new Promise((res) => srv2.listen(0, '127.0.0.1', res));

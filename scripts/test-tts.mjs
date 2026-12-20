@@ -9,7 +9,7 @@ import { connect } from '../src/pgconn.mjs';
 import { createDb } from '../src/db.mjs';
 import { createCore } from '../src/core.mjs';
 import { createStorage } from '../src/storage.mjs';
-import { tashkentDayStart, cleanText, charCount, mp3Seconds, createTts } from '../src/tts.mjs';
+import { tashkentDayStart, cleanText, charCount, mp3Seconds, wavSeconds, createTts } from '../src/tts.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
@@ -23,7 +23,8 @@ assert.equal(tashkentDayStart(Date.parse('2026-12-20T18:59:00Z')), '2026-12-19T1
 assert.equal(tashkentDayStart(Date.parse('2026-12-20T19:00:00Z')), '2026-12-20T19:00:00.000Z', 'midnight in Tashkent starts a new day');
 assert.equal(cleanText('  salom\r\n\r\n\r\n\r\ndunyo\u0007  '), 'salom\n\ndunyo');
 assert.equal(charCount('ok 👍'), 4);
-assert.equal(mp3Seconds(16000), 1);
+assert.equal(mp3Seconds(24000), 1, '192 kbps MP3');
+{ const w = Buffer.alloc(44 + 88200 * 2); w.write('RIFF', 0, 'ascii'); w.write('WAVE', 8, 'ascii'); w.writeUInt32LE(88200, 28); assert.equal(wavSeconds(w), 2, 'WAV length from its byte rate'); assert.equal(wavSeconds(Buffer.from('nope')), 0); }
 ok('helpers: Tashkent day, text cleanup, character count, duration');
 
 // ---------- fake Fish Audio ----------
@@ -36,6 +37,7 @@ const ttsFetch = async (url, opts = {}) => {
     if (fish.delay) await sleep(fish.delay);
     if (fish.fail) return new Response(JSON.stringify({ status: fish.fail, message: 'boom' }), { status: fish.fail });
     if (fish.noCredit && model === 's3-pro') return new Response(JSON.stringify({ status: 402, message: 'Payment required' }), { status: 402 });
+    if (body.format === 'wav') { const w = Buffer.alloc(44 + 44100 * 2, 1); w.write('RIFF', 0, 'ascii'); w.write('WAVE', 8, 'ascii'); w.writeUInt32LE(44100 * 2, 28); return new Response(w, { status: 200, headers: { 'content-type': 'audio/wav' } }); }
     return new Response(Buffer.alloc(4000, 7), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
   }
   if (u.hostname === 'api.fish.audio' && u.pathname === '/model') {
@@ -176,6 +178,34 @@ ok('review fixes: shown price is a ceiling, undeliverable voices refunded once, 
   await db.setSetting('tts_model', 'auto');
 }
 ok('FISH_MODEL env: picks the Fish model (any documented one), overrides the admin panel, typos ignored + reported');
+
+// ---------- the result is a FILE: MP3 -> audio (title + performer), WAV -> document; format = request > saved choice ----------
+{
+  const U4 = 7004; await db.touchUser({ id: U4, first_name: 'F', username: 'f4', language_code: 'uz' }); await db.creditBalance(U4, 10000, 'admin', 'test');
+  let rr = await tts.generate(U4, { text: 'Salom, bu MP3 fayl' });
+  assert.equal(rr.ok, true); assert.equal(rr.format, 'mp3'); assert.equal(rr.job.format, 'mp3'); assert.equal(fish.calls.at(-1).format, 'mp3'); assert.equal(fish.calls.at(-1).mp3_bitrate, 192);
+  const before = calls.length;
+  await tts.sendToChat(U4, rr, { caption: 'c' });
+  const sent = calls.slice(before);
+  assert.deepEqual(sent.map((c) => c.method), ['sendAudio']); assert.equal(sent[0].params.performer, 'Olga'); assert.equal(sent[0].params.title, 'Salom, bu MP3 fayl');
+  assert.match(sent[0].files.audio.filename, /^Olga - Salom, bu MP3 fayl\.mp3$/);
+  await db.setTtsPrefs(U4, { format: 'wav' });
+  assert.equal((await tts.prefs(U4)).format, 'wav');
+  rr = await tts.generate(U4, { text: 'Endi WAV' });
+  assert.equal(rr.format, 'wav'); assert.equal(fish.calls.at(-1).format, 'wav'); assert.equal(fish.calls.at(-1).mp3_bitrate, undefined); assert.equal(Number(rr.job.duration), 1);
+  const b2 = calls.length; await tts.sendToChat(U4, rr, {});
+  assert.deepEqual(calls.slice(b2).map((c) => c.method), ['sendDocument']); assert.match(calls.at(-1).files.document.filename, /\.wav$/);
+  rr = await tts.generate(U4, { text: 'So\'rovda MP3', format: 'mp3' }); assert.equal(rr.format, 'mp3', 'the request wins over the saved choice');
+  assert.match(tts.audioUrl(5, U4, 'wav'), /^\/tts\/5\.wav\?/); assert.match(tts.audioUrl(5, U4), /^\/tts\/5\.mp3\?/);
+  assert.equal(tts.fileName({ id: 9, text: 'a/b:c*d?"e<f>g|h' }, 'wav', 'V/1'), 'V1 - a b c d e f.wav', 'no characters a file system rejects; 6 words at most');
+}
+{
+  // review fixes: no emoji cut in half (encodeURIComponent of the download name must not throw); WAV at 24 kHz
+  const nm = tts.fileName({ id: 8, text: 'a'.repeat(47) + '😀😀 x' }, 'wav', 'Uz 2');
+  assert.doesNotThrow(() => encodeURIComponent(nm)); assert.ok(nm.endsWith('😀.wav'));
+  const wavCall = fish.calls.filter((c) => c.format === 'wav').at(-1); assert.equal(wavCall.sample_rate, 24000);
+}
+ok('result is a file: MP3 via sendAudio (title, performer, 192 kbps), WAV via sendDocument; saved / requested format; safe file names');
 
 // CORE_TESTS_END
 

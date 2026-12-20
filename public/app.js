@@ -541,8 +541,8 @@ const durTxt = (s) => { s = Math.max(0, Math.round(Number(s) || 0)); return `${M
 // soft: after a generation / error only the money side is refreshed (the voice + speed the customer is choosing stay as they are)
 function loadTts({ soft = false } = {}) {
   T.loading ||= api('/api/tts').then((d) => {
-    Object.assign(T, { loaded: true, err: '', on: !!d.on, voices: d.voices || [], speeds: d.speeds || [1], quote: d.quote || T.quote, history: d.history || [] });
-    if (!soft || !T.voices.some((v) => v.id === T.voice)) { T.voice = d.voice; T.speed = d.speed; }
+    Object.assign(T, { loaded: true, err: '', on: !!d.on, voices: d.voices || [], speeds: d.speeds || [1], formats: d.formats || ['mp3'], quote: d.quote || T.quote, history: d.history || [] });
+    if (!soft || !T.voices.some((v) => v.id === T.voice)) { T.voice = d.voice; T.speed = d.speed; T.format = d.format || 'mp3'; }
     if (typeof d.balance === 'number') state.me.balance = d.balance;
     return d;
   }).finally(() => { T.loading = null; });
@@ -650,6 +650,7 @@ function viewVoice() {
         <div class="tts-meter"><span class="tts-mb"><i id="ttsBar"></i></span><span class="tts-cnt tnum" id="ttsCnt">0 / ${fmt(q.max)}</span></div>
         <p class="tts-cost" id="ttsCost" role="status"></p>
         <div class="tts-sp"><span>${esc(_t('tts_speed_h'))}</span><div class="tts-spc">${(T.speeds || []).map((s) => `<button class="tts-sb${s === T.speed ? ' on' : ''}" data-tspeed="${s}">${s}×</button>`).join('')}</div></div>
+        <div class="tts-sp"><span>${esc(_t('tts_format_h'))}</span><div class="tts-fmc">${(T.formats || ['mp3']).map((f) => `<button class="tts-fb${f === T.format ? ' on' : ''}" data-tformat="${f}"><b>${f.toUpperCase()}</b><small>${esc(_t('tts_fmt_' + f))}</small></button>`).join('')}</div></div>
       </article>
       <button class="btn-ink btn-block tts-go" id="ttsGo" data-ttsgo><span class="tg-l">${ic('mic')}<b>${esc(_t('tts_go'))}</b></span><span class="tg-b"><span class="tg-w" aria-hidden="true">${eqBars(9)}</span><b>${esc(_t('tts_going'))}</b></span></button>
       <div class="tts-low" id="ttsLow" hidden><span id="ttsLowT"></span><button class="btn-yellow btn-sm" data-tab="profile">${ic('wallet', 'sm')}${esc(_t('tts_topup'))}</button></div>
@@ -684,7 +685,7 @@ function ttsInput(ta) {
   clearTimeout(ttsDraftT); ttsDraftT = setTimeout(() => { try { sessionStorage.setItem('ttsDraft', T.text.slice(0, 20000)); } catch {} }, 400);   // a draft survives closing the app by mistake
 }
 // the voice / speed choice is kept on the server (the bot uses the same one); a few quick taps = one request
-const savePrefs = () => { clearTimeout(ttsPrefT); ttsPrefT = setTimeout(() => api('/api/tts/prefs', { voice: T.voice, speed: T.speed }).catch(() => {}), 500); };
+const savePrefs = () => { clearTimeout(ttsPrefT); ttsPrefT = setTimeout(() => api('/api/tts/prefs', { voice: T.voice, speed: T.speed, format: T.format }).catch(() => {}), 500); };
 function ttsVoice(id) {
   if (id === T.voice || !T.voices.some((v) => v.id === id)) return;
   T.voice = id; track('tts_voice', id);
@@ -694,6 +695,12 @@ function ttsVoice(id) {
 function ttsSpeed(s) {
   if (s === T.speed || !(T.speeds || []).includes(s)) return;
   T.speed = s; $$('[data-tspeed]').forEach((b) => b.classList.toggle('on', Number(b.dataset.tspeed) === s));
+  $('#main').dataset.h = ''; savePrefs(); tg?.HapticFeedback?.selectionChanged();
+}
+// MP3 (small, plays everywhere) or WAV (uncompressed, for video editing): the file the chat gets and the download
+function ttsFormat(f) {
+  if (f === T.format || !(T.formats || []).includes(f)) return;
+  T.format = f; $$('[data-tformat]').forEach((b) => b.classList.toggle('on', b.dataset.tformat === f));
   $('#main').dataset.h = ''; savePrefs(); tg?.HapticFeedback?.selectionChanged();
 }
 function ttsPaintSide(fresh = false) {
@@ -709,7 +716,7 @@ async function ttsGenerate() {
   T.busy = true; T.fail = ''; apStop(); ttsLive(); track('tts_gen', String(c.n));
   tg?.HapticFeedback?.impactOccurred?.('medium');
   try {
-    const r = await api('/api/tts', { text: T.text, voice: T.voice, speed: T.speed, cost: c.cost });   // the server refuses a higher price than shown
+    const r = await api('/api/tts', { text: T.text, voice: T.voice, speed: T.speed, format: T.format, cost: c.cost });   // the server refuses a higher price than shown
     T.quote = r.quote || T.quote; if (typeof r.balance === 'number') state.me.balance = r.balance;
     T.last = { ...r.job, sent: !!r.sent };
     T.history = [r.job, ...T.history.filter((h) => h.id !== r.job.id)].slice(0, 12);
@@ -725,7 +732,7 @@ async function ttsGenerate() {
 function ttsDownload(id) {
   const j = (T.last?.id === id ? T.last : null) || T.history.find((h) => h.id === id); if (!j) return;
   track('tts_dl');
-  const abs = new URL(`${j.url}&dl=1`, location.href).href; const name = `ovoz-${id}.mp3`;
+  const abs = new URL(`${j.url}&dl=1`, location.href).href; const name = `ovoz-${id}.${j.format === 'wav' ? 'wav' : 'mp3'}`;
   // Telegram 8.0+: its own "save file" dialog (a plain download link does nothing inside most WebViews)
   if (tg?.downloadFile && tg.isVersionAtLeast?.('8.0')) { try { tg.downloadFile({ url: abs, file_name: name }); return; } catch {} }
   const a = document.createElement('a'); a.href = abs; a.download = name; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove();
@@ -1499,6 +1506,7 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-apseek]'))) { const b = x.getBoundingClientRect(); apSeek(x.dataset.apseek, x.dataset.src, (e.clientX - b.left) / (b.width || 1)); return; }
   if ((x = t.closest('[data-tvoice]'))) { ttsVoice(x.dataset.tvoice); return; }
   if ((x = t.closest('[data-tspeed]'))) { ttsSpeed(Number(x.dataset.tspeed)); return; }
+  if ((x = t.closest('[data-tformat]'))) { ttsFormat(x.dataset.tformat); return; }
   if (t.closest('[data-ttsgo]')) { ttsGenerate(); return; }
   if ((x = t.closest('[data-ttsdl]'))) { ttsDownload(Number(x.dataset.ttsdl)); return; }
   if (t.closest('[data-ttsclear]')) { const ta = $('#ttsText'); if (ta) { ta.value = ''; ttsInput(ta); ta.focus(); } return; }

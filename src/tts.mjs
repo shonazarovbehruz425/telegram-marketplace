@@ -11,6 +11,10 @@ import crypto from 'node:crypto';
 
 export const TTS_DEFAULTS = { on: false, model: 'auto', freeDaily: 500, price: 1000, max: 1500 };
 export const SPEEDS = [0.75, 0.9, 1, 1.15, 1.3, 1.5];
+// the file the customer gets: MP3 (small, plays everywhere; Telegram's music player) or WAV (uncompressed, for video editing)
+export const FORMATS = ['mp3', 'wav'];
+export const MIME = { mp3: 'audio/mpeg', wav: 'audio/wav' };
+const MP3_KBPS = 192;
 // the model header values Fish Audio accepts (https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech); 'auto' = s3-pro, then s3-pro-free without credit
 export const MODELS = ['s3-pro', 's3-pro-free', 's2.1-pro', 's2.1-pro-free', 's2-pro', 'drama-3', 's1'];
 const modelOk = (m) => m === 'auto' || MODELS.includes(m);
@@ -26,7 +30,14 @@ export function cleanText(s) {
 }
 export const charCount = (s) => [...String(s)].length;   // what the customer sees (emoji = 1)
 // an approximate duration from the MP3 size at a constant bitrate (128 kbps): good enough for "0:12" in a list
-export const mp3Seconds = (bytes, kbps = 128) => Math.round((bytes * 8) / (kbps * 1000) * 10) / 10;
+export const mp3Seconds = (bytes, kbps = MP3_KBPS) => Math.round((bytes * 8) / (kbps * 1000) * 10) / 10;
+// WAV: bytes per second from the header (Fish streams it, so the data-size field may be a placeholder: the real size is used)
+export function wavSeconds(buf) {
+  if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return 0;
+  const byteRate = buf.readUInt32LE(28);
+  return byteRate ? Math.round(((buf.length - 44) / byteRate) * 10) / 10 : 0;
+}
+export const audioSeconds = (buf, format) => (format === 'wav' ? wavSeconds(buf) : mp3Seconds(buf.length));
 
 export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a) }) {
   const key = String(env.FISH_API_KEY || '').trim();
@@ -61,7 +72,8 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     const p = await db.getTtsPrefs(userId).catch(() => null);
     const v = voiceOf(p?.tts_voice);
     const speed = SPEEDS.includes(Number(p?.tts_speed)) ? Number(p.tts_speed) : 1;
-    return { voice: v, speed };
+    const format = FORMATS.includes(p?.tts_format) ? p.tts_format : 'mp3';
+    return { voice: v, speed, format };
   }
   // what a text of `chars` characters would cost this customer right now (the real charge happens atomically in db.ttsReserve)
   async function quote(userId, chars) {
@@ -81,11 +93,13 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const release = () => { const n = queue.shift(); if (n) n(); else active--; };
   const busy = () => active >= MAX_PARALLEL && queue.length >= 20;
 
-  async function fishOnce(text, voiceId, speed, model) {
+  async function fishOnce(text, voiceId, speed, model, format = 'mp3') {
     const r = await fetchImpl('https://api.fish.audio/v1/tts', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', model },
-      body: JSON.stringify({ text, reference_id: voiceId, format: 'mp3', mp3_bitrate: 128, normalize: true, latency: 'normal', prosody: { speed, normalize_loudness: true } }),
+      // WAV at 24 kHz mono (plenty for speech): ~48 KB/s, so even the longest allowed text stays under Telegram's 20 MB download limit
+      // (the Mini App plays older results back through getFile)
+      body: JSON.stringify({ text, reference_id: voiceId, format, ...(format === 'mp3' ? { mp3_bitrate: MP3_KBPS } : { sample_rate: 24000 }), normalize: true, latency: 'normal', prosody: { speed, normalize_loudness: true } }),
       signal: AbortSignal.timeout(120000),
     });
     if (!r.ok) {
@@ -97,12 +111,12 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     return buf;
   }
   // model 'auto': the paid model, and the free one when the Fish Audio account has no credit (402)
-  async function fish(text, voiceId, speed) {
+  async function fish(text, voiceId, speed, format = 'mp3') {
     const m = config().model;
     const order = m === 'auto' ? ['s3-pro', 's3-pro-free'] : [m];
     let last;
     for (const model of order) {
-      try { return { audio: await fishOnce(text, voiceId, speed, model), model }; } catch (e) { last = e; if (e.status !== 402) break; }
+      try { return { audio: await fishOnce(text, voiceId, speed, model, format), model }; } catch (e) { last = e; if (e.status !== 402) break; }
     }
     throw last;
   }
@@ -128,9 +142,9 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // signed, expiring link for <audio src> in the Mini App (the WebView cannot send the Telegram auth header for media)
   const secret = crypto.createHash('sha256').update(`tts-audio:${env.BOT_TOKEN || ''}:${env.ADMIN_PASSWORD || ''}`).digest();
   const sig = (id, uid, exp) => crypto.createHmac('sha256', secret).update(`${id}.${uid}.${exp}`).digest('base64url').slice(0, 22);
-  function audioUrl(id, uid, ttlSec = 6 * 3600) {
+  function audioUrl(id, uid, format = 'mp3', ttlSec = 6 * 3600) {
     const exp = Math.floor(Date.now() / 1000) + ttlSec;
-    return `/tts/${id}.mp3?u=${uid}&e=${exp}&s=${sig(id, uid, exp)}`;
+    return `/tts/${id}.${format === 'wav' ? 'wav' : 'mp3'}?u=${uid}&e=${exp}&s=${sig(id, uid, exp)}`;
   }
   function verifyAudio(id, uid, exp, s) {
     if (!/^\d+$/.test(String(id)) || !/^\d+$/.test(String(uid)) || !/^\d+$/.test(String(exp))) return false;
@@ -147,7 +161,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // Make one voice. -> { ok, job, audio, cost, freeChars, balance, quote } | { error: code, ... }
   // codes: off | empty | too_long | busy | running | insufficient | no_voice | failed
   // maxCost: the price the customer was shown; a higher real price (free allowance used up elsewhere meanwhile) is refused, not charged
-  async function generate(userId, { text, voiceId = null, speed = null, source = 'bot', maxCost = null } = {}) {
+  async function generate(userId, { text, voiceId = null, speed = null, format = null, source = 'bot', maxCost = null } = {}) {
     if (!enabled()) return { error: 'off' };
     const c = config();
     const clean = cleanText(text);
@@ -162,7 +176,8 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       const voice = voiceId ? voices().find((v) => v.id === voiceId) : pf.voice;
       if (!voice) return { error: 'no_voice' };
       const sp = SPEEDS.includes(Number(speed)) ? Number(speed) : pf.speed;
-      const r = await db.ttsReserve(userId, { text: clean, chars, voiceId: voice.id, voiceName: voice.name || '', speed: sp, model: c.model, source,
+      const fmt = FORMATS.includes(format) ? format : pf.format;
+      const r = await db.ttsReserve(userId, { text: clean, chars, voiceId: voice.id, voiceName: voice.name || '', speed: sp, model: c.model, format: fmt, source,
         freeDaily: c.freeDaily, price: c.price, dayStart: tashkentDayStart(), exempt: core.isAdmin(userId), maxCost });
       if (r.error === 'price') return { error: 'price', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) };
       if (r.error) return r.error === 'insufficient' ? { error: 'insufficient', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) } : { error: 'failed' };
@@ -170,7 +185,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       try {
         await slot();
         let out;
-        try { out = await fish(clean, voice.id, sp); }
+        try { out = await fish(clean, voice.id, sp, fmt); }
         catch (e) {
           const f = await db.ttsFail(r.job.id, e.message).catch(() => null);
           console.error('[tts]', r.job.id, e.message);
@@ -178,9 +193,10 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
           return { error: 'failed', refunded: f?.refunded || 0, balance: f?.balance ?? r.balance, reason: e.status === 400 ? 'voice' : 'provider' };
         } finally { release(); }
         remember(r.job.id, out.audio);
-        const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: mp3Seconds(out.audio.length), model: out.model })
-          || { ...r.job, status: 'ok', size_bytes: out.audio.length, duration: mp3Seconds(out.audio.length) };
-        return { ok: true, job, audio: out.audio, voice, cost: r.cost, freeChars: r.freeChars, balance: r.balance };
+        const secs = audioSeconds(out.audio, fmt);
+        const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: secs, model: out.model })
+          || { ...r.job, status: 'ok', size_bytes: out.audio.length, duration: secs };
+        return { ok: true, job, audio: out.audio, voice, format: fmt, cost: r.cost, freeChars: r.freeChars, balance: r.balance };
       } finally { inFlight.delete(r.job.id); }
     } finally { running.delete(userId); }
   }
@@ -215,15 +231,28 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   }
 
   // the voice message in the customer's chat (bot reply and Mini App result): uploaded once, then known by its Telegram file_id
-  // A customer can forbid voice messages (Telegram Premium privacy: VOICE_MESSAGES_FORBIDDEN): then the same MP3 goes as an audio
-  // file, and as a plain document if even that is refused. Throws only when nothing could be delivered.
+  // "Uz 2 - Assalomu alaykum bugun.mp3": readable in the chat and in the customer's downloads (no characters a file system rejects)
+  function fileName(job, format, voiceName = '') {
+    // cut by code points, never inside an emoji (a lone surrogate breaks encodeURIComponent of the download name)
+    const words = [...String(job?.text || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 6).join(' ')].slice(0, 48).join('').trim();
+    const base = [String(voiceName || '').replace(/[\\/:*?"<>|]+/g, '').trim(), words].filter(Boolean).join(' - ') || `ovoz-${job?.id}`;
+    return `${base}.${format === 'wav' ? 'wav' : 'mp3'}`;
+  }
+  // The result goes to the customer's chat as a FILE they can save / forward / use in a video editor:
+  //   MP3 -> sendAudio (Telegram's music player, with title + performer), WAV -> sendDocument (Telegram plays only MP3 / M4A as audio).
+  // If the audio form is refused the same bytes go as a document. Throws only when nothing could be delivered.
   async function sendToChat(chatId, r, { caption = '', reply_markup, reply_to } = {}) {
     if (!tg) return null;
+    const format = r.format || r.job?.format || 'mp3';
     const base = { chat_id: chatId, caption, parse_mode: 'HTML', ...(reply_markup ? { reply_markup } : {}),
       ...(reply_to ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}) };
-    const file = { buffer: r.audio, filename: `ovoz-${r.job.id}.mp3` };
+    const file = { buffer: r.audio, filename: fileName(r.job, format, r.voice?.name) };
+    const title = [...String(r.job?.text || '').replace(/\s+/g, ' ').trim()].slice(0, 60).join('') || `#${r.job.id}`;
+    const tries = format === 'mp3'
+      ? [['sendAudio', 'audio', { title, performer: r.voice?.name || 'Ovoz', ...(r.job?.duration ? { duration: Math.round(Number(r.job.duration)) } : {}) }], ['sendDocument', 'document', {}]]
+      : [['sendDocument', 'document', {}]];
     let m = null; let last;
-    for (const [method, field, extra] of [['sendVoice', 'voice', {}], ['sendAudio', 'audio', { title: `${r.voice?.name || 'Ovoz'} #${r.job.id}` }], ['sendDocument', 'document', {}]]) {
+    for (const [method, field, extra] of tries) {
       try { m = await tg.call(method, { ...base, ...extra }, { [field]: file }); break; } catch (e) { last = e; if (e.code === 403) break; }   // 403 = the bot is blocked: no point trying the others
     }
     if (!m) throw last || new Error('send failed');
@@ -245,5 +274,5 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       default: return t.e_tts_failed(r.refunded || 0);
     }
   }
-  return { sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+  return { FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
 }
