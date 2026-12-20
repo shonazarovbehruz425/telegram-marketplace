@@ -110,7 +110,7 @@ async function boot(env) {
   const lr = await fetch(url + '/telegram-plugin/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: 'boss', password: 'correct-horse-battery' }) });
   const cookie = lr.headers.get('set-cookie').split(';')[0];
   const A = async (p, body) => { const r = await fetch(url + '/telegram-plugin/api' + p, { method: body === undefined ? 'GET' : 'POST', headers: { cookie, ...(body === undefined ? {} : { 'content-type': 'application/json', 'x-admin': '1' }) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
-  return { core, bot, server, url, U, A };
+  return { core, bot, server, url, U, A, cookie };
 }
 const baseEnv = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', PUBLIC_URL: 'https://shop.example.test' };
 
@@ -366,6 +366,38 @@ const sent = (uid, re) => calls.filter((c) => c.params?.chat_id === uid && re.te
   it = (await A('/reseller')).body.items.find((x) => x.sid === 'gpt-plus-1m');
   assert.equal(it.price.custom, false); assert.equal((await stateProduct()).price_uzs, 79000, 'back to automatic');
   ok("own price per product: so'm (+ optional Stars), kept through syncs / markup changes, never below cost, empty = automatic");
+}
+
+// ---------- the Mini App look: name, texts, category, duration, features, cover image ----------
+{
+  let r = await A('/reseller/meta', { sid: 'gpt-plus-1m', name: 'ChatGPT Plus · shaxsiy akkaunt', tagline: 'GPT-5, rasm va ovoz', category: 'ChatGPT', duration: '30 kun',
+    description: "To'liq shaxsiy akkaunt.\nParolni o'zingiz o'zgartirasiz.", features: ['Cheksiz chat', '', 'Rasm yaratish'] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const it = r.body.items.find((x) => x.sid === 'gpt-plus-1m');
+  assert.equal(it.shown.name, 'ChatGPT Plus · shaxsiy akkaunt'); assert.equal(it.name, 'ChatGPT Plus 1 oy', 'the supplier name is still shown to the admin');
+  let p = await stateProduct();
+  assert.equal(p.name, 'ChatGPT Plus · shaxsiy akkaunt'); assert.equal(p.tagline, 'GPT-5, rasm va ovoz'); assert.equal(p.category, 'ChatGPT'); assert.equal(p.duration, '30 kun');
+  assert.deepEqual(p.features, ['Cheksiz chat', 'Rasm yaratish']); assert.match(p.description, /shaxsiy akkaunt/);
+  // cover image upload (same pipeline as products), shown in the Mini App, can be removed again
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 1)]);
+  const sg = await A('/uploads/sign', { kind: 'poster', filename: 'gpt.png', size: png.length }); assert.equal(sg.status, 200, JSON.stringify(sg.body));
+  const pr = await fetch(`${S.url}/telegram-plugin/api/uploads/proxy?key=${encodeURIComponent(sg.body.key)}`, { method: 'PUT', headers: { cookie: S.cookie, 'x-admin': '1', 'content-type': 'application/octet-stream' }, body: png });
+  assert.equal(pr.status, 200);
+  r = await A('/reseller/meta', { sid: 'gpt-plus-1m', poster_key: sg.body.key });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.items.find((x) => x.sid === 'gpt-plus-1m').shown.hasCover, true);
+  p = await stateProduct(); assert.match(p.poster, /^\/media\/rs-gpt-plus-1m\.jpg/); assert.equal(p.name, 'ChatGPT Plus · shaxsiy akkaunt', 'an image-only save keeps the texts');
+  assert.equal((await fetch(S.url + p.poster)).status, 200, 'the cover is served');
+  // syncs and price changes never overwrite the Mini App look
+  await core.reseller.sync(); await A('/reseller/settings', { markup: 60 }); await A('/reseller/settings', { markup: 50 });
+  p = await stateProduct(); assert.equal(p.name, 'ChatGPT Plus · shaxsiy akkaunt'); assert.ok(p.poster);
+  // validation
+  assert.equal((await A('/reseller/meta', { sid: 'gpt-plus-1m', name: 'x' })).status, 400, 'name too short');
+  assert.equal((await A('/reseller/meta', { sid: 'gpt-plus-1m', poster_key: 'uploads/poster/../../etc' })).status, 400, 'foreign keys refused');
+  assert.equal((await A('/reseller/meta', { sid: 'gemini-x', name: 'Hello' })).status, 404, 'not picked yet');
+  r = await A('/reseller/meta', { sid: 'gpt-plus-1m', clear_poster: true }); assert.equal(r.status, 200);
+  assert.equal((await stateProduct()).poster, '', 'cover removed');
+  ok('Mini App look of a reseller product: name / short line / category / duration / description / features / cover image; kept through syncs');
 }
 
 // ---------- admin validation ----------

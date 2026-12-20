@@ -727,6 +727,24 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (r.error) return json(res, 400, r);
       return json(res, 200, await core.reseller.overview());
     }
+    // how a reseller product looks in the Mini App: name, short line, description, category, duration, features, cover image.
+    // Prices / stock stay with the reseller module; the 3-minute sync never touches these fields.
+    if (route === 'POST /reseller/meta') {
+      const b = await readJson(req);
+      const pid = core.reseller.productOf(String(b.sid ?? '').trim());
+      const existing = pid && db.getProduct(pid);
+      if (!existing) return json(res, 404, { error: "Avval mahsulotni sotuvga qo'ying", field: 'sid' });
+      const pick = Object.fromEntries(['name', 'tagline', 'description', 'category', 'features'].filter((k) => b[k] !== undefined).map((k) => [k, b[k]]));
+      const v = checkProductFields(pick, false, { section: 'ai' });
+      if (v.error) return json(res, 400, { error: v.error, field: v.field || 'name' });
+      if (b.duration !== undefined) { v.fields.duration = text(b.duration, 40) || null; }
+      const files = await finalizeFiles({ poster_key: b.poster_key }, false, { section: 'ai', delivery: 'text', ex: existing });
+      if (files.error) return json(res, 400, { error: files.error, field: files.field || 'poster_key' });
+      if (b.clear_poster && !files.fields.poster_key) files.fields.poster_key = null;
+      await db.updateProduct(pid, { ...v.fields, ...files.fields });
+      if (files.fields.poster_key !== undefined && existing.poster_key && existing.poster_key !== files.fields.poster_key) await core.storage.remove(existing.poster_key);
+      return json(res, 200, await core.reseller.overview());
+    }
     if (route === 'POST /reseller/product') {
       const b = await readJson(req);
       const sid = String(b.sid ?? '').trim();

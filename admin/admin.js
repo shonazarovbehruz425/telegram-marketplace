@@ -1445,7 +1445,9 @@ async function resellerPage(el, data) {
     </form>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>Yetkazuvchi mahsulotlari</h3><label class="gsearch" style="width:280px">${ic('search')}<input id="rsQ" placeholder="Qidirish…" value="${esc(rsQ)}"></label></div>
       ${d.items.length ? `<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Mahsulot</th><th class="num">Tannarx</th><th class="num">Zaxira</th><th class="num">Sotuv narxi</th><th class="num">Foyda</th><th>Holat</th><th class="act-col">Sotuvda</th></tr></thead><tbody>
-        ${items.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="muted" style="font-size:12px">${esc([x.category, x.duration].filter(Boolean).join(' · ') || x.sid)}</div></td>
+        ${items.map((x) => `<tr><td><div class="rs-name">${x.shown?.hasCover ? `<span class="rs-thumb" style="background-image:url('${mediaUrl({ id: x.productId, mediaVer: x.shown.mediaVer }, 'jpg')}')"></span>` : ''}<div><b>${esc(x.shown?.name || x.name)}</b>
+          <div class="muted" style="font-size:12px">${esc([x.shown?.category || x.category, x.shown?.duration || x.duration].filter(Boolean).join(' · ') || x.sid)}${x.shown && x.shown.name !== x.name ? ` · <span title="Yetkazuvchidagi nomi">${esc(x.name)}</span>` : ''}</div>
+          ${x.productId ? `<button type="button" class="btn sm rs-meta" data-rsmeta="${esc(x.sid)}">${ic('edit')}Ko'rinish va rasm</button>` : ''}</div></div></td>
           <td class="num">${x.cost ? `${x.cost.toFixed(2)} $` : '—'}</td><td class="num">${x.stock === null || x.stock === undefined ? '∞' : fmt(x.stock)}</td>
           <td class="num rs-pc">${x.price ? `<button type="button" class="rs-price${x.price.custom ? ' custom' : ''}" data-rsedit="${esc(x.sid)}" title="${x.productId ? "Narxni o'zgartirish" : "Avval sotuvga qo'ying"}"${x.productId ? '' : ' disabled'}>
               <b>${fmt(x.price.uzs)} so'm</b><span class="muted">⭐ ${fmt(x.price.stars)}</span>${x.price.custom ? `<em class="tag acc">qo'lda</em>` : ''}${x.productId ? ic('edit') : ''}</button>` : '—'}
@@ -1471,6 +1473,7 @@ async function resellerPage(el, data) {
   $('#rsOn')?.addEventListener('change', async (e) => { const r = await act(() => api('/reseller/on', { on: e.target.checked }), e.target.checked ? 'Yoqildi' : "O'chirildi"); if (r) redraw(r); else e.target.checked = !e.target.checked; });
   $('#rsForm').addEventListener('submit', async (e) => { e.preventDefault(); e.stopPropagation(); const fd = Object.fromEntries(new FormData(e.target)); const r = await act(() => api('/reseller/settings', fd), 'Saqlandi'); if (r) redraw(r); });
   el.querySelectorAll('[data-rsp]').forEach((c) => c.addEventListener('change', async () => { c.disabled = true; const r = await act(() => api('/reseller/product', { sid: c.dataset.rsp, enabled: c.checked }), c.checked ? 'Sotuvga qo\'yildi' : 'Sotuvdan olindi'); if (r) redraw(r); else { c.checked = !c.checked; c.disabled = false; } }));
+  el.querySelectorAll('[data-rsmeta]').forEach((b) => b.addEventListener('click', () => rsMetaDialog(d.items.find((x) => x.sid === b.dataset.rsmeta), redraw)));
   // own price per product: click the price -> small form; empty = automatic again
   el.querySelectorAll('[data-rsedit]').forEach((b) => b.addEventListener('click', () => {
     el.querySelectorAll('.rs-pform').forEach((f) => { f.hidden = true; }); el.querySelectorAll('.rs-price').forEach((x) => { x.hidden = false; });
@@ -1481,6 +1484,52 @@ async function resellerPage(el, data) {
   el.querySelectorAll('[data-rsform]').forEach((f) => f.addEventListener('submit', (e) => { e.preventDefault(); e.stopPropagation(); savePrice(f.dataset.rsform, f.uzs.value, f.stars.value); }));
   el.querySelectorAll('[data-rsauto]').forEach((b) => b.addEventListener('click', () => savePrice(b.dataset.rsauto, '', '')));
   const q = $('#rsQ'); q?.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(() => { rsQ = q.value.trim(); redraw(d).then(() => { const n = $('#rsQ'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 250); });
+}
+// how a reseller product looks in the Mini App: name, texts, category, duration, features, cover image (with a live card preview)
+function rsMetaDialog(x, done) {
+  if (!x?.productId) return;
+  const sh = x.shown || {}; let file = null; let fileUrl = null; let clear = false;
+  const curImg = sh.hasCover ? mediaUrl({ id: x.productId, mediaVer: sh.mediaVer }, 'jpg') : '';
+  $('#pmcard').innerHTML = `<form id="rsMetaForm" class="rs-meta-f"><div class="card-h" style="margin-bottom:10px"><h3>Mini App'dagi ko'rinishi</h3><button type="button" class="icon-btn sm" data-pm-close>${ic('x')}</button></div>
+    <div class="rs-meta-grid"><div class="rs-meta-fields">
+      <label class="field"><span>Nomi *</span><input name="name" maxlength="60" value="${esc(sh.name || x.name)}" required></label>
+      <label class="field"><span>Qisqa tavsif <em class="muted">(kartada nom ostida)</em></span><input name="tagline" maxlength="160" value="${esc(sh.tagline || '')}"></label>
+      <div class="grid2"><label class="field"><span>Kategoriya</span><input name="category" maxlength="30" value="${esc(sh.category || '')}" placeholder="ChatGPT"></label>
+        <label class="field"><span>Muddati</span><input name="duration" maxlength="40" value="${esc(sh.duration || '')}" placeholder="1 oy"></label></div>
+      <label class="field"><span>Batafsil tavsif</span><textarea name="description" maxlength="1200" style="min-height:110px">${esc(sh.description || '')}</textarea></label>
+      <label class="field"><span>Imkoniyatlar <em class="muted">(har qatorda bittadan, 8 tagacha)</em></span><textarea name="features" style="min-height:90px">${esc((sh.features || []).join('\n'))}</textarea></label>
+      <div class="field"><span>Rasm (muqova) <em class="muted">JPG / PNG / WEBP</em></span>
+        <div class="rs-img-row"><label class="btn sm"><input type="file" id="rsImg" accept="image/jpeg,image/png,image/webp" hidden>${ic('image')}Rasm tanlash</label><button type="button" class="btn sm ghost" id="rsImgDel"${curImg ? '' : ' hidden'}>${ic('trash')}Olib tashlash</button><span class="muted" id="rsImgNm"></span></div>
+        <div class="prog hidden" id="rsImgProg"><i></i></div></div>
+      <p class="pm-err bad" id="rsMetaErr" hidden></p>
+    </div>
+    <div class="rs-prev"><span class="muted" style="font-size:12px;font-weight:600">Mijoz shunday ko'radi</span><div class="rs-card" id="rsCard"></div></div></div>
+    <div class="dlg-act" style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn" data-pm-close>Bekor qilish</button><button class="btn primary" id="rsMetaSave">${ic('check')}Saqlash</button></div></form>`;
+  $('#pmodal').hidden = false;
+  const f = $('#rsMetaForm');
+  const hue = [...String(x.productId)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+  const paint = () => {
+    const img = clear ? '' : fileUrl || curImg;
+    const name = f.name.value.trim() || x.name; const dur = f.duration.value.trim();
+    $('#rsCard').innerHTML = `<div class="rs-cv" style="background:linear-gradient(135deg,hsl(${hue} 82% 70%),hsl(${(hue + 52) % 360} 78% 58%))">${img ? `<img src="${img}" alt="">` : `<b>${esc((name.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase())}</b>`}<span class="rs-pb">${fmt(x.price?.uzs || 0)} so'm</span></div>
+      <div class="rs-cb"><b>${esc(name)}</b>${f.tagline.value.trim() ? `<small>${esc(f.tagline.value.trim())}</small>` : ''}${dur ? `<i>${ic('clock')}${esc(dur)}</i>` : ''}</div>`;
+  };
+  f.addEventListener('input', paint);
+  $('#rsImg').addEventListener('change', (e) => { const fl = e.target.files[0]; if (!fl) return; if (fileUrl) URL.revokeObjectURL(fileUrl); file = fl; fileUrl = URL.createObjectURL(fl); clear = false; $('#rsImgNm').textContent = fl.name; $('#rsImgDel').hidden = false; paint(); });
+  $('#rsImgDel').addEventListener('click', () => { file = null; if (fileUrl) URL.revokeObjectURL(fileUrl); fileUrl = null; clear = true; $('#rsImg').value = ''; $('#rsImgNm').textContent = ''; $('#rsImgDel').hidden = true; paint(); });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const err = $('#rsMetaErr'); err.hidden = true; const btn = $('#rsMetaSave'); btn.disabled = true;
+    try {
+      let poster_key;
+      if (file) { const pg = $('#rsImgProg'); pg.classList.remove('hidden'); poster_key = await uploadFile('poster', file, (r) => { pg.querySelector('i').style.width = Math.round(r * 100) + '%'; }); pg.classList.add('hidden'); }
+      const r = await api('/reseller/meta', { sid: x.sid, name: f.name.value, tagline: f.tagline.value, category: f.category.value, duration: f.duration.value, description: f.description.value,
+        features: f.features.value.split('\n'), ...(poster_key ? { poster_key } : {}), ...(clear && !poster_key ? { clear_poster: true } : {}) });
+      if (fileUrl) URL.revokeObjectURL(fileUrl);
+      $('#pmodal').hidden = true; toast('Saqlandi - Mini App yangilandi'); done(r);
+    } catch (e2) { if (e2.message !== 'Sessiya tugadi') { err.textContent = e2.message; err.hidden = false; } btn.disabled = false; }
+  });
+  paint(); f.name.focus();
 }
 // sidebar pages split out of Sozlamalar
 async function clickPage(el) {

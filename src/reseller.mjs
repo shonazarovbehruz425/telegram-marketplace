@@ -331,7 +331,8 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
       const m = [...st.map.values()].find((x) => x.sid === it.sid);
       const price = priceFor(m, it); const auto = priceOf(it.cost);
       const p = m?.product_id ? core.product(m.product_id) : null;
-      return { ...it, price, auto, productId: m?.product_id || null, enabled: !!m?.enabled, live: !!m && supplierOk(m.product_id), sold: p?.stock?.sold || 0 };
+      const shown = p ? { name: p.name, tagline: p.tagline, description: p.description, category: p.category, duration: p.duration, features: p.features, hasCover: p.hasCover, mediaVer: p.mediaVer } : null;
+      return { ...it, price, auto, productId: m?.product_id || null, enabled: !!m?.enabled, live: !!m && supplierOk(m.product_id), sold: p?.stock?.sold || 0, shown };
     }).sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
     // picked products the supplier no longer lists
     for (const m of st.map.values()) if (!st.catalog.has(m.sid)) items.push({ sid: m.sid, name: core.product(m.product_id)?.name || m.sid, cost: null, price: null, productId: m.product_id, enabled: m.enabled, live: false, missing: true });
@@ -401,5 +402,6 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
   }
   const init = () => loadMap().catch(() => {});
 
-  return { isReseller, supplierOk, ensureFree, sync, start, init, overview, setOn, saveSettings, setProduct, setPrice, priceOf, isOn, enabled: () => !!key };
+  const productOf = (sid) => [...st.map.values()].find((x) => x.sid === sid)?.product_id || null;
+  return { productOf, isReseller, supplierOk, ensureFree, sync, start, init, overview, setOn, saveSettings, setProduct, setPrice, priceOf, isOn, enabled: () => !!key };
 }
