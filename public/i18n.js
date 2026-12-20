@@ -105,6 +105,15 @@ window.I18N = {
     sent_chat_i: "Ma'lumotlar bot chatiga yuborildi", paid_wait_i: "To'lov qabul qilindi! Ma'lumotlar tayyorlanmoqda…", paid_late_i: "To'lov o'tdi, ma'lumotlar bot chatida va shu sahifada bo'ladi. Biroz kuting.",
     paid_bal_i: "Balansdan to'landi! Ma'lumotlar tayyorlanmoqda…", paid_wal_i: "Stars hisobidan to'landi! Ma'lumotlar tayyorlanmoqda…", pay_stars_s_i: "Telegram ichida to'lanadi, ma'lumotlar darhol keladi",
     n_new_item: (names, more) => `🆕 Yangi mahsulot: ${names}${more ? '…' : ''}`, mine_hint_x: "Mahsulotni bosing - uning sahifasi (yuklab olish yoki ma'lumotlar) ochiladi.", hidden_note: "Bu mahsulot hozir sotuvda emas, lekin xaridingiz saqlanadi - ma'lumotlarga doim kira olasiz.",
+    // text-to-speech ("Ovoz" tab)
+    dock_voice: 'Ovoz', tts_title: 'Matndan ovoz', tts_lead: "Matn yozing - sun'iy intellekt uni jonli ovozga aylantiradi va chatga ham yuboradi.",
+    tts_free_pill: (n) => `Bugun ${n} belgi bepul`, tts_free_unl: 'Cheksiz (admin)', tts_voices_h: 'Ovoz tanlang', tts_text_h: 'Matn', tts_ph: "Ovozga aylantirmoqchi bo'lgan matnni shu yerga yozing…",
+    tts_speed_h: 'Tezlik', tts_go: 'Ovoz yaratish', tts_going: 'Ovoz tayyorlanmoqda…', tts_clear: 'Tozalash', tts_sample: 'Namunani tinglash',
+    tts_cost_none: (n) => `Bugun yana ${n} belgi bepul`, tts_cost_free: (left) => `Bepul: yana ${left} belgi qoladi`, tts_cost: (cost, free) => `Narx: ${cost} so'm${free ? ` (${free} belgi bepul)` : ''}`,
+    tts_cost_admin: 'Siz uchun bepul', tts_long: (max) => `Juda uzun: ko'pi bilan ${max} belgi`, tts_low: (cost, bal) => `Balans yetarli emas: kerak ${cost} so'm, sizda ${bal} so'm`, tts_topup: "Balansni to'ldirish",
+    tts_res_h: 'Tayyor ovoz', tts_sent: 'Ovoz chatga ham yuborildi', tts_not_sent: "Chatga yuborib bo'lmadi - botni ishga tushiring", tts_dl: 'Yuklab olish', tts_done: 'Ovoz tayyor! 🎙',
+    tts_hist_h: 'Oxirgi ovozlar', tts_hist_empty: "Hali ovoz yaratilmagan. Birinchisini hozir yarating!", tts_play_err: "Ovozni ijro etib bo'lmadi", tts_dl_started: 'Yuklab olinmoqda…',
+    tts_off_t: "Ovoz yaratish o'chirilgan", tts_off: "Bu bo'lim hozircha ishlamayapti. Keyinroq qaytib keling.", tts_chars: (n) => `${n} belgi`, tts_free_word: 'bepul', tts_price_note: (p) => `1000 belgi = ${p} so'm`,
   },
 
   en: {
@@ -192,6 +201,14 @@ window.I18N = {
     sent_chat_i: 'The details were sent to the bot chat', paid_wait_i: 'Payment received! Preparing your details…', paid_late_i: 'Payment went through, the details will be in the bot chat and on this page. Please wait a moment.',
     paid_bal_i: 'Paid from balance! Preparing your details…', paid_wal_i: 'Paid from Stars balance! Preparing your details…', pay_stars_s_i: 'Paid inside Telegram, the details arrive instantly',
     n_new_item: (names, more) => `🆕 New item: ${names}${more ? '…' : ''}`, mine_hint_x: 'Tap an item - its page (download or details) opens.', hidden_note: 'This item is no longer on sale, but your purchase is kept - you can always open your details.',
+    dock_voice: 'Voice', tts_title: 'Text to voice', tts_lead: 'Type a text - AI turns it into a natural voice and also sends it to your chat.',
+    tts_free_pill: (n) => `${n} chars free today`, tts_free_unl: 'Unlimited (admin)', tts_voices_h: 'Choose a voice', tts_text_h: 'Text', tts_ph: 'Type the text you want to hear…',
+    tts_speed_h: 'Speed', tts_go: 'Create voice', tts_going: 'Making your voice…', tts_clear: 'Clear', tts_sample: 'Listen to a sample',
+    tts_cost_none: (n) => `${n} more chars free today`, tts_cost_free: (left) => `Free: ${left} chars left after this`, tts_cost: (cost, free) => `Price: ${cost} UZS${free ? ` (${free} chars free)` : ''}`,
+    tts_cost_admin: 'Free for you', tts_long: (max) => `Too long: ${max} characters at most`, tts_low: (cost, bal) => `Not enough balance: ${cost} UZS needed, you have ${bal} UZS`, tts_topup: 'Top up balance',
+    tts_res_h: 'Your voice', tts_sent: 'Also sent to your chat', tts_not_sent: 'Could not send it to the chat - start the bot first', tts_dl: 'Download', tts_done: 'Voice is ready! 🎙',
+    tts_hist_h: 'Recent voices', tts_hist_empty: 'No voices yet. Create your first one now!', tts_play_err: 'Could not play the voice', tts_dl_started: 'Downloading…',
+    tts_off_t: 'Voice generation is off', tts_off: 'This section is not available right now. Please come back later.', tts_chars: (n) => `${n} chars`, tts_free_word: 'free', tts_price_note: (p) => `1000 chars = ${p} UZS`,
   },
 
   ru: {
@@ -279,5 +296,13 @@ window.I18N = {
     sent_chat_i: 'Данные отправлены в чат с ботом', paid_wait_i: 'Оплата принята! Готовим ваши данные…', paid_late_i: 'Оплата прошла, данные будут в чате с ботом и на этой странице. Подождите немного.',
     paid_bal_i: 'Оплачено с баланса! Готовим ваши данные…', paid_wal_i: 'Оплачено со счёта Stars! Готовим ваши данные…', pay_stars_s_i: 'Оплата внутри Telegram, данные приходят сразу',
     n_new_item: (names, more) => `🆕 Новый товар: ${names}${more ? '…' : ''}`, mine_hint_x: 'Нажмите на товар - откроется его страница (загрузка или данные).', hidden_note: 'Этот товар снят с продажи, но ваша покупка сохранена - данные всегда доступны.',
+    dock_voice: 'Голос', tts_title: 'Текст в голос', tts_lead: 'Напишите текст - ИИ превратит его в живой голос и отправит его в чат.',
+    tts_free_pill: (n) => `Сегодня ${n} симв. бесплатно`, tts_free_unl: 'Без лимита (админ)', tts_voices_h: 'Выберите голос', tts_text_h: 'Текст', tts_ph: 'Напишите текст, который нужно озвучить…',
+    tts_speed_h: 'Скорость', tts_go: 'Озвучить', tts_going: 'Готовим озвучку…', tts_clear: 'Очистить', tts_sample: 'Прослушать образец',
+    tts_cost_none: (n) => `Сегодня ещё ${n} симв. бесплатно`, tts_cost_free: (left) => `Бесплатно: останется ${left} симв.`, tts_cost: (cost, free) => `Цена: ${cost} сум${free ? ` (${free} симв. бесплатно)` : ''}`,
+    tts_cost_admin: 'Для вас бесплатно', tts_long: (max) => `Слишком длинно: не больше ${max} символов`, tts_low: (cost, bal) => `Недостаточно средств: нужно ${cost} сум, у вас ${bal} сум`, tts_topup: 'Пополнить баланс',
+    tts_res_h: 'Готовая озвучка', tts_sent: 'Голос также отправлен в чат', tts_not_sent: 'Не удалось отправить в чат - запустите бота', tts_dl: 'Скачать', tts_done: 'Озвучка готова! 🎙',
+    tts_hist_h: 'Последние озвучки', tts_hist_empty: 'Озвучек пока нет. Создайте первую прямо сейчас!', tts_play_err: 'Не удалось воспроизвести', tts_dl_started: 'Скачивание…',
+    tts_off_t: 'Озвучка отключена', tts_off: 'Раздел сейчас недоступен. Загляните позже.', tts_chars: (n) => `${n} симв.`, tts_free_word: 'бесплатно', tts_price_note: (p) => `1000 симв. = ${p} сум`,
   },
 };

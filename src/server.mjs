@@ -24,7 +24,7 @@ function loadEnv(file) {
   return out;
 }
 
-const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'STOCK_KEY', 'CLICK_SERVICE_ID', 'CLICK_MERCHANT_ID', 'CLICK_SECRET_KEY', 'CLICK_MERCHANT_USER_ID', 'CLICK_SPIC', 'CLICK_PACKAGE_CODE', 'CLICK_VAT_PERCENT', 'CLICK_TIN', 'CLICK_PINFL', 'CLICK_RETURN_URL', 'RESELLER_API_KEY', 'RESELLER_API_URL', 'GOOGLE_TRANSLATE_KEY', 'AZURE_TRANSLATOR_KEY', 'AZURE_TRANSLATOR_REGION', 'MYMEMORY_EMAIL'].includes(k))) };
+const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'STOCK_KEY', 'CLICK_SERVICE_ID', 'CLICK_MERCHANT_ID', 'CLICK_SECRET_KEY', 'CLICK_MERCHANT_USER_ID', 'CLICK_SPIC', 'CLICK_PACKAGE_CODE', 'CLICK_VAT_PERCENT', 'CLICK_TIN', 'CLICK_PINFL', 'CLICK_RETURN_URL', 'RESELLER_API_KEY', 'RESELLER_API_URL', 'GOOGLE_TRANSLATE_KEY', 'AZURE_TRANSLATOR_KEY', 'AZURE_TRANSLATOR_REGION', 'MYMEMORY_EMAIL', 'FISH_API_KEY'].includes(k))) };
 if (!/^\d+:[\w-]{30,}$/.test(env.BOT_TOKEN || '')) { console.error('BOT_TOKEN missing/invalid in .env'); process.exit(1); }
 
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
@@ -50,6 +50,11 @@ const core = createCore({ db, tg, env, root, r2, storage });
 await core.init();
 await core.reseller.init();   // which products are reseller products, before the first request
 await core.texts.load().catch(() => {});   // product texts in uz / en / ru
+// voices cut off by a restart / crash: failed + refunded. Also every few minutes: a job younger than the threshold at boot is caught later
+// (a generation takes at most ~2.5 min: Fish timeout 120 s + upload, so 6 minutes is safely "dead")
+const ttsSweep = () => core.tts.sweep(6).then((n) => n && console.log(`[tts] ${n} interrupted generation(s) refunded`)).catch(() => {});
+await ttsSweep();
+setInterval(ttsSweep, 3 * 60e3).unref();
 const bot = createBot({ db, tg, core, env });
 
 if (!core.adminIds().length && !db.getSetting('setup_code')) await db.setSetting('setup_code', crypto.randomBytes(5).toString('hex'));

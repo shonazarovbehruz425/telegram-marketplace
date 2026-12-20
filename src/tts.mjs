@@ -1,0 +1,243 @@
+// Text-to-speech for customers (bot + Mini App), generated with Fish Audio (https://docs.fish.audio):
+//   POST https://api.fish.audio/v1/tts   Authorization: Bearer FISH_API_KEY   header model: s3-pro | s3-pro-free
+//   body { text, reference_id, format: 'mp3', mp3_bitrate, normalize, latency, prosody: { speed } }  ->  audio/mpeg bytes
+// Billing: every customer has a daily free allowance (characters, Tashkent day); the rest is charged from the so'm balance
+// (price per 1000 characters). Money is taken BEFORE the call and given back if Fish Audio fails. The audio is sent to the
+// customer's Telegram chat as a voice message; its file_id is kept, so the Mini App can play it again without storing files here.
+//
+// Settings (admin panel -> Ovoz): tts_on, tts_model (auto | s3-pro | s3-pro-free), tts_free_daily, tts_price, tts_max, tts_voices (JSON)
+import crypto from 'node:crypto';
+
+export const TTS_DEFAULTS = { on: false, model: 'auto', freeDaily: 500, price: 1000, max: 1500 };
+export const SPEEDS = [0.75, 0.9, 1, 1.15, 1.3, 1.5];
+const MODELS = ['s3-pro', 's3-pro-free'];
+
+// start of the current day in Tashkent (UTC+5, no DST) as an ISO timestamp: the daily free allowance resets at local midnight
+export function tashkentDayStart(now = Date.now()) {
+  const t = new Date(now + 5 * 3600e3); t.setUTCHours(0, 0, 0, 0);
+  return new Date(t.getTime() - 5 * 3600e3).toISOString();
+}
+// what the customer typed -> what is sent: trimmed, control characters out, runs of blank lines squeezed
+export function cleanText(s) {
+  return String(s ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
+}
+export const charCount = (s) => [...String(s)].length;   // what the customer sees (emoji = 1)
+// an approximate duration from the MP3 size at a constant bitrate (128 kbps): good enough for "0:12" in a list
+export const mp3Seconds = (bytes, kbps = 128) => Math.round((bytes * 8) / (kbps * 1000) * 10) / 10;
+
+export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a) }) {
+  const key = String(env.FISH_API_KEY || '').trim();
+  const num = (k, d, lo, hi) => { const v = Number(db.getSetting(k)); return Number.isFinite(v) && db.getSetting(k) !== null && db.getSetting(k) !== '' ? Math.min(hi, Math.max(lo, v)) : d; };
+
+  function voices() {
+    try {
+      const v = JSON.parse(db.getSetting('tts_voices') || '[]');
+      return Array.isArray(v) ? v.filter((x) => x && typeof x.id === 'string' && x.id) : [];
+    } catch { return []; }
+  }
+  function config() {
+    const vs = voices();
+    return {
+      on: db.getSetting('tts_on') === '1',
+      keySet: !!key,
+      model: MODELS.includes(db.getSetting('tts_model')) ? db.getSetting('tts_model') : 'auto',
+      freeDaily: Math.round(num('tts_free_daily', TTS_DEFAULTS.freeDaily, 0, 1_000_000)),
+      price: Math.round(num('tts_price', TTS_DEFAULTS.price, 0, 10_000_000)),
+      max: Math.round(num('tts_max', TTS_DEFAULTS.max, 50, 5000)),
+      voices: vs,
+    };
+  }
+  // usable by customers: switched on, a key on the server and at least one voice
+  const enabled = () => { const c = config(); return c.on && c.keySet && c.voices.length > 0; };
+  const voiceOf = (id) => { const vs = voices(); return vs.find((v) => v.id === id) || vs.find((v) => v.default) || vs[0] || null; };
+
+  async function prefs(userId) {
+    const p = await db.getTtsPrefs(userId).catch(() => null);
+    const v = voiceOf(p?.tts_voice);
+    const speed = SPEEDS.includes(Number(p?.tts_speed)) ? Number(p.tts_speed) : 1;
+    return { voice: v, speed };
+  }
+  // what a text of `chars` characters would cost this customer right now (the real charge happens atomically in db.ttsReserve)
+  async function quote(userId, chars) {
+    const c = config();
+    const exempt = core.isAdmin(userId);
+    const used = await db.ttsFreeUsed(userId, tashkentDayStart());
+    const freeLeft = exempt ? Infinity : Math.max(0, c.freeDaily - used);
+    const freeChars = Math.min(chars, freeLeft);
+    const cost = exempt ? 0 : Math.ceil(((chars - freeChars) * c.price) / 1000);
+    return { chars, freeLeft: exempt ? null : freeLeft, freeChars, cost, price: c.price, freeDaily: c.freeDaily, max: c.max, exempt };
+  }
+
+  // ---- Fish Audio ----
+  let active = 0; const queue = [];
+  const MAX_PARALLEL = 4;   // Fish Audio allows 5 concurrent API requests on the base plan; one is left for the admin "test" button
+  const slot = () => new Promise((r) => { if (active < MAX_PARALLEL) { active++; r(); } else queue.push(r); });
+  const release = () => { const n = queue.shift(); if (n) n(); else active--; };
+  const busy = () => active >= MAX_PARALLEL && queue.length >= 20;
+
+  async function fishOnce(text, voiceId, speed, model) {
+    const r = await fetchImpl('https://api.fish.audio/v1/tts', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', model },
+      body: JSON.stringify({ text, reference_id: voiceId, format: 'mp3', mp3_bitrate: 128, normalize: true, latency: 'normal', prosody: { speed, normalize_loudness: true } }),
+      signal: AbortSignal.timeout(120000),
+    });
+    if (!r.ok) {
+      const j = await r.json().catch(() => null);
+      throw Object.assign(new Error(`fish ${r.status}: ${j?.message || j?.detail || r.statusText || 'error'}`), { status: r.status });
+    }
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 200) throw Object.assign(new Error('fish: empty audio'), { status: 502 });
+    return buf;
+  }
+  // model 'auto': the paid model, and the free one when the Fish Audio account has no credit (402)
+  async function fish(text, voiceId, speed) {
+    const m = config().model;
+    const order = m === 'auto' ? ['s3-pro', 's3-pro-free'] : [m];
+    let last;
+    for (const model of order) {
+      try { return { audio: await fishOnce(text, voiceId, speed, model), model }; } catch (e) { last = e; if (e.status !== 402) break; }
+    }
+    throw last;
+  }
+
+  // recently made audio, so the Mini App plays it at once (Telegram is asked only for older ones)
+  const mem = new Map(); let memBytes = 0;
+  const remember = (id, buf) => {
+    mem.set(String(id), buf); memBytes += buf.length;
+    while (memBytes > 40 * 1048576 && mem.size > 1) { const [k, v] = mem.entries().next().value; mem.delete(k); memBytes -= v.length; }
+  };
+  async function audioOf(job) {
+    const hit = mem.get(String(job.id));
+    if (hit) return hit;
+    if (!job.file_id || !tg) return null;
+    const f = await tg.call('getFile', { file_id: job.file_id }).catch(() => null);
+    if (!f?.file_path) return null;
+    const r = await fetchImpl(`https://api.telegram.org/file/bot${tg.token}/${f.file_path}`).catch(() => null);
+    if (!r?.ok) return null;
+    const buf = Buffer.from(await r.arrayBuffer());
+    remember(job.id, buf);
+    return buf;
+  }
+  // signed, expiring link for <audio src> in the Mini App (the WebView cannot send the Telegram auth header for media)
+  const secret = crypto.createHash('sha256').update(`tts-audio:${env.BOT_TOKEN || ''}:${env.ADMIN_PASSWORD || ''}`).digest();
+  const sig = (id, uid, exp) => crypto.createHmac('sha256', secret).update(`${id}.${uid}.${exp}`).digest('base64url').slice(0, 22);
+  function audioUrl(id, uid, ttlSec = 6 * 3600) {
+    const exp = Math.floor(Date.now() / 1000) + ttlSec;
+    return `/tts/${id}.mp3?u=${uid}&e=${exp}&s=${sig(id, uid, exp)}`;
+  }
+  function verifyAudio(id, uid, exp, s) {
+    if (!/^\d+$/.test(String(id)) || !/^\d+$/.test(String(uid)) || !/^\d+$/.test(String(exp))) return false;
+    if (Number(exp) < Date.now() / 1000) return false;
+    const want = Buffer.from(sig(id, uid, exp)); const got = Buffer.from(String(s || ''));
+    return want.length === got.length && crypto.timingSafeEqual(want, got);
+  }
+
+  // the per-customer lock: one generation at a time (a double tap / two devices cannot spend the free allowance twice)
+  const running = new Set();
+  const inFlight = new Set();   // job ids between reserve and done / fail: never swept as "interrupted"
+  const sweep = (minutes = 6) => db.ttsFailStale(minutes, [...inFlight]);
+
+  // Make one voice. -> { ok, job, audio, cost, freeChars, balance, quote } | { error: code, ... }
+  // codes: off | empty | too_long | busy | running | insufficient | no_voice | failed
+  // maxCost: the price the customer was shown; a higher real price (free allowance used up elsewhere meanwhile) is refused, not charged
+  async function generate(userId, { text, voiceId = null, speed = null, source = 'bot', maxCost = null } = {}) {
+    if (!enabled()) return { error: 'off' };
+    const c = config();
+    const clean = cleanText(text);
+    const chars = charCount(clean);
+    if (!chars) return { error: 'empty' };
+    if (chars > c.max) return { error: 'too_long', max: c.max, chars };
+    if (running.has(userId)) return { error: 'running' };
+    if (busy()) return { error: 'busy' };
+    running.add(userId);   // taken before the first await: two taps arriving together cannot both pass
+    try {
+      const pf = await prefs(userId);
+      const voice = voiceId ? voices().find((v) => v.id === voiceId) : pf.voice;
+      if (!voice) return { error: 'no_voice' };
+      const sp = SPEEDS.includes(Number(speed)) ? Number(speed) : pf.speed;
+      const r = await db.ttsReserve(userId, { text: clean, chars, voiceId: voice.id, voiceName: voice.name || '', speed: sp, model: c.model, source,
+        freeDaily: c.freeDaily, price: c.price, dayStart: tashkentDayStart(), exempt: core.isAdmin(userId), maxCost });
+      if (r.error === 'price') return { error: 'price', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) };
+      if (r.error) return r.error === 'insufficient' ? { error: 'insufficient', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) } : { error: 'failed' };
+      inFlight.add(r.job.id);
+      try {
+        await slot();
+        let out;
+        try { out = await fish(clean, voice.id, sp); }
+        catch (e) {
+          const f = await db.ttsFail(r.job.id, e.message).catch(() => null);
+          console.error('[tts]', r.job.id, e.message);
+          if (e.status === 401 || e.status === 402 || e.status === 400) core.notifyAdmins?.(`🎙 <b>Ovoz yaratilmadi</b> (Fish Audio): <code>${String(e.message).replace(/[<&>]/g, '')}</code>`).catch?.(() => {});
+          return { error: 'failed', refunded: f?.refunded || 0, balance: f?.balance ?? r.balance, reason: e.status === 400 ? 'voice' : 'provider' };
+        } finally { release(); }
+        remember(r.job.id, out.audio);
+        const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: mp3Seconds(out.audio.length), model: out.model })
+          || { ...r.job, status: 'ok', size_bytes: out.audio.length, duration: mp3Seconds(out.audio.length) };
+        return { ok: true, job, audio: out.audio, voice, cost: r.cost, freeChars: r.freeChars, balance: r.balance };
+      } finally { inFlight.delete(r.job.id); }
+    } finally { running.delete(userId); }
+  }
+
+  // admin: voices from the Fish Audio library (own ones with self=true) to pick from
+  async function searchVoices({ q = '', language = '', self = false, page = 1 } = {}) {
+    if (!key) throw new Error('FISH_API_KEY is not set');
+    const u = new URL('https://api.fish.audio/model');
+    u.searchParams.set('page_size', '20'); u.searchParams.set('page_number', String(Math.max(1, Number(page) || 1)));
+    if (q) u.searchParams.set('title', String(q).slice(0, 80));
+    if (language) u.searchParams.set('language', String(language).slice(0, 8));
+    if (self) u.searchParams.set('self', 'true');
+    u.searchParams.set('sort_by', self ? 'created_at' : 'score');
+    const r = await fetchImpl(u.toString(), { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20000) });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(`fish ${r.status}: ${j?.message || 'error'}`);
+    return {
+      total: Number(j?.total) || 0,
+      items: (j?.items || []).map((m) => ({
+        id: m._id, title: m.title || '', description: String(m.description || '').slice(0, 200), languages: m.languages || [], tags: (m.tags || []).slice(0, 6),
+        cover: m.cover_image ? (String(m.cover_image).startsWith('http') ? m.cover_image : `https://public-platform.r2.fish.audio/${m.cover_image}`) : '',
+        sample: m.samples?.[0]?.audio || '', likes: Number(m.like_count) || 0, uses: Number(m.task_count) || 0,
+      })),
+    };
+  }
+  // admin "listen" button: a short sample in a voice, not billed to anybody (rate-limited by the same slots)
+  async function test(voiceId, text, speed = 1) {
+    if (!key) throw new Error('FISH_API_KEY is not set');
+    const clean = cleanText(text).slice(0, 300) || 'Salom! Bu ovoz namunasi.';
+    await slot();
+    try { return await fish(clean, voiceId, SPEEDS.includes(Number(speed)) ? Number(speed) : 1); } finally { release(); }
+  }
+
+  // the voice message in the customer's chat (bot reply and Mini App result): uploaded once, then known by its Telegram file_id
+  // A customer can forbid voice messages (Telegram Premium privacy: VOICE_MESSAGES_FORBIDDEN): then the same MP3 goes as an audio
+  // file, and as a plain document if even that is refused. Throws only when nothing could be delivered.
+  async function sendToChat(chatId, r, { caption = '', reply_markup, reply_to } = {}) {
+    if (!tg) return null;
+    const base = { chat_id: chatId, caption, parse_mode: 'HTML', ...(reply_markup ? { reply_markup } : {}),
+      ...(reply_to ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}) };
+    const file = { buffer: r.audio, filename: `ovoz-${r.job.id}.mp3` };
+    let m = null; let last;
+    for (const [method, field, extra] of [['sendVoice', 'voice', {}], ['sendAudio', 'audio', { title: `${r.voice?.name || 'Ovoz'} #${r.job.id}` }], ['sendDocument', 'document', {}]]) {
+      try { m = await tg.call(method, { ...base, ...extra }, { [field]: file }); break; } catch (e) { last = e; if (e.code === 403) break; }   // 403 = the bot is blocked: no point trying the others
+    }
+    if (!m) throw last || new Error('send failed');
+    const fid = m?.voice?.file_id || m?.audio?.file_id || m?.document?.file_id || null;
+    if (fid) await db.setTtsFile(r.job.id, fid).catch(() => {});
+    return m;
+  }
+  // the error codes of generate() -> customer text (t = the customer's i18n table)
+  function errorText(t, r) {
+    switch (r.error) {
+      case 'off': return t.e_tts_off;
+      case 'empty': return t.e_tts_empty;
+      case 'too_long': return t.e_tts_long(r.max);
+      case 'running': return t.e_tts_running;
+      case 'busy': return t.e_tts_busy;
+      case 'insufficient': return t.e_tts_low(r.cost ?? 0, r.balance ?? 0);
+      case 'no_voice': return t.e_tts_voice;
+      case 'price': return t.e_tts_price(r.cost ?? 0);
+      default: return t.e_tts_failed(r.refunded || 0);
+    }
+  }
+  return { sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+}

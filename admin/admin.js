@@ -39,6 +39,7 @@ const TITLES = {
   dash: ['Dashboard', "Do'kon holati bir qarashda"], users: ['Mijozlar', 'Qidiring, balans bering, plagin sovg\'a qiling'],
   orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], analytics: ['Analitika', "Mijozlar qayerga kirib, nimani bosib, qayerdan chiqib ketayotgani"], promos: ['Promokodlar', "Stars yoki so'm sovg'a qiluvchi kodlar"], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Plaginlar, dasturlar va AI obunalari: narx, zaxira va ko\'rinish'],
   broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', "To'lov usullari va karta rekvizitlari"], click: ['Click', "Avtomatik to'lov: holat, statistika, kabinet manzillari"], reseller: ['AI reseller', "Yetkazuvchidan avtomatik sotiladigan AI obunalari (+ustama)"], referral: ['Referal dasturi', "Do'st taklif qilganlarga Stars va majburiy kanallar"],
+  tts: ['Ovoz', "Matndan ovoz (Fish Audio): model, narxlar, ovozlar va statistika"],
 };
 let view = 'dash';
 const stAn = { days: 7 };
@@ -104,11 +105,15 @@ setTheme(localStorage.getItem('tp_theme') || 'dark');
 $('#theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
 
 // ---------- shell ----------
+// a Fish Audio cover that fails to load leaves the coloured initial behind it (inline onerror is blocked by the CSP)
+document.addEventListener('error', (e) => { if (e.target instanceof HTMLImageElement && e.target.closest('.tt-cv')) e.target.remove(); }, true);
 function showLogin() { $('#app').hidden = true; $('#login').hidden = false; $('#pw').value = ''; }
 async function enter() {
   $('#login').hidden = true; $('#app').hidden = false; await show(view); pollBadge();
   // uploads on Render's temporary disk vanish at the next deploy: say so loudly instead of letting products lose their files
   api('/settings').then((st) => { const d = $('#clickDot'); if (d) { d.hidden = !!st.click?.enabled; d.title = 'Click sozlanmagan'; } }).catch(() => {});
+  // the voice feature switched on but not working (no key / no voice): a dot on "Ovoz"
+  api('/tts?days=1').then((t) => { const d = $('#ttsDot'); if (d) { d.hidden = !(t.config.on && !t.enabled); d.title = 'Ovoz yoqilgan, lekin ishlamayapti'; } }).catch(() => {});
   api('/me').then((m) => { meInfo = m; updateKeyBars(); const w = $('#warnbar'); w.hidden = !m.ephemeral; if (m.ephemeral) w.innerHTML = `${ic('x')}<span><b>Fayllar vaqtinchalik diskda saqlanyapti.</b> Render qayta ishga tushganda yangi yuklangan video va ZIP fayllar yo'qoladi. Render → Environment bo'limida <code>R2_ACCOUNT_ID</code>, <code>R2_ACCESS_KEY_ID</code>, <code>R2_SECRET_ACCESS_KEY</code>, <code>R2_BUCKET_NAME</code> ni to'g'ri kiriting.</span>`; }).catch(() => {});
 }
 // STOCK_KEY: without it account / key stock is stored as plain text; with a wrong one the sealed items cannot be opened
@@ -150,7 +155,7 @@ new MutationObserver(() => labelTables($('#view'))).observe($('#view'), { childL
 $('#gs').addEventListener('keydown', (e) => { if (e.key === 'Enter') { st.users = { q: e.target.value.trim(), page: 1 }; show('users'); } });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !$('#app').hidden) { e.preventDefault(); $('#gs').focus(); }
-  if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) { document.body.classList.remove('nav-open'); return; } if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#drawer').hidden && $('#drawer').classList.contains('over')) return closeDrawer(); if (!$('#stockmodal').hidden) return void tryCloseStock(); if (!$('#pmodal').hidden) { $('#pmodal').hidden = true; return; } if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
+  if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) { document.body.classList.remove('nav-open'); return; } if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#drawer').hidden && $('#drawer').classList.contains('over')) return closeDrawer(); if (!$('#stockmodal').hidden) return void tryCloseStock(); if (!$('#pmodal').hidden) { $('#pmodal').hidden = true; ttStop(); return; } if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
 });
 async function pollBadge() {
   if ($('#app').hidden) return;
@@ -160,12 +165,12 @@ async function pollBadge() {
 setInterval(pollBadge, 45000);
 
 async function show(v) {
-  view = v;
+  view = v; ttStop();
   $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
   $('#title').textContent = TITLES[v][0]; $('#subtitle').textContent = TITLES[v][1];
   const el = $('#view');
   el.innerHTML = skeleton(110, 3);
-  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast, click: clickPage, referral, reseller: resellerPage }[v])(el); }
+  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast, click: clickPage, referral, reseller: resellerPage, tts: ttsPage }[v])(el); }
   catch (e) { if (e.message !== 'Sessiya tugadi') el.innerHTML = `<div class="card empty">${ic('x')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`; }
   el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
 }
@@ -1599,6 +1604,225 @@ async function referral(el) {
   referralCard($('#rfCard'), rd);
 }
 
+// ---------- text -> voice (Fish Audio): switch, model, prices, voices, statistics ----------
+const ttsSt = { days: 7, text: 'Salom! Bu ovoz namunasi.', speed: 1 };
+const TT_LANG = { uz: "O'zbekcha", en: 'English', ru: 'Русский' };
+const TT_MODEL = {
+  auto: ['Avtomatik (tavsiya)', "s3-pro ishlatiladi (eng sifatli, $15 / 1 mln bayt). Fish Audio hisobida kredit tugasa - o'zi bepul s3-pro-free ga o'tadi, mijoz kutib qolmaydi."],
+  's3-pro': ['Faqat s3-pro', "Pullik, eng sifatli: $15 / 1 mln bayt. Kredit tugasa ovoz yaratilmaydi va mijozning puli avtomatik qaytariladi."],
+  's3-pro-free': ['Faqat s3-pro-free', "Bepul ($0), Fish Audio'ning adolatli foydalanish (fair use) chegarasi bilan. Sinov va kichik hajm uchun."],
+};
+const TT_SRC = { bot: ['Bot', 'info'], app: ['Mini App', 'acc'], admin: ['Admin', ''] };
+const ttFirst = (s) => (clean(s).match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
+const ttHue = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+const ttCover = (v) => `<span class="tt-cv" style="background:linear-gradient(135deg,hsl(${ttHue(v.id)} 62% 52%),hsl(${(ttHue(v.id) + 50) % 360} 70% 38%))">${v.cover ? `<img src="${esc(v.cover)}" alt="" loading="lazy">` : ''}<b>${esc(ttFirst(v.name || v.title))}</b></span>`;
+// one player for the page: a new sample stops the previous one; leaving the page or closing the dialog stops it
+const ttPlay = { a: null, url: null, btn: null };
+function ttStop() {
+  if (ttPlay.a) { ttPlay.a.onended = ttPlay.a.onerror = null; ttPlay.a.pause(); }
+  if (ttPlay.url) URL.revokeObjectURL(ttPlay.url);
+  ttPlay.btn?.classList.remove('playing');
+  ttPlay.a = ttPlay.url = ttPlay.btn = null;
+}
+function ttStart(src, btn, blobUrl = null) {
+  ttStop();
+  const a = new Audio(src);
+  Object.assign(ttPlay, { a, url: blobUrl, btn });
+  btn?.classList.add('playing');
+  a.onended = () => { if (ttPlay.a === a) ttStop(); };
+  a.onerror = () => { if (ttPlay.a === a) { ttStop(); toast('Ovozni ijro etib bo\'lmadi', true); } };
+  a.play().catch(() => { if (ttPlay.a === a) ttStop(); });
+}
+// 🔊: Fish Audio reads the test text in this voice (not billed to anybody); the answer is MP3 bytes, not JSON
+async function ttTest(voice, btn) {
+  if (btn.classList.contains('playing')) return ttStop();
+  if (btn.classList.contains('busy')) return;
+  btn.classList.add('busy'); btn.disabled = true;
+  try {
+    const r = await fetch(`${BASE}/api/tts/test`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-admin': '1' }, body: JSON.stringify({ voice, text: ttsSt.text, speed: ttsSt.speed }) });
+    if (r.status === 401) { showLogin(); return; }
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || `Xato ${r.status}`); }
+    const u = URL.createObjectURL(await r.blob());
+    ttStart(u, btn, u);
+  } catch (e) { toast(e.message, true); } finally { btn.classList.remove('busy'); btn.disabled = false; }
+}
+const ttPlayBtn = (sample) => (sample ? `<button type="button" class="icon-btn sm tt-play" data-ttsample="${esc(sample)}" title="Namunani tinglash">${ic('play')}${ic('stop', 'st')}</button>` : '');
+const ttTestBtn = (id) => `<button type="button" class="icon-btn sm tt-play" data-tttest="${esc(id)}" title="Sinov matnini shu ovozda tinglash">${ic('volume')}${ic('stop', 'st')}</button>`;
+// what the numbers mean for a customer, live while typing
+function ttCalc(f) {
+  const free = Math.max(0, Number(f.free_daily.value) || 0), price = Math.max(0, Number(f.price.value) || 0), max = Math.max(0, Number(f.max.value) || 0);
+  const n = Math.min(1000, max || 1000), paid = Math.max(0, n - free);
+  return `${ic('spark')}<span>Misol: mijoz bugun ${fmt(n)} belgili matn yuboradi → ${fmt(Math.min(n, free))} belgi bepul${paid ? `, ${fmt(paid)} belgi uchun <b>${fmt(Math.ceil((paid * price) / 1000))} so'm</b>` : ' - <b>to\'lov yo\'q</b>'}. Fish Audio tannarxi shu ${fmt(paid)} belgiga ≈ $${((paid * 15) / 1e6).toFixed(3)} (lotin) / $${((paid * 30) / 1e6).toFixed(3)} (kirill).</span>`;
+}
+async function ttsPage(el, data) {
+  const d = data || await api(`/tts?days=${ttsSt.days}`);
+  const c = d.config, s = d.stats, vs = c.voices;
+  const why = [!d.keySet && "FISH_API_KEY yo'q", !c.on && "o'chirilgan", !vs.length && "ovoz qo'shilmagan"].filter(Boolean);
+  const dot = $('#ttsDot'); if (dot) { dot.hidden = !(c.on && !d.enabled); dot.title = 'Ovoz yoqilgan, lekin ishlamayapti'; }
+  el.innerHTML = `<div class="card tt-top">
+      <div class="card-h"><h3>${ic('mic')}Matndan ovoz · Fish Audio</h3>
+        <div class="tt-hr">${d.enabled ? '<span class="tag ok">Mijozlarga ochiq</span>' : `<span class="tag warn">Mijozlarga yopiq: ${esc(why.join(', '))}</span>`}
+          <label class="switch"><input type="checkbox" id="ttOn"${c.on ? ' checked' : ''}${d.keySet || c.on ? '' : ' disabled'}><i></i>${c.on ? 'Yoqilgan' : "O'chiq"}</label></div></div>
+      ${d.keySet ? '' : `<div class="dm-note warn tt-key">${ic('alert')}<span><b>FISH_API_KEY sozlanmagan.</b> Render → Environment → <code>FISH_API_KEY</code> = fish.audio API kaliti (fish.audio → API Keys). Saqlang - server qayta ishga tushadi, keyin shu yerda yoqing.</span></div>`}
+      ${d.keySet && !vs.length ? `<div class="dm-note warn tt-key">${ic('alert')}<span>Kamida bitta ovoz qo'shing - ovozsiz mijozlarga funksiya ko'rinmaydi.</span></div>` : ''}
+      <p class="muted tt-how">Mijoz botga yoki Mini App'ga matn yozadi → server Fish Audio orqali ovoz yaratadi → ovozli xabar bo'lib mijozga keladi. Har kuni bir qism belgilar bepul, qolgani so'm balansidan yechiladi; ovoz yaratilmasa pul avtomatik qaytadi. Adminlar bepul foydalanadi.</p>
+      <div class="tt-sh"><b>Statistika</b><div class="seg" id="ttDays">${[[1, '24 soat'], [7, '7 kun'], [30, '30 kun']].map(([v, l]) => `<button type="button" data-ttdays="${v}" class="${s.days === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="ck-stats tt-stats">
+        <div><b class="tnum">${fmt(s.ok)}</b><span>ovoz yaratildi</span></div>
+        <div><b class="tnum">${fmt(s.chars)}</b><span>belgi · ≈ $${((s.bytes * 15) / 1e6).toFixed(2)} Fish</span></div>
+        <div><b class="tnum">${fmt(s.revenue)}</b><span>so'm tushum</span></div>
+        <div><b class="tnum">${fmt(s.users)}</b><span>mijoz</span></div>
+        <div class="${s.failed ? 'bad' : ''}"><b class="tnum">${fmt(s.failed)}</b><span>xato (pul qaytgan)</span></div>
+      </div>
+    </div>
+    <div class="two tt-two">
+    <form class="card" id="ttForm" novalidate><div class="card-h"><h3>Model va narxlar</h3><span class="muted" style="font-size:12px">Fish: s3-pro $15 / 1 mln bayt</span></div>
+      <label class="field" style="margin-top:0"><span>Fish Audio modeli</span><select name="model">${Object.entries(TT_MODEL).map(([k, [l]]) => `<option value="${k}"${c.model === k ? ' selected' : ''}>${esc(l)} - ${k}</option>`).join('')}</select></label>
+      <p class="tt-hint" id="ttModelHint">${esc(TT_MODEL[c.model]?.[1] || '')}</p>
+      <div class="tt-grid">
+        <label class="field"><span>Kunlik bepul belgilar <em class="muted">(har mijozga, 0 = yo'q)</em></span><input name="free_daily" inputmode="numeric" value="${esc(c.freeDaily)}"></label>
+        <label class="field"><span>Narx: 1 000 belgi uchun, so'm</span><input name="price" inputmode="numeric" value="${esc(c.price)}"><small class="muted">Fish tannarxi / 1 000 belgi: ~$0.015 lotin · ~$0.03 kirill</small></label>
+        <label class="field"><span>Bir so'rovda ko'pi bilan <em class="muted">(50 - 5 000 belgi)</em></span><input name="max" inputmode="numeric" value="${esc(c.max)}"></label>
+      </div>
+      <div class="dm-note tt-calc" id="ttCalc"></div>
+      <p class="pm-err bad" id="ttErr" hidden></p>
+      <div class="row-act" style="margin-top:12px"><button class="btn primary">${ic('check')}Saqlash</button></div>
+    </form>
+    <div class="card"><div class="card-h"><h3>Ovozlar <span class="muted tnum">${vs.length} / 30</span></h3><button type="button" class="btn primary sm" id="ttAdd"${d.keySet ? '' : ' disabled title="Avval FISH_API_KEY"'}>${ic('plus')}Ovoz qo'shish</button></div>
+      <div class="tt-testbar"><label class="field"><span>Sinov matni <em class="muted">(${ic('volume')} shu matnni o'qiydi)</em></span><input id="ttText" maxlength="300" value="${esc(ttsSt.text)}"></label>
+        <label class="field"><span>Tezlik</span><select id="ttSpeed">${(d.speeds || [1]).map((x) => `<option value="${x}"${x === ttsSt.speed ? ' selected' : ''}>${x}×</option>`).join('')}</select></label></div>
+      <div class="tt-voices" id="ttVoices">${vs.length ? vs.map((v, i) => `<div class="tt-v${v.default ? ' def' : ''}">
+          ${ttCover(v)}
+          <div class="tt-vm"><input class="tt-name" data-vname="${i}" maxlength="40" value="${esc(v.name)}" aria-label="Nomi"><code class="tt-id" data-copy="${esc(v.id)}" title="Nusxalash">${esc(v.id)}</code></div>
+          <div class="tt-vx"><select class="tt-lang" data-vlang="${i}" aria-label="Til"><option value="">Til —</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}"${v.lang === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
+          <label class="tt-def" title="Ovoz tanlamagan mijozlarga shu ovoz"><input type="radio" name="ttDef" data-vdef="${i}"${v.default ? ' checked' : ''}><span>Asosiy</span></label>
+          <div class="tt-va">${ttPlayBtn(v.sample)}${ttTestBtn(v.id)}
+            <button type="button" class="icon-btn sm" data-vmove="${i}:-1" title="Yuqoriga"${i ? '' : ' disabled'}>${ic('up')}</button><button type="button" class="icon-btn sm" data-vmove="${i}:1" title="Pastga"${i < vs.length - 1 ? '' : ' disabled'}>${ic('down')}</button>
+            <button type="button" class="icon-btn sm tt-del" data-vdel="${i}" title="Olib tashlash">${ic('trash')}</button></div></div></div>`).join('')
+      : emptyState("Hali ovoz yo'q", "\"Ovoz qo'shish\" → o'zingizning ovozlaringiz yoki Fish Audio kutubxonasidan tanlang")}</div>
+      <p class="muted" style="font-size:12px;margin:10px 0 0">Tartib = mijozga ko'rinish tartibi. Nomi va tili mijozga ko'rinadi.</p>
+    </div></div>
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>So'nggi ovozlar</h3><span class="muted" style="font-size:12px">oxirgi 25 ta</span></div>
+      ${s.recent.length ? `<div class="tbl"><div class="tbl-scroll"><table class="tt-tbl"><thead><tr><th>Mijoz</th><th>Matn</th><th class="num">Belgi</th><th class="num">Narx</th><th>Ovoz</th><th>Holat</th><th>Vaqt</th></tr></thead><tbody>
+        ${s.recent.map((r) => { const src = TT_SRC[r.source] || [r.source || '-', '']; return `<tr><td><a href="#" data-open-user="${Number(r.user_id)}" class="tt-who">${who(r)}</a></td>
+          <td class="tt-txt" title="${esc(r.text)}">${esc(r.text)}</td><td class="num tnum">${fmt(r.chars)}</td>
+          <td class="num tnum">${Number(r.cost_uzs) ? `${fmt(r.cost_uzs)} so'm` : '<span class="ok">bepul</span>'}</td>
+          <td>${esc(r.voice_name || '-')} <span class="tag ${src[1]}">${esc(src[0])}</span></td>
+          <td>${r.status === 'ok' ? '<span class="tag ok">tayyor</span>' : r.status === 'failed' ? `<span class="tag bad" title="${esc(r.error || '')}">xato</span>` : '<span class="tag warn">jarayonda</span>'}</td>
+          <td class="muted" title="${esc(dt(r.created_at))}">${ago(r.created_at)}</td></tr>`; }).join('')}
+      </tbody></table></div></div>` : emptyState("Hali ovoz yaratilmagan", "Mijozlar matn yuborganda shu yerda ko'rinadi")}
+    </div>`;
+  const redraw = (x) => ttsPage(el, x);
+  const save = async (voices, msg) => { const r = await act(() => api(`/tts/voices?days=${ttsSt.days}`, { voices }), msg); redraw(r || d); return r; };
+  const list = () => vs.map((v) => ({ ...v }));
+  $('#ttOn').addEventListener('change', async (e) => { const r = await act(() => api(`/tts/settings?days=${ttsSt.days}`, { on: e.target.checked }), e.target.checked ? 'Yoqildi' : "O'chirildi"); if (r) redraw(r); else e.target.checked = !e.target.checked; });
+  el.querySelectorAll('[data-ttdays]').forEach((b) => b.addEventListener('click', () => { ttsSt.days = Number(b.dataset.ttdays); ttsPage(el).catch((e2) => toast(e2.message, true)); }));
+  const f = $('#ttForm');
+  const calc = () => { $('#ttCalc').innerHTML = ttCalc(f); };
+  f.addEventListener('input', (e) => { if (e.target.name === 'model') $('#ttModelHint').textContent = TT_MODEL[e.target.value]?.[1] || ''; calc(); });
+  f.model.addEventListener('change', () => { $('#ttModelHint').textContent = TT_MODEL[f.model.value]?.[1] || ''; });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const err = $('#ttErr'); err.hidden = true; $$('.invalid', f).forEach((x) => x.classList.remove('invalid'));
+    try { const r = await api(`/tts/settings?days=${ttsSt.days}`, { model: f.model.value, free_daily: f.free_daily.value.trim(), price: f.price.value.trim(), max: f.max.value.trim() }); toast('Saqlandi'); redraw(r); }
+    catch (e2) { if (e2.message === 'Sessiya tugadi') return; err.textContent = e2.message; err.hidden = false; if (e2.field && f[e2.field]) { f[e2.field].classList.add('invalid'); f[e2.field].focus(); } }
+  });
+  calc();
+  $('#ttText').addEventListener('input', (e) => { ttsSt.text = e.target.value; });
+  $('#ttSpeed').addEventListener('change', (e) => { ttsSt.speed = Number(e.target.value) || 1; });
+  $('#ttAdd').addEventListener('click', () => ttAddDialog(d, redraw));
+  const box = $('#ttVoices');
+  box.addEventListener('change', (e) => {
+    const t = e.target; const next = list();
+    if (t.dataset.vname !== undefined) { const nm = t.value.trim(); if (!nm) { t.value = vs[t.dataset.vname].name; return toast('Nomi bo\'sh bo\'lmasin', true); } if (nm === vs[t.dataset.vname].name) return; next[t.dataset.vname].name = nm; return void save(next, 'Nomi saqlandi'); }
+    if (t.dataset.vlang !== undefined) { next[t.dataset.vlang].lang = t.value; return void save(next, 'Til saqlandi'); }
+    if (t.dataset.vdef !== undefined) { next.forEach((v, i) => { v.default = i === Number(t.dataset.vdef); }); return void save(next, 'Asosiy ovoz tanlandi'); }
+  });
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.dataset.vname !== undefined) { e.preventDefault(); e.target.blur(); } });
+  box.addEventListener('click', async (e) => {
+    const t = e.target; let x;
+    if ((x = t.closest('[data-ttsample]'))) return x.classList.contains('playing') ? ttStop() : ttStart(x.dataset.ttsample, x);
+    if ((x = t.closest('[data-tttest]'))) return ttTest(x.dataset.tttest, x);
+    if ((x = t.closest('[data-vmove]'))) { const [i, dir] = x.dataset.vmove.split(':').map(Number); const next = list(); const j = i + dir; if (j < 0 || j >= next.length) return; [next[i], next[j]] = [next[j], next[i]]; return void save(next); }
+    if ((x = t.closest('[data-vdel]'))) {
+      const v = vs[Number(x.dataset.vdel)];
+      if (!(await confirmDlg('Ovozni olib tashlash', `"${v.name}" ro'yxatdan olib tashlanadi. Uni tanlagan mijozlarga asosiy ovoz ishlatiladi.`, 'Olib tashlash', true))) return;
+      return void save(list().filter((y) => y.id !== v.id), 'Olib tashlandi');
+    }
+  });
+}
+// add a voice: own voices (self=1), the Fish Audio library (search + language), or a model ID pasted from fish.audio
+function ttAddDialog(d0, onSaved) {
+  let cur = d0;
+  const st = { tab: cur.config.voices.length ? 'lib' : 'self', q: '', lang: '', page: 1, seq: 0 };
+  const has = (id) => cur.config.voices.some((v) => v.id === id);
+  const langOf = (ls) => (ls || []).find((l) => TT_LANG[l]) || '';
+  $('#pmcard').innerHTML = `<div class="tt-dlg"><div class="card-h" style="margin-bottom:10px"><h3>${ic('mic')}Ovoz qo'shish</h3><button type="button" class="icon-btn sm" data-pm-close>${ic('x')}</button></div>
+    <div class="seg tt-tabs"><button type="button" data-tttab="self">Mening ovozlarim</button><button type="button" data-tttab="lib">Kutubxona</button></div>
+    <form class="tt-search" id="ttSearch"><label class="gsearch">${ic('search')}<input name="q" placeholder="Ovoz nomi… (masalan: uzbek, narrator)" autocomplete="off"></label>
+      <select name="language" aria-label="Til"><option value="">Barcha tillar</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><button class="btn">${ic('search')}Qidirish</button></form>
+    <div class="tt-res" id="ttRes"></div>
+    <div class="tt-pg" id="ttPg"></div>
+    <form class="tt-byid" id="ttById"><b>ID bo'yicha qo'shish</b><span class="muted">fish.audio'da ovoz sahifasi manzilidagi ID (masalan …/m/<code>7f92f8afb8ec43bf81429cc1c9199cb1</code>)</span>
+      <div class="tt-byid-r"><input name="id" placeholder="Ovoz ID" maxlength="64" autocomplete="off"><input name="name" placeholder="Nomi (mijozga ko'rinadi)" maxlength="40"><select name="lang" aria-label="Til"><option value="">Til —</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><button class="btn primary">${ic('plus')}Qo'shish</button></div></form>
+    <div class="dlg-act" style="margin-top:12px;display:flex;justify-content:flex-end"><button type="button" class="btn" data-pm-close>Yopish</button></div></div>`;
+  $('#pmcard').classList.add('tt-wide');
+  $('#pmodal').hidden = false;
+  const res = $('#ttRes'), pg = $('#ttPg'), sf = $('#ttSearch');
+  const add = async (v, btn) => {
+    if (has(v.id)) return toast("Bu ovoz ro'yxatda bor", true);
+    if (cur.config.voices.length >= 30) return toast("Ko'pi bilan 30 ta ovoz", true);
+    if (btn) btn.disabled = true;
+    const r = await act(() => api(`/tts/voices?days=${ttsSt.days}`, { voices: [...cur.config.voices, v] }), `"${v.name}" qo'shildi`);
+    if (!r) { if (btn) btn.disabled = false; return false; }
+    cur = r; onSaved(r);
+    if (btn) { btn.innerHTML = `${ic('check')}Qo'shilgan`; btn.classList.remove('primary'); }
+    return true;
+  };
+  const card = (m) => `<div class="tt-item">${ttCover(m)}
+      <div class="tt-im"><b title="${esc(m.title)}">${esc(m.title || 'Nomsiz')}</b>
+        <div class="tt-il">${(m.languages || []).slice(0, 4).map((l) => `<span class="tag${TT_LANG[l] ? ' acc' : ''}">${esc(l)}</span>`).join('')}<span class="muted">♥ ${compact(m.likes)} · ${compact(m.uses)} marta</span></div>
+        ${m.description ? `<small class="muted">${esc(m.description)}</small>` : ''}</div>
+      <div class="tt-ia">${ttPlayBtn(m.sample)}${has(m.id) ? `<button type="button" class="btn sm" disabled>${ic('check')}Qo'shilgan</button>` : `<button type="button" class="btn sm primary" data-ttpick="${esc(m.id)}">${ic('plus')}Qo'shish</button>`}</div></div>`;
+  let items = [];
+  const load = async () => {
+    const my = ++st.seq;
+    $$('[data-tttab]').forEach((b) => b.classList.toggle('on', b.dataset.tttab === st.tab));
+    sf.language.hidden = st.tab === 'self';
+    res.innerHTML = skeleton(64, 3); pg.innerHTML = '';
+    const qs = new URLSearchParams({ q: st.q, page: String(st.page), ...(st.tab === 'self' ? { self: '1' } : { language: st.lang }) });
+    let r;
+    try { r = await api(`/tts/search?${qs}`); } catch (e) { if (my === st.seq) res.innerHTML = `<div class="dm-note warn">${ic('alert')}<span>${esc(e.message)}</span></div>`; return; }
+    if (my !== st.seq) return;
+    items = r.items || [];
+    res.innerHTML = items.length ? items.map(card).join('') : emptyState(st.tab === 'self' ? "Sizda hali o'z ovozingiz yo'q" : 'Hech narsa topilmadi', st.tab === 'self' ? "fish.audio'da ovozingizni yarating (klon) yoki Kutubxonadan tanlang" : "Boshqa so'z yoki tilni sinab ko'ring");
+    const pages = Math.max(1, Math.ceil((r.total || 0) / 20));
+    pg.innerHTML = pages > 1 ? `<button type="button" class="btn sm" data-ttpage="-1"${st.page > 1 ? '' : ' disabled'}>‹ Oldingi</button><span class="muted tnum">${st.page} / ${fmt(pages)} · ${fmt(r.total)} ta</span><button type="button" class="btn sm" data-ttpage="1"${st.page < pages ? '' : ' disabled'}>Keyingi ›</button>` : '';
+  };
+  $('#pmcard').querySelector('.tt-dlg').addEventListener('click', (e) => {
+    const t = e.target; let x;
+    if ((x = t.closest('[data-tttab]'))) { st.tab = x.dataset.tttab; st.page = 1; return void load(); }
+    if ((x = t.closest('[data-ttpage]'))) { st.page = Math.max(1, st.page + Number(x.dataset.ttpage)); return void load(); }
+    if ((x = t.closest('[data-ttsample]'))) return x.classList.contains('playing') ? ttStop() : ttStart(x.dataset.ttsample, x);
+    if ((x = t.closest('[data-ttpick]'))) {
+      const m = items.find((y) => y.id === x.dataset.ttpick); if (!m) return;
+      return void add({ id: m.id, name: [...(clean(m.title).trim() || 'Ovoz')].slice(0, 40).join('').trim(), lang: langOf(m.languages), default: false, sample: m.sample || '', cover: m.cover || '' }, x);
+    }
+  });
+  sf.addEventListener('submit', (e) => { e.preventDefault(); e.stopPropagation(); st.q = sf.q.value.trim(); st.lang = sf.language.value; st.page = 1; load(); });
+  sf.language.addEventListener('change', () => { st.lang = sf.language.value; st.page = 1; load(); });
+  const bf = $('#ttById');
+  bf.addEventListener('submit', async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const id = bf.id.value.trim().replace(/^.*\/m\//, '').replace(/[/?#].*$/, ''); const name = bf.name.value.trim();
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(id)) { bf.id.classList.add('invalid'); return toast("ID noto'g'ri (8-64 ta harf / raqam)", true); }
+    if (!name) { bf.name.classList.add('invalid'); bf.name.focus(); return toast('Nomini kiriting', true); }
+    bf.id.classList.remove('invalid'); bf.name.classList.remove('invalid');
+    if (await add({ id, name, lang: bf.lang.value, default: false }, null)) bf.reset();
+  });
+  load();
+}
+
 // ---------- referral program: Stars per friend + the channels a friend must join ----------
 const RF_KIND = { telegram: ['✈️', 'Telegram kanal'], youtube: ['▶️', 'YouTube'], instagram: ['📸', 'Instagram'], other: ['🔗', 'Boshqa havola'] };
 const RF_MAX = 10;
@@ -1933,7 +2157,7 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-promo-edit]'))) return openPromo(Number(x.dataset.promoEdit));
   if ((x = t.closest('[data-promo-users]'))) return void act(() => openPromoUsers(Number(x.dataset.promoUsers)));
   if (t.closest('[data-pm-rand]')) { $('#promoform').code.value = randCode(); return; }
-  if (t.closest('[data-pm-close]') || t.id === 'pmodal') { $('#pmodal').hidden = true; return; }
+  if (t.closest('[data-pm-close]') || t.id === 'pmodal') { $('#pmodal').hidden = true; ttStop(); return; }
   if ((x = t.closest('[data-i18n]'))) { i18nDialog(x.dataset.i18n).catch((e) => toast(e.message, true)); return; }
   if ((x = t.closest('[data-pm-del]'))) {
     const p = promoCache.find((q) => q.id === Number(x.dataset.pmDel));

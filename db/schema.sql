@@ -314,6 +314,33 @@ CREATE TABLE IF NOT EXISTS product_i18n (
   PRIMARY KEY (product_id, lang)
 );
 
+-- text-to-speech (src/tts.mjs, Fish Audio): one row per generation. free_chars = part covered by the daily free allowance,
+-- cost_uzs = what was taken from the so'm balance (given back if the generation fails). The audio itself lives in Telegram (file_id).
+CREATE TABLE IF NOT EXISTS tts_jobs (
+  id          BIGSERIAL PRIMARY KEY,
+  user_id     BIGINT NOT NULL REFERENCES users(telegram_id),
+  source      TEXT NOT NULL DEFAULT 'bot' CHECK (source IN ('bot','app','admin')),
+  text        TEXT NOT NULL,
+  chars       INTEGER NOT NULL,
+  free_chars  INTEGER NOT NULL DEFAULT 0,
+  cost_uzs    BIGINT NOT NULL DEFAULT 0,
+  voice_id    TEXT NOT NULL,
+  voice_name  TEXT NOT NULL DEFAULT '',
+  speed       REAL NOT NULL DEFAULT 1,
+  model       TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','ok','failed')),
+  file_id     TEXT,
+  size_bytes  INTEGER,
+  duration    REAL,
+  error       TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  done_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS tts_jobs_user_idx ON tts_jobs (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS tts_jobs_created_idx ON tts_jobs (created_at);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_voice TEXT;                      -- the customer's chosen voice (Fish Audio model id)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_speed REAL NOT NULL DEFAULT 1;   -- 0.75 .. 1.5
+
 -- ============ SETTINGS / FILE CACHE ============
 CREATE TABLE IF NOT EXISTS settings   (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_cache (k TEXT PRIMARY KEY, file_id TEXT NOT NULL);

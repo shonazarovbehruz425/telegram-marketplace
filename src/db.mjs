@@ -334,6 +334,30 @@ export async function createDb(conn, opts = {}) {
       updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
       PRIMARY KEY (product_id, lang)
     )`);
+    await query(`CREATE TABLE IF NOT EXISTS tts_jobs (
+  id          BIGSERIAL PRIMARY KEY,
+  user_id     BIGINT NOT NULL REFERENCES users(telegram_id),
+  source      TEXT NOT NULL DEFAULT 'bot' CHECK (source IN ('bot','app','admin')),
+  text        TEXT NOT NULL,
+  chars       INTEGER NOT NULL,
+  free_chars  INTEGER NOT NULL DEFAULT 0,
+  cost_uzs    BIGINT NOT NULL DEFAULT 0,
+  voice_id    TEXT NOT NULL,
+  voice_name  TEXT NOT NULL DEFAULT '',
+  speed       REAL NOT NULL DEFAULT 1,
+  model       TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','ok','failed')),
+  file_id     TEXT,
+  size_bytes  INTEGER,
+  duration    REAL,
+  error       TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  done_at     TIMESTAMPTZ
+)`);
+    await query('CREATE INDEX IF NOT EXISTS tts_jobs_user_idx ON tts_jobs (user_id, created_at DESC)');
+    await query('CREATE INDEX IF NOT EXISTS tts_jobs_created_idx ON tts_jobs (created_at)');
+    await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_voice TEXT');
+    await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_speed REAL NOT NULL DEFAULT 1');
     await query(`INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING`);
     await query(`CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
@@ -1299,6 +1323,75 @@ export async function createDb(conn, opts = {}) {
     // product id -> people who opened it
     async productViewCounts() {
       return new Map((await query('SELECT product_id, count(*) AS n FROM product_views GROUP BY product_id')).map((r) => [r.product_id, Number(r.n)]));
+    },
+    // ---------- text-to-speech (src/tts.mjs) ----------
+    // Reserve one generation: under a lock on the customer's row, take what is left of today's free allowance, charge the rest from
+    // the so'm balance and record a 'pending' job. -> { job, cost, freeChars, balance } | { error: 'insufficient', cost, balance } | { error: 'user' }
+    async ttsReserve(userId, { text, chars, voiceId, voiceName = '', speed = 1, model = '', source = 'bot', freeDaily = 0, price = 0, dayStart, exempt = false, maxCost = null }) {
+      try {
+        return await tx(async (q) => {
+          const u = (await q('SELECT balance_uzs FROM users WHERE telegram_id = $1 FOR UPDATE', [userId]))[0];
+          if (!u) return { error: 'user' };
+          const used = Number((await q(`SELECT COALESCE(sum(free_chars), 0) AS n FROM tts_jobs WHERE user_id = $1 AND status <> 'failed' AND created_at >= $2`, [userId, dayStart]))[0].n);
+          const freeChars = exempt ? chars : Math.max(0, Math.min(chars, freeDaily - used));
+          const cost = exempt ? 0 : Math.ceil(((chars - freeChars) * price) / 1000);
+          let balance = Number(u.balance_uzs);
+          if (maxCost !== null && maxCost !== undefined && Number.isFinite(Number(maxCost)) && cost > Number(maxCost)) return { error: 'price', cost, balance };
+          if (cost > balance) return { error: 'insufficient', cost, balance };
+          const job = (await q(`INSERT INTO tts_jobs (user_id, source, text, chars, free_chars, cost_uzs, voice_id, voice_name, speed, model)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [userId, source, text, chars, freeChars, cost, voiceId, voiceName, speed, model]))[0];
+          if (cost > 0) balance = Number((await q(`SELECT credit_balance($1, $2, 'purchase', NULL, $3) AS b`, [userId, -cost, `Ovoz #${job.id}: ${chars} belgi`]))[0].b);
+          return { job, cost, freeChars, balance };
+        });
+      } catch (e) { if (e.code === 'P0001') return { error: 'insufficient', cost: null, balance: null }; throw e; }
+    },
+    async ttsDone(id, { fileId = null, sizeBytes = null, duration = null, model = null } = {}) {
+      return (await query(`UPDATE tts_jobs SET status = 'ok', file_id = COALESCE($2, file_id), size_bytes = $3, duration = $4, model = COALESCE($5, model), done_at = now()
+        WHERE id = $1 AND status = 'pending' RETURNING *`, [id, fileId, sizeBytes, duration, model]))[0] || null;
+    },
+    setTtsFile: (id, fileId) => query('UPDATE tts_jobs SET file_id = $2 WHERE id = $1', [id, fileId]),
+    // a failed generation: the free characters count again and the money goes back (once: only a 'pending' job is failed)
+    async ttsFail(id, error) {
+      return tx(async (q) => {
+        const j = (await q(`UPDATE tts_jobs SET status = 'failed', error = $2, done_at = now() WHERE id = $1 AND status = 'pending' RETURNING *`, [id, String(error || '').slice(0, 300)]))[0];
+        if (!j) return null;
+        let balance = null;
+        if (Number(j.cost_uzs) > 0) balance = Number((await q(`SELECT credit_balance($1, $2, 'refund', NULL, $3) AS b`, [j.user_id, Number(j.cost_uzs), `Ovoz #${j.id} qaytarildi`]))[0].b);
+        return { job: j, refunded: Number(j.cost_uzs), balance };
+      });
+    },
+    // made but could not be delivered anywhere (bot chat only): treated as failed, money + free characters back
+    async ttsUndeliverable(id, error) {
+      await query(`UPDATE tts_jobs SET status = 'pending' WHERE id = $1 AND status = 'ok'`, [id]);
+      return api.ttsFail(id, error);
+    },
+    // jobs left 'pending' by a restart: failed + refunded
+    async ttsFailStale(minutes = 10, alive = []) {   // alive: jobs this process is still working on (queued behind busy Fish slots)
+      const keep = new Set(alive.map(Number));
+      const ids = (await query(`SELECT id FROM tts_jobs WHERE status = 'pending' AND created_at < now() - ($1 || ' minutes')::interval`, [String(minutes)])).map((r) => r.id).filter((id) => !keep.has(Number(id)));
+      for (const id of ids) await api.ttsFail(id, 'interrupted');
+      return ids.length;
+    },
+    ttsGet: async (id) => (await query('SELECT * FROM tts_jobs WHERE id = $1', [id]))[0] || null,
+    async ttsFreeUsed(userId, dayStart) {
+      return Number((await query(`SELECT COALESCE(sum(free_chars), 0) AS n FROM tts_jobs WHERE user_id = $1 AND status <> 'failed' AND created_at >= $2`, [userId, dayStart]))[0].n);
+    },
+    ttsHistory: (userId, n = 12) => query(`SELECT id, source, text, chars, free_chars, cost_uzs, voice_id, voice_name, speed, status, duration, extract(epoch from created_at)::bigint AS created_at
+      FROM tts_jobs WHERE user_id = $1 AND status = 'ok' ORDER BY id DESC LIMIT $2`, [userId, n]),
+    async setTtsPrefs(userId, { voice, speed } = {}) {
+      await query('UPDATE users SET tts_voice = COALESCE($2, tts_voice), tts_speed = COALESCE($3, tts_speed) WHERE telegram_id = $1', [userId, voice ?? null, speed ?? null]);
+    },
+    getTtsPrefs: async (userId) => (await query('SELECT tts_voice, tts_speed FROM users WHERE telegram_id = $1', [userId]))[0] || null,
+    // admin: totals for a period + the latest jobs
+    async ttsStats(days = 7) {
+      const since = new Date(Date.now() - days * 86400e3).toISOString();
+      const r = (await query(`SELECT count(*) FILTER (WHERE status = 'ok') AS ok, count(*) FILTER (WHERE status = 'failed') AS failed,
+        COALESCE(sum(chars) FILTER (WHERE status = 'ok'), 0) AS chars, COALESCE(sum(octet_length(text)) FILTER (WHERE status = 'ok'), 0) AS bytes,
+        COALESCE(sum(cost_uzs) FILTER (WHERE status = 'ok'), 0) AS revenue, count(DISTINCT user_id) FILTER (WHERE status = 'ok') AS users
+        FROM tts_jobs WHERE created_at >= $1`, [since]))[0];
+      const recent = await query(`SELECT j.id, j.user_id, u.first_name, u.username, j.source, left(j.text, 120) AS text, j.chars, j.cost_uzs, j.voice_name, j.status, j.error,
+        extract(epoch from j.created_at)::bigint AS created_at FROM tts_jobs j LEFT JOIN users u ON u.telegram_id = j.user_id ORDER BY j.id DESC LIMIT 25`);
+      return { days, ok: Number(r.ok), failed: Number(r.failed), chars: Number(r.chars), bytes: Number(r.bytes), revenue: Number(r.revenue), users: Number(r.users), recent };
     },
     // ---- product texts in three languages ----
     i18nAll: () => query('SELECT product_id, lang, tagline, description, features, src_hash, src_lang, manual FROM product_i18n'),

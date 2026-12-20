@@ -1,0 +1,310 @@
+// Admin panel "Ovoz" page (text -> voice, Fish Audio): auth, settings validation + persistence, voice list validation,
+// library search mapping, the listen button (MP3 bytes, one at a time), statistics. Usage: node scripts/test-tts-admin.mjs
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { connect } from '../src/pgconn.mjs';
+import { createDb } from '../src/db.mjs';
+import { createCore } from '../src/core.mjs';
+import { createBot } from '../src/bot.mjs';
+import { createHttp } from '../src/http.mjs';
+import { createAdmin } from '../src/admin.mjs';
+import { createStorage } from '../src/storage.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+let n = 0; const ok = (m) => console.log('ok', ++n, m);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- fake Fish Audio ----------
+const fish = { tts: [], models: [], fail: 0, searchFail: false, delay: 0 };
+const ttsFetch = async (url, opts = {}) => {
+  const u = new URL(url);
+  if (u.hostname === 'api.fish.audio' && u.pathname === '/v1/tts') {
+    const body = JSON.parse(opts.body);
+    fish.tts.push({ ...body, model: opts.headers.model });
+    if (fish.delay) await sleep(fish.delay);
+    if (fish.fail) return new Response(JSON.stringify({ status: fish.fail, message: 'reference not found' }), { status: fish.fail });
+    return new Response(Buffer.alloc(4000, 7), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+  }
+  if (u.hostname === 'api.fish.audio' && u.pathname === '/model') {
+    fish.models.push(Object.fromEntries(u.searchParams));
+    if (fish.searchFail) return new Response(JSON.stringify({ message: 'Unauthorized' }), { status: 401 });
+    return new Response(JSON.stringify({ total: 41, items: [
+      { _id: 'abcdef0123456789abcdef0123456789', title: 'Uzbek Narrator', description: 'calm male voice', languages: ['uz', 'ru'], tags: ['male', 'calm'], cover_image: 'coverimage/abc', samples: [{ audio: 'https://platform.r2.fish.audio/task/s1.mp3' }], like_count: 12, task_count: 3400 },
+      { _id: 'fedcba9876543210fedcba9876543210', title: 'Anna', languages: ['en'], cover_image: 'https://cdn.example/x.png', like_count: '5', task_count: null },
+    ] }), { status: 200 });
+  }
+  return new Response('nf', { status: 404 });
+};
+
+async function boot(env) {
+  const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
+  const db = await createDb(conn, { stockKey: 'tts-admin-test-stock-key-0123456789' });
+  const storage = createStorage({ r2: null, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mkt-ttsa-')) });
+  const tg = { token: '1:test', call: async (method) => (method === 'getMe' ? { id: 1, username: 'testbot' } : method === 'sendVoice' ? { message_id: 5, voice: { file_id: 'VOICE-1' } } : { message_id: 1 }) };
+  const core = createCore({ db, tg, env, root, storage, ttsFetch }); await core.init();
+  const bot = createBot({ db, tg, core, env }); await bot.init();
+  const admin = createAdmin({ db, core, tg, env, root });
+  const server = createHttp({ db, core, bot, env, root, admin });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const lr = await fetch(url + '/telegram-plugin/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ login: env.ADMIN_LOGIN, password: env.ADMIN_PASSWORD }) });
+  const cookie = lr.headers.get('set-cookie').split(';')[0];
+  const A = async (p, body, extra = {}) => {
+    const r = await fetch(url + '/telegram-plugin/api' + p, { method: body === undefined ? 'GET' : 'POST', headers: { cookie, ...(body === undefined ? {} : { 'content-type': 'application/json', 'x-admin': '1' }), ...extra }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const type = r.headers.get('content-type') || '';
+    return { status: r.status, type, headers: r.headers, body: type.startsWith('application/json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
+  };
+  return { db, core, server, url, cookie, A };
+}
+
+const ENV = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', PUBLIC_URL: 'https://shop.example.test', FISH_API_KEY: 'fish-test-key' };
+const { db, core, server, url, cookie, A } = await boot(ENV);
+
+// ---------- auth + CSRF ----------
+{
+  let r = await fetch(url + '/telegram-plugin/api/tts');
+  assert.equal(r.status, 401, 'no session -> 401');
+  for (const p of ['/tts/settings', '/tts/voices', '/tts/test']) {
+    r = await fetch(url + '/telegram-plugin/api' + p, { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin': '1' }, body: '{}' });
+    assert.equal(r.status, 401, `${p}: no session -> 401`);
+    r = await fetch(url + '/telegram-plugin/api' + p, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ on: true, voices: [] }) });
+    assert.equal(r.status, 403, `${p}: session but no x-admin header -> 403 (csrf)`);
+  }
+  assert.equal(db.getSetting('tts_on'), null, 'nothing stored by the rejected requests');
+  r = await fetch(url + '/telegram-plugin/api/tts/search?q=x');
+  assert.equal(r.status, 401);
+  const page = await fetch(url + '/telegram-plugin/');
+  const csp = page.headers.get('content-security-policy');
+  assert.match(csp, /img-src [^;]*https:\/\/\*\.fish\.audio/, 'Fish Audio covers may load');
+  assert.match(csp, /media-src [^;]*https:\/\/\*\.fish\.audio/, 'Fish Audio samples may play');
+  assert.match(csp, /script-src 'self';/, 'scripts are still same-origin only');
+  ok('auth: 401 without the session cookie, 403 without x-admin on POST; CSP lets Fish Audio covers / samples in');
+}
+
+// ---------- overview shape ----------
+{
+  const r = await A('/tts');
+  assert.equal(r.status, 200);
+  const d = r.body;
+  assert.equal(d.keySet, true); assert.equal(d.enabled, false);
+  assert.deepEqual(Object.keys(d.config).sort(), ['freeDaily', 'keySet', 'max', 'model', 'on', 'price', 'voices'].sort());
+  assert.deepEqual(d.config, { on: false, keySet: true, model: 'auto', freeDaily: 500, price: 1000, max: 1500, voices: [] }, 'defaults');
+  assert.deepEqual(d.speeds, [0.75, 0.9, 1, 1.15, 1.3, 1.5]);
+  for (const k of ['days', 'ok', 'failed', 'chars', 'bytes', 'revenue', 'users']) assert.equal(typeof d.stats[k], 'number', `stats.${k}`);
+  assert.ok(Array.isArray(d.stats.recent));
+  assert.equal(d.stats.days, 7, 'default window = 7 days');
+  assert.equal((await A('/tts?days=1')).body.stats.days, 1);
+  assert.equal((await A('/tts?days=30')).body.stats.days, 30);
+  assert.equal((await A('/tts?days=999')).body.stats.days, 7, 'unknown window -> 7');
+  assert.equal((await A('/tts?days=abc')).body.stats.days, 7);
+  ok('GET /tts: config + keySet + speeds + stats for 1 / 7 / 30 days');
+}
+
+// ---------- settings ----------
+{
+  const bad = [
+    [{ model: 's2' }, 'model'], [{ model: '' }, 'model'], [{ model: null }, 'model'],
+    [{ free_daily: -1 }, 'free_daily'], [{ free_daily: 100001 }, 'free_daily'], [{ free_daily: 'abc' }, 'free_daily'], [{ free_daily: 1.5 }, 'free_daily'], [{ free_daily: '' }, 'free_daily'],
+    [{ price: -5 }, 'price'], [{ price: 1000001 }, 'price'], [{ price: '1e9' }, 'price'],
+    [{ max: 49 }, 'max'], [{ max: 5001 }, 'max'], [{ max: '' }, 'max'],
+  ];
+  for (const [b, field] of bad) {
+    const r = await A('/tts/settings', b);
+    assert.equal(r.status, 400, `rejected: ${JSON.stringify(b)}`);
+    assert.equal(r.body.field, field); assert.ok(r.body.error);
+  }
+  // one bad field -> nothing of the request is stored
+  let r = await A('/tts/settings', { model: 's3-pro', free_daily: 10, price: 2000, max: 1 });
+  assert.equal(r.status, 400); assert.equal(r.body.field, 'max');
+  assert.equal(db.getSetting('tts_model'), null); assert.equal(db.getSetting('tts_free_daily'), null); assert.equal(db.getSetting('tts_price'), null);
+  // bounds are inclusive; numeric strings from the form are fine
+  r = await A('/tts/settings', { model: 's3-pro-free', free_daily: '0', price: '0', max: '50' });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.body.config.model, r.body.config.freeDaily, r.body.config.price, r.body.config.max], ['s3-pro-free', 0, 0, 50]);
+  r = await A('/tts/settings?days=30', { model: 's3-pro', free_daily: 100000, price: 1000000, max: 5000 });
+  assert.equal(r.status, 200); assert.equal(r.body.stats.days, 30, 'the answer keeps the chosen statistics window');
+  assert.deepEqual([db.getSetting('tts_model'), db.getSetting('tts_free_daily'), db.getSetting('tts_price'), db.getSetting('tts_max')], ['s3-pro', '100000', '1000000', '5000']);
+  r = await A('/tts/settings', { model: 'auto', free_daily: 300, price: 1200, max: 1000 });
+  assert.deepEqual(core.tts.config(), { ...core.tts.config(), model: 'auto', freeDaily: 300, price: 1200, max: 1000 }, 'customers get the saved values');
+  // partial update: only what is sent changes
+  r = await A('/tts/settings', { price: 900 });
+  assert.equal(r.status, 200); assert.deepEqual([r.body.config.price, r.body.config.freeDaily, r.body.config.max, r.body.config.model], [900, 300, 1000, 'auto']);
+  // on / off
+  r = await A('/tts/settings', { on: true });
+  assert.equal(r.status, 200); assert.equal(r.body.config.on, true); assert.equal(db.getSetting('tts_on'), '1');
+  assert.equal(r.body.enabled, false, 'switched on but no voice yet -> not open to customers');
+  r = await A('/tts/settings', { on: false });
+  assert.equal(r.body.config.on, false); assert.equal(db.getSetting('tts_on'), '0');
+  ok('POST /tts/settings: model / free_daily / price / max validated (all-or-nothing), persisted, partial updates, on/off');
+}
+
+// ---------- voices ----------
+const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba9876543210', V3 = 'my_voice-0001';
+{
+  const bad = [
+    [{ voices: 'x' }, /noto'g'ri/], [{}, /noto'g'ri/],
+    [{ voices: [{ id: 'short', name: 'A' }] }, /ID/], [{ voices: [{ id: 'has space 12345', name: 'A' }] }, /ID/], [{ voices: [{ id: 'x'.repeat(65), name: 'A' }] }, /ID/],
+    [{ voices: [{ id: '../../etc/pass', name: 'A' }] }, /ID/], [{ voices: [{ name: 'A' }] }, /ID/],
+    [{ voices: [{ id: V1, name: '' }] }, /nomi/], [{ voices: [{ id: V1, name: '   ' }] }, /nomi/], [{ voices: [{ id: V1, name: 'x'.repeat(41) }] }, /nomi/],
+    [{ voices: [{ id: V1, name: 'A', lang: 'de' }] }, /til/],
+    [{ voices: [{ id: V1, name: 'A' }, { id: V1, name: 'B' }] }, /allaqachon/],
+    [{ voices: [{ id: V1, name: 'A', default: true }, { id: V2, name: 'B', default: true }] }, /bitta/],
+    [{ voices: Array.from({ length: 31 }, (_, i) => ({ id: `voice-id-${String(i).padStart(3, '0')}`, name: `V${i}` })) }, /30/],
+  ];
+  for (const [b, re] of bad) {
+    const r = await A('/tts/voices', b);
+    assert.equal(r.status, 400, `rejected: ${JSON.stringify(b).slice(0, 80)}`);
+    assert.match(r.body.error, re); assert.equal(r.body.field, 'voices');
+  }
+  assert.equal(db.getSetting('tts_voices'), null, 'nothing stored');
+  // 30 is fine, emoji names count as one character each
+  let r = await A('/tts/voices', { voices: Array.from({ length: 30 }, (_, i) => ({ id: `voice-id-${String(i).padStart(3, '0')}`, name: i ? `V${i}` : '🎙'.repeat(40) })) });
+  assert.equal(r.status, 200); assert.equal(r.body.config.voices.length, 30);
+  // the real list: no default given -> the first one; unsafe links dropped; order kept; names squeezed
+  r = await A('/tts/voices', { voices: [
+    { id: V1, name: '  Aziz   aka ', lang: 'uz', sample: 'https://platform.r2.fish.audio/task/s1.mp3', cover: 'javascript:alert(1)' },
+    { id: V2, name: 'Anna', lang: 'en', sample: 'http://insecure.example/a.mp3', cover: 'https://public-platform.r2.fish.audio/coverimage/x' },
+    { id: V3, name: 'Olga', lang: '', sample: 'https://x.example/a" onerror="b', extra: 'dropped' },
+  ] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.config.voices, [
+    { id: V1, name: 'Aziz aka', lang: 'uz', default: true, sample: 'https://platform.r2.fish.audio/task/s1.mp3', cover: '' },
+    { id: V2, name: 'Anna', lang: 'en', default: false, sample: '', cover: 'https://public-platform.r2.fish.audio/coverimage/x' },
+    { id: V3, name: 'Olga', lang: '', default: false, sample: '', cover: '' },
+  ]);
+  assert.deepEqual(JSON.parse(db.getSetting('tts_voices')), r.body.config.voices, 'stored as shown');
+  assert.equal(core.tts.voiceOf(null).id, V1, 'customers without a choice get the default voice');
+  // move the default to another voice + reorder
+  r = await A('/tts/voices', { voices: [{ ...r.body.config.voices[2], default: true }, { ...r.body.config.voices[0], default: false }, r.body.config.voices[1]] });
+  assert.equal(r.status, 200); assert.deepEqual(r.body.config.voices.map((v) => [v.id, v.default]), [[V3, true], [V1, false], [V2, false]]);
+  assert.equal(core.tts.voiceOf(null).id, V3);
+  await A('/tts/settings', { on: true });
+  assert.equal((await A('/tts')).body.enabled, true, 'on + key + a voice -> open to customers');
+  r = await A('/tts/voices', { voices: [] });
+  assert.equal(r.status, 200); assert.deepEqual(r.body.config.voices, []); assert.equal(r.body.enabled, false, 'emptying the list closes it again');
+  await A('/tts/voices', { voices: [{ id: V1, name: 'Aziz', lang: 'uz', default: true }, { id: V2, name: 'Anna', lang: 'en' }] });
+  ok('POST /tts/voices: id / name / lang / duplicates / one default / max 30 validated; safe links only; order + default persisted');
+}
+
+// ---------- library search ----------
+{
+  let r = await A('/tts/search?q=%20uzbek%20&language=uz&page=2');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.total, 41);
+  assert.deepEqual(r.body.items[0], { id: V1, title: 'Uzbek Narrator', description: 'calm male voice', languages: ['uz', 'ru'], tags: ['male', 'calm'],
+    cover: 'https://public-platform.r2.fish.audio/coverimage/abc', sample: 'https://platform.r2.fish.audio/task/s1.mp3', likes: 12, uses: 3400 });
+  assert.deepEqual(r.body.items[1], { id: V2, title: 'Anna', description: '', languages: ['en'], tags: [], cover: 'https://cdn.example/x.png', sample: '', likes: 5, uses: 0 });
+  let q = fish.models.at(-1);
+  assert.equal(q.title, 'uzbek'); assert.equal(q.language, 'uz'); assert.equal(q.page_number, '2'); assert.equal(q.self, undefined); assert.equal(q.sort_by, 'score');
+  r = await A('/tts/search?self=1&language=uz');
+  assert.equal(r.status, 200);
+  q = fish.models.at(-1);
+  assert.equal(q.self, 'true'); assert.equal(q.sort_by, 'created_at'); assert.equal(q.page_number, '1'); assert.equal(q.title, undefined);
+  await A('/tts/search?language=xx&page=-4');
+  q = fish.models.at(-1);
+  assert.equal(q.language, undefined, 'unknown language filter is ignored'); assert.equal(q.page_number, '1');
+  fish.searchFail = true;
+  r = await A('/tts/search?q=a');
+  assert.equal(r.status, 502); assert.match(r.body.error, /Fish Audio/);
+  fish.searchFail = false;
+  ok('GET /tts/search: own voices (self=1) / library with language filter, fields mapped, 502 with a message when Fish Audio fails');
+}
+
+// ---------- listen button ----------
+{
+  fish.tts.length = 0;
+  let r = await A('/tts/test', { voice: V1, text: 'Assalomu alaykum', speed: 1.15 });
+  assert.equal(r.status, 200);
+  assert.equal(r.type, 'audio/mpeg'); assert.ok(Buffer.isBuffer(r.body)); assert.equal(r.body.length, 4000);
+  assert.equal(r.headers.get('x-tts-model'), 's3-pro');
+  assert.equal(r.headers.get('cache-control'), 'no-store');
+  assert.deepEqual([fish.tts[0].reference_id, fish.tts[0].text, fish.tts[0].prosody.speed], [V1, 'Assalomu alaykum', 1.15]);
+  r = await A('/tts/test', { voice: V2, text: '', speed: 9 });
+  assert.equal(r.status, 200); assert.equal(fish.tts[1].text, 'Salom! Bu ovoz namunasi.', 'empty text -> the default sample sentence'); assert.equal(fish.tts[1].prosody.speed, 1, 'unknown speed -> 1');
+  r = await A('/tts/test', { voice: 'bad id!', text: 'x' });
+  assert.equal(r.status, 400); assert.equal(r.body.field, 'voice');
+  r = await A('/tts/test', { voice: V1, text: 'я'.repeat(301) });
+  assert.equal(r.status, 400); assert.equal(r.body.field, 'text');
+  const before = await db.ttsStats(30);
+  assert.equal(before.ok + before.failed, 0, 'listening is not a customer job and is not billed');
+  // one at a time
+  fish.delay = 150;
+  const [a, b] = await Promise.all([A('/tts/test', { voice: V1, text: 'bir' }), (async () => { await sleep(30); return A('/tts/test', { voice: V1, text: 'ikki' }); })()]);
+  fish.delay = 0;
+  assert.deepEqual([a.status, b.status].sort(), [200, 429]); assert.match((a.status === 429 ? a : b).body.error, /kuting/);
+  assert.equal((await A('/tts/test', { voice: V1, text: 'uch' })).status, 200, 'free again afterwards');
+  fish.fail = 400;
+  r = await A('/tts/test', { voice: V1, text: 'x' });
+  assert.equal(r.status, 502); assert.match(r.body.error, /topmadi/);
+  fish.fail = 500;
+  r = await A('/tts/test', { voice: V1, text: 'x' });
+  assert.equal(r.status, 502); assert.match(r.body.error, /Fish Audio/);
+  fish.fail = 0;
+  assert.equal((await A('/tts/test', { voice: V1, text: 'yana' })).status, 200, 'the lock is released after a failure');
+  ok('POST /tts/test: audio/mpeg bytes, default text / speed, input checks, one at a time (429), Fish errors -> 502, never billed');
+}
+
+// ---------- statistics ----------
+{
+  const U = 7001;
+  await db.touchUser({ id: U, first_name: 'Dilnoza', username: 'dili', language_code: 'uz' });
+  let g = await core.tts.generate(U, { text: 'Salom dunyo', source: 'bot' });
+  assert.ok(g.ok, JSON.stringify(g));
+  fish.fail = 500;
+  g = await core.tts.generate(U, { text: 'Xato bo\'ladi', source: 'app' });
+  assert.equal(g.error, 'failed');
+  fish.fail = 0;
+  const r = await A('/tts?days=1');
+  const s = r.body.stats;
+  assert.deepEqual([s.days, s.ok, s.failed, s.chars, s.users, s.revenue], [1, 1, 1, 11, 1, 0]);
+  assert.equal(s.bytes, Buffer.byteLength('Salom dunyo'));
+  assert.equal(s.recent.length, 2);
+  const [last, first] = s.recent;
+  assert.equal(last.status, 'failed'); assert.equal(last.source, 'app'); assert.ok(last.error);
+  assert.equal(first.status, 'ok'); assert.equal(first.text, 'Salom dunyo'); assert.equal(Number(first.user_id), U); assert.equal(first.first_name, 'Dilnoza'); assert.equal(first.voice_name, 'Aziz');
+  assert.equal(typeof Number(first.created_at), 'number'); assert.ok(Number(first.created_at) > 1.7e9, 'epoch seconds');
+  ok('stats: generations / failures / characters / bytes / users + recent jobs with customer, text, voice, status, time');
+}
+
+// ---------- no FISH_API_KEY on the server ----------
+{
+  const x = await boot({ ...ENV, FISH_API_KEY: '' });
+  let r = await x.A('/tts');
+  assert.equal(r.body.keySet, false);
+  r = await x.A('/tts/settings', { on: true });
+  assert.equal(r.status, 400); assert.equal(r.body.field, 'on'); assert.match(r.body.error, /FISH_API_KEY/);
+  assert.equal(x.db.getSetting('tts_on'), null);
+  r = await x.A('/tts/settings', { on: false, price: 500 });
+  assert.equal(r.status, 200, 'switching off and other settings still work without the key');
+  r = await x.A('/tts/search?q=a');
+  assert.equal(r.status, 400); assert.match(r.body.error, /FISH_API_KEY/);
+  r = await x.A('/tts/test', { voice: V1, text: 'a' });
+  assert.equal(r.status, 400); assert.match(r.body.error, /FISH_API_KEY/);
+  x.server.close();
+  ok('without FISH_API_KEY: cannot switch on, search or listen - with a message that says what to set');
+}
+
+// ---------- the page is wired into the panel ----------
+{
+  const html = fs.readFileSync(path.join(root, 'admin', 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.match(html, /<button data-v="tts">.*Ovoz<\/span>/);
+  for (const ic of ['mic', 'volume', 'up', 'down', 'stop', 'play', 'trash', 'plus', 'search', 'check', 'alert', 'x', 'spark']) assert.ok(html.includes(`<symbol id="i-${ic}"`), `icon ${ic}`);
+  assert.match(js, /tts: \['Ovoz', /, 'page title');
+  assert.match(js, /tts: ttsPage \}\[v\]/, 'page registered in show()');
+  assert.ok(!/onerror=|onclick=|onload=/.test(js), 'no inline handlers (blocked by the CSP)');
+  const page = js.slice(js.indexOf('async function ttsPage('), js.indexOf('// ---------- referral program'));
+  assert.ok(page.length > 1000);
+  // plain-text sinks (confirmDlg sets textContent, toast() escapes) are fine; everything that becomes HTML must go through esc()
+  for (const line of page.split('\n').filter((l) => !/confirmDlg\(|qo'shildi`\)/.test(l))) {
+    for (const m of line.matchAll(/\$\{(r|v|m)\.(text|name|title|description|error|voice_name|id|sample|cover)\}/g)) assert.fail(`unescaped ${m[0]} in the Ovoz page`);
+  }
+  ok('admin UI: "Ovoz" in the sidebar, title, show() map, icons present, no inline handlers, customer / Fish texts escaped');
+}
+
+server.close();
+console.log(`\nALL ${n} TTS ADMIN TESTS PASSED`);
+process.exit(0);

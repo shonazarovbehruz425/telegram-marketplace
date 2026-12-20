@@ -6,10 +6,11 @@ import en from './i18n/en.mjs';
 import ru from './i18n/ru.mjs';
 import shopCore from './i18n/shop_core.mjs';
 import shopBot from './i18n/shop_bot.mjs';
+import ttsText from './i18n/tts.mjs';
 
 export const LANGS = ['uz', 'en', 'ru'];
 const base = { uz, en, ru };
-export const TABLES = Object.fromEntries(LANGS.map((l) => [l, { ...base[l], ...(shopCore[l] || {}), ...(shopBot[l] || {}) }]));
+export const TABLES = Object.fromEntries(LANGS.map((l) => [l, { ...base[l], ...(shopCore[l] || {}), ...(shopBot[l] || {}), ...(ttsText[l] || {}) }]));
 export const isLang = (l) => LANGS.includes(l);
 // Telegram's language_code ("ru", "en-US", "uz") -> our language; unknown -> Uzbek
 export const fromTelegram = (code) => { const c = String(code || '').slice(0, 2).toLowerCase(); return isLang(c) ? c : 'uz'; };

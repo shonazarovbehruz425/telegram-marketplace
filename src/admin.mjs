@@ -61,7 +61,8 @@ export function createAdmin({ db, core, tg, env, root }) {
 
   const secHeaders = {
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://*.r2.cloudflarestorage.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    // *.fish.audio: voice covers and samples in the Ovoz page come straight from Fish Audio's public storage
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https://*.fish.audio; media-src 'self' blob: https://*.fish.audio; connect-src 'self' https://*.r2.cloudflarestorage.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   };
   const send = (res, code, body, headers = {}) => { res.writeHead(code, { ...secHeaders, ...headers }); res.end(body); };
   const json = (res, code, obj, headers = {}) => send(res, code, JSON.stringify(obj), { 'Content-Type': 'application/json; charset=utf-8', ...headers });
@@ -325,6 +326,44 @@ export function createAdmin({ db, core, tg, env, root }) {
   }
   async function referralOverview() {
     return { stars: core.refStars(), dailyCap: core.refDailyCap(), channels: await db.refChannels(), stats: await db.referralStats() };
+  }
+
+  // ---------- text -> voice (Fish Audio) ----------
+  // [body key, setting, min, max, label]: the same bounds the customer side clamps to, so what is saved is what customers get
+  const TTS_NUMS = [['free_daily', 'tts_free_daily', 0, 100000, 'Kunlik bepul belgilar'], ['price', 'tts_price', 0, 1000000, '1000 belgi narxi'], ['max', 'tts_max', 50, 5000, 'Bir so\'rovdagi belgilar']];
+  const TTS_MODELS = ['auto', 's3-pro', 's3-pro-free'];
+  const TTS_LANGS = ['uz', 'en', 'ru'];
+  const TTS_MAX_VOICES = 30;
+  const VOICE_ID = /^[a-zA-Z0-9_-]{8,64}$/;
+  // sample / cover links end up in <img> / <audio> of this panel and the Mini App: only plain https links are kept
+  const httpsLink = (v) => { const s = String(v ?? '').trim(); if (!s || s.length > 500 || !/^https:\/\/[^\s"'<>\\]+$/i.test(s)) return ''; try { return new URL(s).protocol === 'https:' ? s : ''; } catch { return ''; } };
+  let ttsTesting = false;
+  async function ttsOverview(days) {
+    const d = [1, 7, 30].includes(Number(days)) ? Number(days) : 7;
+    const config = core.tts.config();
+    return { config, keySet: config.keySet, enabled: core.tts.enabled(), speeds: core.tts.SPEEDS, stats: await db.ttsStats(d) };
+  }
+  // the voice list as the admin arranged it -> { voices } | { error, field }; order is kept (the first ones are shown first to customers)
+  function checkVoices(list) {
+    if (!Array.isArray(list)) return { error: 'Ovozlar ro\'yxati noto\'g\'ri', field: 'voices' };
+    if (list.length > TTS_MAX_VOICES) return { error: `Ko'pi bilan ${TTS_MAX_VOICES} ta ovoz`, field: 'voices' };
+    const out = []; const seen = new Set();
+    for (const [i, v] of list.entries()) {
+      const at = `${i + 1}-ovoz`;
+      const id = String(v?.id ?? '').trim();
+      if (!VOICE_ID.test(id)) return { error: `${at}: ID noto'g'ri (8-64 ta harf, raqam, _ yoki -)`, field: 'voices', index: i };
+      if (seen.has(id)) return { error: `${at}: bu ovoz ro'yxatda allaqachon bor`, field: 'voices', index: i };
+      seen.add(id);
+      const name = String(v.name ?? '').replace(/\s+/g, ' ').trim();
+      if (!name || [...name].length > 40) return { error: `${at}: nomi 1-40 belgi bo'lsin`, field: 'voices', index: i };
+      const lang = v.lang === undefined || v.lang === null ? '' : String(v.lang);
+      if (lang && !TTS_LANGS.includes(lang)) return { error: `${at}: til uz / en / ru (yoki bo'sh) bo'lsin`, field: 'voices', index: i };
+      out.push({ id, name, lang, default: v.default === true, sample: httpsLink(v.sample), cover: httpsLink(v.cover) });
+    }
+    const defs = out.filter((v) => v.default).length;
+    if (defs > 1) return { error: 'Faqat bitta ovoz asosiy (standart) bo\'lishi mumkin', field: 'voices' };
+    if (out.length && !defs) out[0].default = true;   // customers who never picked a voice get the first one
+    return { voices: out };
   }
 
   // ---------- API ----------
@@ -770,6 +809,56 @@ export function createAdmin({ db, core, tg, env, root }) {
       const r = await core.reseller.setProduct(sid, !!b.enabled);
       if (r.error) return json(res, 400, r);
       return json(res, 200, await core.reseller.overview());
+    }
+
+    // ---------- text -> voice (Fish Audio): switch, model, prices, the voice list, a listen button, statistics ----------
+    if (route === 'GET /tts') return json(res, 200, await ttsOverview(url.searchParams.get('days')));
+    if (route === 'POST /tts/settings') {   // { on, model, free_daily, price, max }: every key optional; all are checked before anything is stored
+      const b = await readJson(req);
+      const set = [];
+      if (b.model !== undefined) { if (!TTS_MODELS.includes(b.model)) return json(res, 400, { error: 'Model noto\'g\'ri (auto / s3-pro / s3-pro-free)', field: 'model' }); set.push(['tts_model', b.model]); }
+      for (const [k, s, lo, hi, label] of TTS_NUMS) {
+        if (b[k] === undefined) continue;
+        const v = int(b[k]);
+        if (!(v >= lo && v <= hi)) return json(res, 400, { error: `${label}: ${fmt(lo)} - ${fmt(hi)} oralig'ida butun son kiriting`, field: k });
+        set.push([s, String(v)]);
+      }
+      if (b.on !== undefined) {
+        if (b.on && !core.tts.config().keySet) return json(res, 400, { error: "Avval Render'da FISH_API_KEY ni sozlang", field: 'on' });
+        set.push(['tts_on', b.on ? '1' : '0']);
+      }
+      for (const [k, v] of set) await db.setSetting(k, v);
+      return json(res, 200, await ttsOverview(url.searchParams.get('days')));
+    }
+    if (route === 'POST /tts/voices') {
+      const r = checkVoices((await readJson(req)).voices);
+      if (r.error) return json(res, 400, r);
+      await db.setSetting('tts_voices', JSON.stringify(r.voices));
+      return json(res, 200, await ttsOverview(url.searchParams.get('days')));
+    }
+    if (route === 'GET /tts/search') {
+      if (!core.tts.config().keySet) return json(res, 400, { error: "FISH_API_KEY sozlanmagan - Render'da kalitni qo'shing" });
+      const lang = url.searchParams.get('language') || '';
+      try {
+        return json(res, 200, await core.tts.searchVoices({ q: String(url.searchParams.get('q') || '').trim().slice(0, 80), language: TTS_LANGS.includes(lang) ? lang : '',
+          self: url.searchParams.get('self') === '1', page: Math.min(500, pageOf(url)) }));
+      } catch (e) { console.error('[tts] search', e.message); return json(res, 502, { error: `Fish Audio javob bermadi: ${e.message}` }); }
+    }
+    // the admin listens to a voice before offering it: a short sample, not billed to anybody; one at a time (a double click is not two Fish requests)
+    if (route === 'POST /tts/test') {
+      const b = await readJson(req);
+      const voice = String(b.voice ?? '').trim();
+      if (!VOICE_ID.test(voice)) return json(res, 400, { error: 'Ovoz ID noto\'g\'ri', field: 'voice' });
+      const t = String(b.text ?? '').trim();
+      if ([...t].length > 300) return json(res, 400, { error: 'Sinov matni 300 belgidan oshmasin', field: 'text' });
+      if (!core.tts.config().keySet) return json(res, 400, { error: "FISH_API_KEY sozlanmagan - Render'da kalitni qo'shing" });
+      if (ttsTesting) return json(res, 429, { error: 'Oldingi sinov hali tayyorlanmoqda - biroz kuting' });
+      ttsTesting = true;
+      let out;
+      try { out = await core.tts.test(voice, t, b.speed); }
+      catch (e) { console.error('[tts] test', e.message); return json(res, 502, { error: e.status === 400 || e.status === 404 ? 'Fish Audio bu ovozni topmadi (ID ni tekshiring)' : `Fish Audio: ${e.message}` }); }
+      finally { ttsTesting = false; }
+      return send(res, 200, out.audio, { 'Content-Type': 'audio/mpeg', 'Content-Length': String(out.audio.length), 'X-Tts-Model': out.model });
     }
 
     if (route === 'GET /settings') {

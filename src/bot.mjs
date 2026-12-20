@@ -3,6 +3,7 @@ import { esc, fmt } from './util.mjs';
 import { aspectLabel } from './format.mjs';
 import { tr, LANGS, TABLES, isLang } from './i18n.mjs';
 import { SECTIONS, isSection } from './sections.mjs';
+import { cleanText, charCount } from './tts.mjs';
 
 const PAGE = 8;
 const BUY_PAGE = 20;   // purchases per page of "Xaridlarim"
@@ -342,6 +343,7 @@ export function createBot({ db, tg, core, env }) {
     const rows = [];
     if (base) rows.push([{ text: t.btn_shop, web_app: { url: base } }]);
     rows.push([{ text: t.btn_catalog, callback_data: 'cs' }, { text: t.btn_profile, callback_data: 'pf' }]);
+    if (core.tts.enabled()) rows.push([{ text: t.btn_tts, callback_data: 'tt', style: 'success' }]);
     rows.push([{ text: t.btn_my, callback_data: 'my' }, { text: t.btn_about, callback_data: 'about' }]);
     rows.push([{ text: t.btn_lang, callback_data: 'lg:home' }]);
     return { text: t.home(firstName, core.refStars()), markup: { inline_keyboard: rows } };
@@ -481,6 +483,143 @@ export function createBot({ db, tg, core, env }) {
     const chat = cb.message?.chat?.id ?? cb.from.id;
     if (canEdit(cb.message)) return tgSafe('editMessageText', { chat_id: chat, message_id: cb.message.message_id, text: v.text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: v.markup });
     return send(chat, v.text, { reply_markup: v.markup });
+  }
+
+  // ---------- text -> voice (Fish Audio, src/tts.mjs) ----------
+  // A plain text message becomes a voice message. A free one (daily allowance / admin) is voiced at once; a paid one is quoted first and
+  // charged only after "✅ Ovozlash": the text waits here (one per customer, 10 min) and the button carries a short token, never the text.
+  const TTS_PAGE = 8;
+  const TTS_TTL = 600000;
+  const ttsPending = new Map();   // userId -> { tok, text, cost, msgId, until, used }
+  const LANG_FLAG = { uz: '🇺🇿', ru: '🇷🇺', en: '🇬🇧', tr: '🇹🇷', kk: '🇰🇿', ky: '🇰🇬', tg: '🇹🇯', de: '🇩🇪', fr: '🇫🇷', es: '🇪🇸', it: '🇮🇹', pt: '🇵🇹', ar: '🇸🇦', zh: '🇨🇳', ja: '🇯🇵', ko: '🇰🇷', hi: '🇮🇳' };
+  const flagOf = (l) => LANG_FLAG[String(l || '').slice(0, 2).toLowerCase()] || '🌐';
+  // voice ids are 32 hex chars: a button holds its list index plus a short id prefix (a list edited by the admin meanwhile is detected)
+  const vKey = (v) => String(v.id).replace(/[^\w-]/g, '').slice(0, 8);
+  const voicePage = (v) => Math.floor(Math.max(0, core.tts.voices().findIndex((x) => x.id === v?.id)) / TTS_PAGE);
+  const ttsAppRow = (t) => { const base = core.httpsUrl(); return base ? [[{ text: t.btn_tts_app, web_app: { url: `${base}/?tts=1` } }]] : []; };
+  const balanceOf = async (uid) => Number((await db.getUser(uid))?.balance_uzs) || 0;
+  const replyTo = (id) => (id ? { reply_parameters: { message_id: id, allow_sending_without_reply: true } } : {});
+  const ttsLowMarkup = (t) => ({ inline_keyboard: [[{ text: t.btn_profile, callback_data: 'pf' }, { text: t.btn_promo, callback_data: 'pm' }], [{ text: t.btn_tts, callback_data: 'tt' }]] });
+  const ttsConfirmMarkup = (t, tok, cost) => ({ inline_keyboard: [[{ text: t.btn_tts_confirm(cost), callback_data: `ty:${tok}`, style: 'success' }], [{ text: t.btn_tts_cancel, callback_data: `tn:${tok}` }]] });
+  const newTok = () => crypto.randomBytes(4).toString('hex');
+  const sweepPending = () => { const now = Date.now(); for (const [k, p] of ttsPending) if (p.until < now) ttsPending.delete(k); };
+
+  async function ttsView(userId) {
+    const t = await tOf(userId);
+    const c = core.tts.config();
+    const [pf, q, bal] = await Promise.all([core.tts.prefs(userId), core.tts.quote(userId, 0), balanceOf(userId)]);
+    const name = pf.voice?.name || '-';
+    const rows = [
+      [{ text: t.btn_tts_voice(name), callback_data: `tv:${voicePage(pf.voice)}` }, { text: t.btn_tts_speed(pf.speed), callback_data: 'tsp' }],
+      ...ttsAppRow(t),
+      backRow('home', t),
+    ];
+    return { text: t.tts_home(name, pf.speed, q.freeLeft, c.price, c.max, bal), markup: { inline_keyboard: rows } };
+  }
+
+  async function ttsVoicesView(userId, page) {
+    const t = await tOf(userId);
+    const vs = core.tts.voices();
+    const cur = (await core.tts.prefs(userId)).voice?.id;
+    const pages = Math.max(1, Math.ceil(vs.length / TTS_PAGE));
+    page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    const rows = vs.slice(page * TTS_PAGE, (page + 1) * TTS_PAGE).map((v, i) => [{
+      text: `${flagOf(v.lang)} ${v.name || vKey(v)}${v.id === cur ? ' ✓' : ''}`, callback_data: `tvs:${page * TTS_PAGE + i}:${vKey(v)}`, ...(v.id === cur ? { style: 'success' } : {}),
+    }]);
+    if (pages > 1) {
+      const nav = [];
+      if (page > 0) nav.push({ text: '⬅️', callback_data: `tv:${page - 1}`, style: 'danger' });
+      nav.push({ text: `${page + 1}/${pages}`, callback_data: 'noop' });
+      if (page < pages - 1) nav.push({ text: '➡️', callback_data: `tv:${page + 1}`, style: 'danger' });
+      rows.push(nav);
+    }
+    rows.push(backRow('tt', t));
+    return { text: t.tts_voices_head(page, pages, vs.length), markup: { inline_keyboard: rows } };
+  }
+
+  async function ttsSpeedView(userId) {
+    const t = await tOf(userId);
+    const cur = (await core.tts.prefs(userId)).speed;
+    const S = core.tts.SPEEDS;
+    const rows = [];
+    for (let i = 0; i < S.length; i += 3) rows.push(S.slice(i, i + 3).map((s, j) => ({ text: `${s}x${s === cur ? ' ✓' : ''}`, callback_data: `tss:${i + j}`, ...(s === cur ? { style: 'success' } : {}) })));
+    rows.push(backRow('tt', t));
+    return { text: t.tts_speed_head(cur), markup: { inline_keyboard: rows } };
+  }
+
+  // generate + send the voice message. "recording a voice..." is shown the whole time (Telegram clears a chat action after ~5 s).
+  // maxCost: the price the customer saw / confirmed; a higher price at the moment of charging is refused (shown again), never taken
+  async function ttsRun(chat, uid, t, text, replyId, maxCost = null) {
+    const act = () => tgSafe('sendChatAction', { chat_id: chat, action: 'record_voice' });
+    act();
+    const timer = setInterval(act, 4000); timer.unref?.();
+    let r;
+    try { r = await core.tts.generate(uid, { text, source: 'bot', maxCost }); } finally { clearInterval(timer); }
+    if (r.error) {
+      if (r.error === 'insufficient') await send(chat, t.tts_low(r.cost ?? 0, r.balance ?? 0), { reply_markup: ttsLowMarkup(t), ...replyTo(replyId) });
+      else await send(chat, esc(core.tts.errorText(t, r)), replyTo(replyId));
+      return r;
+    }
+    const markup = { inline_keyboard: [[{ text: t.btn_tts_change, callback_data: `tv:${voicePage(r.voice)}` }], ...ttsAppRow(t)] };
+    const caption = t.tts_caption(r.voice?.name || '', r.job?.chars ?? charCount(text), r.cost, r.job?.duration);
+    const m = await core.tts.sendToChat(chat, r, { caption, reply_to: replyId, reply_markup: markup }).catch((e) => { console.error('[tts send]', r.job?.id, e.message); return null; });
+    if (!m) {   // nothing reached the chat (bot-only result): the customer must not pay for it
+      const f = await db.ttsUndeliverable(r.job.id, 'telegram refused the voice').catch(() => null);
+      await send(chat, t.tts_send_fail(f?.refunded || 0));
+    }
+    return r;
+  }
+
+  // a plain text message while TTS is on
+  async function ttsFromText(msg, t) {
+    const uid = msg.from.id; const chat = msg.chat.id;
+    const text = cleanText(msg.text);
+    const chars = charCount(text);
+    if (!chars) return send(chat, t.e_tts_empty);
+    const c = core.tts.config();
+    if (chars > c.max) return send(chat, t.tts_long(c.max, chars), { reply_markup: { inline_keyboard: [[{ text: t.btn_tts, callback_data: 'tt' }]] }, ...replyTo(msg.message_id) });
+    db.trackBot(uid, 'tts', String(chars)).catch(() => {});
+    const q = await core.tts.quote(uid, chars);
+    if (!q.cost) return ttsRun(chat, uid, t, text, msg.message_id, 0);
+    const bal = await balanceOf(uid);
+    if (bal < q.cost) return send(chat, t.tts_low(q.cost, bal), { reply_markup: ttsLowMarkup(t), ...replyTo(msg.message_id) });
+    sweepPending();
+    const tok = newTok();
+    ttsPending.set(uid, { tok, text, cost: q.cost, msgId: msg.message_id, until: Date.now() + TTS_TTL, used: false });
+    return send(chat, t.tts_quote(chars, q.freeChars, q.cost, q.price, bal), { reply_markup: ttsConfirmMarkup(t, tok, q.cost), ...replyTo(msg.message_id) });
+  }
+
+  // "✅ Ovozlash" / "✖️ Bekor qilish" under a quote (ty:<token> / tn:<token>)
+  async function onTtsConfirm(cb, t, kind, tok) {
+    const uid = cb.from.id; const m = cb.message;
+    const chat = m?.chat?.id ?? uid;
+    const p = ttsPending.get(uid);
+    if (!p || p.tok !== tok || p.until < Date.now()) {
+      if (p && p.tok === tok) ttsPending.delete(uid);
+      await answer(cb.id, t.tts_expired, true);
+      return canEdit(m) ? editOrSend(cb, { text: t.tts_expired, markup: { inline_keyboard: [] } }) : null;
+    }
+    if (p.used) return answer(cb.id, t.e_tts_running);   // a double tap: the first one is already voicing (and charging) it
+    if (kind === 'tn') { ttsPending.delete(uid); await answer(cb.id); return editOrSend(cb, { text: t.tts_cancelled, markup: { inline_keyboard: [] } }); }
+    if (!core.tts.enabled()) return answer(cb.id, t.e_tts_off, true);
+    p.used = true;   // taken before the first await: two taps arriving together cannot both start a paid generation
+    try {
+      const chars = charCount(p.text);
+      const q = await core.tts.quote(uid, chars);
+      if (q.cost > p.cost) {   // the free allowance was spent meanwhile (e.g. in the Mini App): the new price is confirmed again
+        const bal = await balanceOf(uid);
+        await answer(cb.id);
+        if (bal < q.cost) { ttsPending.delete(uid); return editOrSend(cb, { text: t.tts_low(q.cost, bal), markup: ttsLowMarkup(t) }); }
+        Object.assign(p, { tok: newTok(), cost: q.cost, until: Date.now() + TTS_TTL, used: false });
+        return editOrSend(cb, { text: t.tts_quote(chars, q.freeChars, q.cost, q.price, bal), markup: ttsConfirmMarkup(t, p.tok, q.cost) });
+      }
+      await answer(cb.id);
+      if (canEdit(m)) await editOrSend(cb, { text: t.tts_making, markup: { inline_keyboard: [] } });
+      await ttsRun(chat, uid, t, p.text, p.msgId, p.cost);
+      if (canEdit(m)) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });   // the voice (or the error) replies to the text itself
+    } finally {
+      if (ttsPending.get(uid) === p && p.used) ttsPending.delete(uid);
+    }
   }
 
   // ---------- admin ----------
@@ -753,6 +892,7 @@ export function createBot({ db, tg, core, env }) {
       if (cmd === 'my' || cmd === 'purchases') return sendPurchases(chat, uid);
       if (cmd === 'profile' || cmd === 'balance' || cmd === 'ref') { const v = await profileView(uid); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'help') return send(chat, t.help);
+      if (cmd === 'voice' || cmd === 'tts') { if (!core.tts.enabled()) return send(chat, t.e_tts_off); const v = await ttsView(uid); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'claim') {
         const code = db.getSetting('setup_code');
         if (code && arg.trim() === code) {
@@ -802,7 +942,7 @@ export function createBot({ db, tg, core, env }) {
       if (!core.adminIds().length) console.warn('No admin configured - receipt can not be reviewed. Use /claim <code>.');
       return;
     }
-    if (text) return send(chat, t.plain_text);
+    if (text) return core.tts.enabled() ? ttsFromText(msg, t) : send(chat, t.plain_text);
   }
 
   async function onCallback(cb) {
@@ -849,6 +989,28 @@ export function createBot({ db, tg, core, env }) {
       return editOrSend(cb, { text: t.lang_current(`${t.flag} ${t.name}`), markup: langKeyboard(lang, '') });
     }
     if (cb.data === 'pf') { await answer(cb.id); return editOrSend(cb, await profileView(uid)); }
+    // ----- text -> voice -----
+    if (kind === 'ty' || kind === 'tn') return onTtsConfirm(cb, t, kind, arg);
+    if (['tt', 'tv', 'tvs', 'tsp', 'tss'].includes(kind)) {
+      if (!core.tts.enabled()) return answer(cb.id, t.e_tts_off, true);
+      if (kind === 'tt') { await answer(cb.id); return editOrSend(cb, await ttsView(uid)); }
+      if (kind === 'tv') { await answer(cb.id); return editOrSend(cb, await ttsVoicesView(uid, Number(arg) || 0)); }
+      if (kind === 'tsp') { await answer(cb.id); return editOrSend(cb, await ttsSpeedView(uid)); }
+      if (kind === 'tvs') {   // tvs:<index>:<id prefix>
+        const [i, key] = arg.split(':');
+        const vs = core.tts.voices();
+        const v = vs[Number(i)] && vKey(vs[Number(i)]) === key ? vs[Number(i)] : vs.find((x) => vKey(x) === key);
+        if (!v) { await answer(cb.id, t.tts_voice_gone, true); return editOrSend(cb, await ttsVoicesView(uid, 0)); }
+        await db.setTtsPrefs(uid, { voice: v.id });
+        await answer(cb.id, t.tts_voice_set(v.name || vKey(v)));
+        return editOrSend(cb, await ttsView(uid));
+      }
+      const sp = core.tts.SPEEDS[Number(arg)];   // tss:<index into SPEEDS>
+      if (sp === undefined) return answer(cb.id);
+      await db.setTtsPrefs(uid, { speed: sp });
+      await answer(cb.id, t.tts_speed_set(sp));
+      return editOrSend(cb, await ttsView(uid));
+    }
     if (cb.data === 'rc') return onRefCheck(cb, t);
     if (cb.data === 'refs') { await answer(cb.id); return editOrSend(cb, await refsView(uid)); }
     // "Xaridlarim": edit the current message in place (from the profile it goes back to the profile)
@@ -1061,7 +1223,9 @@ export function createBot({ db, tg, core, env }) {
   async function syncProfile() {
     const base = core.httpsUrl();
     // command list in every language (Telegram shows the one that matches the customer's app language; Uzbek is the default)
-    const cmds = (T) => ['start', 'catalog', 'about', 'profile', 'my', 'lang', 'help'].map((command) => ({ command, description: T.cmd[command] }));
+    // /voice is listed only while text-to-speech is usable (this runs every 30 s, so switching it in the admin panel shows up soon)
+    const list = ['start', 'catalog', ...(core.tts.enabled() ? ['voice'] : []), 'about', 'profile', 'my', 'lang', 'help'];
+    const cmds = (T) => list.map((command) => ({ command, description: command === 'voice' ? T.cmd_voice : T.cmd[command] }));
     await tgSafe('setMyCommands', { commands: cmds(TABLES.uz) });
     for (const l of ['en', 'ru']) await tgSafe('setMyCommands', { commands: cmds(TABLES[l]), language_code: l });
     if (base && base !== lastMenuUrl) {

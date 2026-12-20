@@ -1,0 +1,168 @@
+// Text-to-speech (Fish Audio): daily free allowance, so'm charging, refunds on failure, per-customer lock, model fallback,
+// signed audio links; then the bot / Mini App / admin flows. Usage: node scripts/test-tts.mjs
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { connect } from '../src/pgconn.mjs';
+import { createDb } from '../src/db.mjs';
+import { createCore } from '../src/core.mjs';
+import { createStorage } from '../src/storage.mjs';
+import { tashkentDayStart, cleanText, charCount, mp3Seconds } from '../src/tts.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
+const db = await createDb(conn, { stockKey: 'tts-test-stock-key-0123456789abcdef' });
+const storage = createStorage({ r2: null, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mkt-tts-')) });
+let n = 0; const ok = (m) => console.log('ok', ++n, m);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- helpers ----------
+assert.equal(tashkentDayStart(Date.parse('2026-12-20T18:59:00Z')), '2026-12-19T19:00:00.000Z', '23:59 in Tashkent is still the same day');
+assert.equal(tashkentDayStart(Date.parse('2026-12-20T19:00:00Z')), '2026-12-20T19:00:00.000Z', 'midnight in Tashkent starts a new day');
+assert.equal(cleanText('  salom\r\n\r\n\r\n\r\ndunyo\u0007  '), 'salom\n\ndunyo');
+assert.equal(charCount('ok 👍'), 4);
+assert.equal(mp3Seconds(16000), 1);
+ok('helpers: Tashkent day, text cleanup, character count, duration');
+
+// ---------- fake Fish Audio ----------
+const fish = { calls: [], fail: null, noCredit: false, delay: 0 };
+const ttsFetch = async (url, opts = {}) => {
+  const u = new URL(url);
+  if (u.hostname === 'api.fish.audio' && u.pathname === '/v1/tts') {
+    const body = JSON.parse(opts.body); const model = opts.headers.model;
+    fish.calls.push({ ...body, model, auth: opts.headers.Authorization });
+    if (fish.delay) await sleep(fish.delay);
+    if (fish.fail) return new Response(JSON.stringify({ status: fish.fail, message: 'boom' }), { status: fish.fail });
+    if (fish.noCredit && model === 's3-pro') return new Response(JSON.stringify({ status: 402, message: 'Payment required' }), { status: 402 });
+    return new Response(Buffer.alloc(4000, 7), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+  }
+  if (u.hostname === 'api.fish.audio' && u.pathname === '/model') {
+    return new Response(JSON.stringify({ total: 1, items: [{ _id: 'v-public', title: 'Narrator', languages: ['en'], tags: ['male'], cover_image: 'coverimage/x', samples: [{ audio: 'https://x/a.mp3' }], like_count: 3, task_count: 9 }] }), { status: 200 });
+  }
+  return new Response('nf', { status: 404 });
+};
+const calls = [];
+const tg = { token: '1:test', call: async (method, params = {}, files) => {
+  calls.push({ method, params, files });
+  if (method === 'getMe') return { id: 1, username: 'testbot' };
+  if (method === 'sendVoice') return { message_id: 5, voice: { file_id: `VOICE-${calls.length}`, duration: 1 } };
+  return { message_id: 1 };
+} };
+const env = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', PUBLIC_URL: 'https://shop.example.test', FISH_API_KEY: 'fish-test-key' };
+const core = createCore({ db, tg, env, root, storage, ttsFetch }); await core.init();
+const tts = core.tts;
+
+const U1 = 7001, U2 = 7002, ADMIN = 9001;
+for (const id of [U1, U2, ADMIN]) await db.touchUser({ id, first_name: 'T' + id, username: 'u' + id, language_code: 'uz' });
+
+// ---------- off until configured ----------
+assert.equal(tts.enabled(), false);
+assert.equal((await tts.generate(U1, { text: 'salom' })).error, 'off');
+await db.setSetting('tts_on', '1');
+assert.equal(tts.enabled(), false, 'no voice yet');
+await db.setSetting('tts_voices', JSON.stringify([{ id: 'v-uz', name: 'Aziz', lang: 'uz' }, { id: 'v-ru', name: 'Olga', lang: 'ru', default: true }]));
+assert.equal(tts.enabled(), true);
+assert.equal(tts.voiceOf(null).id, 'v-ru', 'the default voice');
+ok('switched off until on + FISH_API_KEY + at least one voice');
+
+// ---------- free allowance, then the so'm balance ----------
+await db.setSetting('tts_free_daily', '10'); await db.setSetting('tts_price', '1000'); await db.setSetting('tts_max', '100');
+let r = await tts.generate(U1, { text: 'salom dunyo', source: 'bot' });   // 11 chars: 10 free + 1 paid -> 1 so'm, no balance
+assert.equal(r.error, 'insufficient'); assert.equal(r.cost, 1);
+assert.equal(fish.calls.length, 0, 'nothing sent to Fish Audio without the money');
+r = await tts.generate(U1, { text: 'salom' });
+assert.equal(r.ok, true); assert.equal(r.cost, 0); assert.equal(r.freeChars, 5);
+assert.equal(fish.calls.at(-1).reference_id, 'v-ru'); assert.equal(fish.calls.at(-1).format, 'mp3'); assert.equal(fish.calls.at(-1).model, 's3-pro'); assert.equal(fish.calls.at(-1).auth, 'Bearer fish-test-key');
+assert.equal((await tts.quote(U1, 8)).freeLeft, 5);
+await db.creditBalance(U1, 5000, 'admin', 'test');
+r = await tts.generate(U1, { text: 'x'.repeat(30), voiceId: 'v-uz', speed: 1.3 });   // 5 free + 25 paid -> 25 so'm
+assert.equal(r.ok, true); assert.equal(r.cost, 25); assert.equal(r.balance, 4975); assert.equal(r.job.voice_name, 'Aziz');
+assert.equal(fish.calls.at(-1).prosody.speed, 1.3);
+assert.equal((await tts.quote(U1, 1)).freeLeft, 0);
+assert.equal((await tts.generate(U1, { text: 'y'.repeat(101) })).error, 'too_long');
+assert.equal((await tts.generate(U1, { text: '   \n ' })).error, 'empty');
+ok("daily free characters first, the rest from the so'm balance (rounded up), limits per request");
+
+// ---------- Fish Audio fails -> money and free characters come back ----------
+fish.fail = 503;
+const bal0 = (await db.getUser(U2))?.balance_uzs ?? 0;
+await db.creditBalance(U2, 3000, 'admin', 'test');
+r = await tts.generate(U2, { text: 'z'.repeat(40) });   // 10 free + 30 paid
+assert.equal(r.error, 'failed'); assert.equal(r.refunded, 30); assert.equal(r.balance, bal0 + 3000);
+assert.equal((await tts.quote(U2, 1)).freeLeft, 10, 'free characters of a failed job count again');
+fish.fail = null;
+ok('a failed generation refunds the balance and the free allowance');
+
+// ---------- the paid model falls back to the free one when the Fish account has no credit ----------
+fish.noCredit = true;
+r = await tts.generate(U2, { text: 'kredit yo\'q' });
+assert.equal(r.ok, true); assert.equal(r.job.model, 's3-pro-free');
+assert.deepEqual(fish.calls.slice(-2).map((c) => c.model), ['s3-pro', 's3-pro-free']);
+fish.noCredit = false;
+ok("model 'auto': s3-pro, and s3-pro-free when the account has no credit (402)");
+
+// ---------- one generation at a time per customer; admins are not charged ----------
+fish.delay = 150;
+const [a1, a2] = await Promise.all([tts.generate(U2, { text: 'birinchi' }), tts.generate(U2, { text: 'ikkinchi' })]);
+assert.equal(a1.ok, true); assert.equal(a2.error, 'running');
+fish.delay = 0;
+r = await tts.generate(ADMIN, { text: 'a'.repeat(90) });
+assert.equal(r.ok, true); assert.equal(r.cost, 0);
+ok('a double tap cannot spend twice; admins generate for free');
+
+// ---------- interrupted jobs are refunded at start-up ----------
+const res = await db.ttsReserve(U1, { text: 'yarim', chars: 5, voiceId: 'v-uz', freeDaily: 0, price: 1000, dayStart: tashkentDayStart() });
+assert.equal(res.cost, 5);
+await conn.query(`UPDATE tts_jobs SET created_at = now() - interval '1 hour' WHERE id = $1`, [res.job.id]);
+const before = Number((await db.getUser(U1)).balance_uzs);
+assert.equal(await db.ttsFailStale(10), 1);
+assert.equal(Number((await db.getUser(U1)).balance_uzs), before + 5);
+assert.equal(await db.ttsFail(res.job.id, 'again'), null, 'refunded only once');
+ok('jobs cut off by a restart are failed and refunded exactly once');
+
+// ---------- signed audio links ----------
+const link = tts.audioUrl(42, U1);
+const q = new URL(link, 'http://x').searchParams;
+assert.equal(tts.verifyAudio(42, U1, q.get('e'), q.get('s')), true);
+assert.equal(tts.verifyAudio(42, U2, q.get('e'), q.get('s')), false, 'bound to the customer');
+assert.equal(tts.verifyAudio(43, U1, q.get('e'), q.get('s')), false, 'bound to the job');
+assert.equal(tts.verifyAudio(42, U1, String(Math.floor(Date.now() / 1000) - 5), q.get('s')), false, 'expires');
+const job = (await db.ttsHistory(U1, 1))[0];
+assert.ok((await tts.audioOf(job))?.length > 0, 'recent audio served from memory');
+ok('audio links are signed per customer + job and expire');
+
+// ---------- admin voice search ----------
+const sv = await tts.searchVoices({ q: 'narr', language: 'en' });
+assert.equal(sv.items[0].id, 'v-public'); assert.equal(sv.items[0].sample, 'https://x/a.mp3'); assert.match(sv.items[0].cover, /^https:/);
+ok('admin voice search maps the Fish Audio model list');
+
+// ---------- review fixes ----------
+{
+  // the shown price is a ceiling: free allowance spent elsewhere meanwhile -> refused, nothing charged, nothing generated
+  const U3 = 7003; await db.touchUser({ id: U3, first_name: 'P', username: 'p3', language_code: 'uz' }); await db.creditBalance(U3, 1000, 'admin', 'test');
+  const calls0 = fish.calls.length;
+  let rr = await tts.generate(U3, { text: 'a'.repeat(30), maxCost: 0 });   // 10 free + 20 paid = 20 so'm, but 0 was shown
+  assert.equal(rr.error, 'price'); assert.equal(rr.cost, 20); assert.equal(fish.calls.length, calls0);
+  assert.equal(Number((await db.getUser(U3)).balance_uzs), 1000);
+  rr = await tts.generate(U3, { text: 'a'.repeat(30), maxCost: 20 }); assert.equal(rr.ok, true); assert.equal(rr.cost, 20);
+  // delivered nowhere (bot chat refused everything) -> money + free characters back, once
+  const und = await db.ttsUndeliverable(rr.job.id, 'test');
+  assert.equal(und.refunded, 20); assert.equal(Number((await db.getUser(U3)).balance_uzs), 1000);
+  assert.equal(await db.ttsUndeliverable(rr.job.id, 'again'), null);
+  // the sweep never touches a job this process is still working on (queued behind busy Fish slots)
+  fish.delay = 400;
+  const pending = tts.generate(U3, { text: 'kutmoqda' });
+  await sleep(100);
+  const live = (await conn.query(`SELECT id FROM tts_jobs WHERE status = 'pending' ORDER BY id DESC LIMIT 1`))[0].id;
+  await conn.query(`UPDATE tts_jobs SET created_at = now() - interval '1 hour' WHERE id = $1`, [live]);
+  assert.equal(await tts.sweep(6), 0, 'in-flight job kept');
+  assert.equal((await pending).ok, true); fish.delay = 0;
+}
+ok('review fixes: shown price is a ceiling, undeliverable voices refunded once, in-flight jobs survive the sweep');
+
+// CORE_TESTS_END
+
+console.log(`\nALL ${n} TTS CHECKS PASSED`);
+process.exit(0);

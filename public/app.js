@@ -527,12 +527,221 @@ function faqHtml() {
   <p class="build-tag">${_t('version')} ${esc(document.querySelector('meta[name=build]')?.content || '')} · autoplay: ${esc(apInfo.state)}${apInfo.err ? ` (${esc(apInfo.err)})` : ''}</p></section>`;
 }
 
+// ---------- text to voice ("Ovoz" tab; Fish Audio on the server) ----------
+// The composer prices the text on the device from the quote (db.ttsReserve charges atomically, so the server stays the authority).
+// ONE <audio> plays everything on the page (the result, history rows, voice samples): two voices never talk at once, and every
+// element with data-ap="<key>" mirrors that player (playing / waiting / --p progress) - re-rendered HTML picks the state up again.
+const T = { loaded: false, loading: null, err: '', on: false, voices: [], voice: null, speed: 1, speeds: [1], quote: { freeLeft: 0, freeDaily: 0, price: 0, max: 1500, exempt: false },
+  history: [], last: null, busy: false, fail: '', text: (() => { try { return sessionStorage.getItem('ttsDraft') || ''; } catch { return ''; } })() };
+const ttsOn = () => !!state.tts?.on;
+// the same cleanup as the server (src/tts.mjs cleanText): what is counted here is what will be charged
+const ttsClean = (s) => String(s ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
+const ttsLen = (s) => [...ttsClean(s)].length;   // emoji = 1, like the server
+const durTxt = (s) => { s = Math.max(0, Math.round(Number(s) || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+// soft: after a generation / error only the money side is refreshed (the voice + speed the customer is choosing stay as they are)
+function loadTts({ soft = false } = {}) {
+  T.loading ||= api('/api/tts').then((d) => {
+    Object.assign(T, { loaded: true, err: '', on: !!d.on, voices: d.voices || [], speeds: d.speeds || [1], quote: d.quote || T.quote, history: d.history || [] });
+    if (!soft || !T.voices.some((v) => v.id === T.voice)) { T.voice = d.voice; T.speed = d.speed; }
+    if (typeof d.balance === 'number') state.me.balance = d.balance;
+    return d;
+  }).finally(() => { T.loading = null; });
+  return T.loading;
+}
+function ttsCalc() {
+  const n = ttsLen(T.text); const q = T.quote || {}; const long = n > (Number(q.max) || 0);
+  if (q.exempt) return { n, free: n, cost: 0, left: null, long, low: false };
+  const left = Math.max(0, Number(q.freeLeft) || 0); const free = Math.min(n, left);
+  const cost = Math.ceil(((n - free) * (Number(q.price) || 0)) / 1000);
+  return { n, free, cost, left: left - free, long, low: cost > (Number(state.me.balance) || 0) };
+}
+// a waveform drawn from the job id (always the same shape for the same voice): base bars + an ink copy clipped to the progress
+const waveBars = (seed, n = 46) => { let x = (Number(seed) || 1) * 7919 % 233280; return Array.from({ length: n }, (_, i) => { x = (x * 9301 + 49297) % 233280; const env = 0.55 + 0.45 * Math.sin(Math.PI * (i + 0.5) / n); return `<i style="height:${Math.round(18 + 78 * (0.3 + 0.7 * (x / 233280)) * env)}%"></i>`; }).join(''); };
+const apBtnIc = () => `${ic('play', 'fill ap-pl')}${ic('pause', 'ap-pa')}`;
+function apHtml(key, src, dur, seed) {
+  const bars = waveBars(seed);
+  return `<div class="ap" data-ap="${esc(key)}"><button class="ap-b" data-apk="${esc(key)}" data-src="${esc(src)}" aria-label="▶">${apBtnIc()}</button>
+    <div class="ap-w" data-apseek="${esc(key)}" data-src="${esc(src)}"><div class="ap-wb">${bars}</div><div class="ap-wb f" aria-hidden="true">${bars}</div></div>
+    <span class="ap-t tnum" data-dur="${Number(dur) || 0}">0:00 / ${durTxt(dur)}</span></div>`;
+}
+const AP = { el: null, key: '', wait: false };
+function apAudio() {
+  if (AP.el) return AP.el;
+  const a = AP.el = new Audio(); a.preload = 'auto';
+  for (const ev of ['play', 'pause', 'timeupdate', 'durationchange', 'loadedmetadata']) a.addEventListener(ev, apSync);
+  a.addEventListener('waiting', () => { AP.wait = true; apSync(); });
+  a.addEventListener('playing', () => { AP.wait = false; apSync(); });
+  a.addEventListener('ended', () => { a.currentTime = 0; AP.wait = false; apSync(); });
+  a.addEventListener('error', () => { if (!AP.key || !a.getAttribute('src')) return; AP.wait = false; a.pause(); apSync(); toast(_t('tts_play_err'), true); });
+  return a;
+}
+function apSync() {
+  const a = AP.el; const playing = !!a && !a.paused && !a.ended;
+  const d = a && Number.isFinite(a.duration) && a.duration > 0 ? a.duration : 0;
+  for (const el of $$('[data-ap]')) {
+    const on = !!a && el.dataset.ap === AP.key;
+    el.classList.toggle('playing', on && playing); el.classList.toggle('wait', on && playing && AP.wait);
+    el.style.setProperty('--p', `${on && d ? Math.min(100, (a.currentTime / d) * 100).toFixed(2) : 0}%`);
+    const tt = el.querySelector('.ap-t');
+    if (tt) tt.textContent = `${durTxt(on ? a.currentTime : 0)} / ${durTxt(on && d ? d : tt.dataset.dur)}`;
+  }
+}
+function apToggle(key, src, { quiet = false } = {}) {
+  if (!/^(\/tts\/|https:\/\/)/.test(String(src || ''))) return;   // our signed links and the https samples from the server only
+  const a = apAudio();
+  if (AP.key === key && !a.paused) { a.pause(); return; }
+  if (AP.key !== key) { AP.key = key; a.src = src; AP.wait = true; }
+  a.play().catch((e) => { AP.wait = false; apSync(); if (!quiet && e?.name !== 'AbortError') toast(_t('tts_play_err'), true); });
+  apSync();
+  if (!quiet) tg?.HapticFeedback?.impactOccurred?.('light');
+}
+function apSeek(key, src, frac) {
+  const a = AP.el;
+  if (!a || AP.key !== key || !(a.duration > 0)) return apToggle(key, src);   // not this one yet: start it
+  a.currentTime = Math.max(0, Math.min(1, frac)) * a.duration; apSync();
+}
+const apStop = () => { if (AP.el && !AP.el.paused) AP.el.pause(); };
+
+function voiceCard(v, i = 0) {
+  const on = v.id === T.voice; const key = `s:${v.id}`;
+  const flag = LANGS.includes(v.lang) ? EM('flag-' + v.lang, 'flag') : v.lang ? `<i class="tv-lc">${esc(String(v.lang).slice(0, 5).toUpperCase())}</i>` : '';
+  return `<button class="tv${on ? ' on' : ''}" data-tvoice="${esc(v.id)}" aria-pressed="${on}" style="--i:${Math.min(i, 10)};--h:${hue(v.id + v.name)}">
+    <span class="tv-av"><b>${esc(initialOf(v.name || '?'))}</b>${v.cover ? `<img src="${esc(v.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}</span>
+    ${v.sample ? `<span class="tv-s" role="button" tabindex="0" data-ap="${esc(key)}" data-apk="${esc(key)}" data-src="${esc(v.sample)}" aria-label="${esc(_t('tts_sample'))}" title="${esc(_t('tts_sample'))}">${apBtnIc()}</span>` : ''}
+    <span class="tv-n">${esc(clean(v.name) || '-')}</span><span class="tv-l">${flag}</span>${on ? `<span class="tv-ok">${ic('check', 'sm')}</span>` : ''}</button>`;
+}
+const freePill = () => { const q = T.quote || {}; return q.exempt ? _t('tts_free_unl') : _t('tts_free_pill', fmt(q.freeLeft || 0)); };
+function ttsResHtml() {
+  const j = T.last; if (!j) return '';
+  return `<article class="card glass tts-res" id="ttsRes"><div class="tts-h"><h3>${ic('wave', 'sm')}${esc(_t('tts_res_h'))}</h3><span class="tag tnum">${esc(clean(j.voice))} · ${esc(j.speed)}×</span></div>
+    ${apHtml(`j:${j.id}`, j.url, j.duration, j.id)}
+    <p class="tts-q">${esc(j.text)}</p>
+    <div class="tts-ra"><span class="tts-sent${j.sent ? '' : ' no'}">${ic(j.sent ? 'send' : 'x', 'sm')}${esc(_t(j.sent ? 'tts_sent' : 'tts_not_sent'))}</span><button class="btn-mint btn-sm" data-ttsdl="${j.id}">${ic('down', 'sm')}${esc(_t('tts_dl'))}</button></div></article>`;
+}
+const ttsRow = (x, i) => `<li class="th-i" data-ap="j:${x.id}" style="--i:${Math.min(i, 10)}"><button class="th-pb" data-apk="j:${x.id}" data-src="${esc(x.url)}" aria-label="▶">${apBtnIc()}</button>
+  <div class="th-t"><b>${esc(x.text)}</b><small class="tnum">${esc(clean(x.voice))} · ${durTxt(x.duration)} · ${esc(_t('tts_chars', fmt(x.chars)))} · ${x.cost ? esc(sum(x.cost)) : esc(_t('tts_free_word'))}${x.at ? ` · ${esc(histDate(x.at))}` : ''}</small></div>
+  <button class="th-dl" data-ttsdl="${x.id}" aria-label="${esc(_t('tts_dl'))}" title="${esc(_t('tts_dl'))}">${ic('down', 'sm')}</button><i class="th-p"></i></li>`;
+function ttsHistHtml() {
+  const h = T.history || [];
+  return `<article class="card glass tts-hist"><div class="tts-h"><h3>${ic('clock', 'sm')}${esc(_t('tts_hist_h'))}</h3>${h.length ? `<span class="tag tnum">${h.length}</span>` : ''}</div>
+    ${h.length ? `<ul class="th-list">${h.map(ttsRow).join('')}</ul>` : `<p class="ref-note">${esc(_t('tts_hist_empty'))}</p>`}</article>`;
+}
+const eqBars = (n) => Array.from({ length: n }, (_, k) => `<i style="--k:${k}"></i>`).join('');
+function viewVoice() {
+  const offBox = () => `${emptyBox('mic', _t('tts_off_t'), _t('tts_off'))}<button class="btn-ink btn-block" data-tab="catalog">${_t('goto_catalog')}</button>`;
+  if (!ttsOn()) return offBox();
+  if (T.err) return `${emptyBox('search-off', _t('err'), T.err)}<button class="btn-ink btn-block" data-ttsretry>${ic('wave', 'sm')}${esc(_t('tts_go'))}</button>`;
+  if (!T.loaded) {
+    loadTts().then(() => { if (state.tab === 'voice') render(true); }).catch((e) => { T.err = e.message; if (state.tab === 'voice') render(true); });
+    return '<div class="skel tts-skel"></div><div class="skel"></div>';
+  }
+  if (!T.on || !T.voices.length) return offBox();
+  const q = T.quote || {};
+  return `<div class="tts">
+    <section class="tts-hero"><span class="th-art" aria-hidden="true">${eqBars(7)}</span>
+      <div class="th-t"><h2>${esc(_t('tts_title'))}</h2><p>${esc(_t('tts_lead'))}</p></div>
+      <div class="th-pills"><span class="th-pill y">${ic('spark', 'sm')}<span id="ttsFree">${esc(freePill())}</span></span>${q.price > 0 && !q.exempt ? `<span class="th-pill">${ic('wallet', 'sm')}${esc(_t('tts_price_note', fmt(q.price)))}</span>` : ''}</div></section>
+    <div class="tts-grid"><div class="tts-main">
+      <section class="tts-sec"><div class="tts-sh"><h3>${esc(_t('tts_voices_h'))}</h3><span class="tnum">${T.voices.length}</span></div>
+        <div class="tv-row" id="ttsVoices">${T.voices.map(voiceCard).join('')}</div></section>
+      <article class="card glass tts-card">
+        <div class="tts-h"><h3>${ic('text', 'sm')}${esc(_t('tts_text_h'))}</h3><button class="tts-x" data-ttsclear${T.text ? '' : ' hidden'}>${ic('x', 'sm')}${esc(_t('tts_clear'))}</button></div>
+        <textarea id="ttsText" class="tts-ta" rows="5" maxlength="${(Number(q.max) || 1500) * 2}" placeholder="${esc(_t('tts_ph'))}" aria-label="${esc(_t('tts_text_h'))}" spellcheck="false">${esc(T.text)}</textarea>
+        <div class="tts-meter"><span class="tts-mb"><i id="ttsBar"></i></span><span class="tts-cnt tnum" id="ttsCnt">0 / ${fmt(q.max)}</span></div>
+        <p class="tts-cost" id="ttsCost" role="status"></p>
+        <div class="tts-sp"><span>${esc(_t('tts_speed_h'))}</span><div class="tts-spc">${(T.speeds || []).map((s) => `<button class="tts-sb${s === T.speed ? ' on' : ''}" data-tspeed="${s}">${s}×</button>`).join('')}</div></div>
+      </article>
+      <button class="btn-ink btn-block tts-go" id="ttsGo" data-ttsgo><span class="tg-l">${ic('mic')}<b>${esc(_t('tts_go'))}</b></span><span class="tg-b"><span class="tg-w" aria-hidden="true">${eqBars(9)}</span><b>${esc(_t('tts_going'))}</b></span></button>
+      <div class="tts-low" id="ttsLow" hidden><span id="ttsLowT"></span><button class="btn-yellow btn-sm" data-tab="profile">${ic('wallet', 'sm')}${esc(_t('tts_topup'))}</button></div>
+      <p class="tts-err" id="ttsErr" role="alert" hidden></p>
+    </div>
+    <div class="tts-side" id="ttsSide">${ttsResHtml()}${ttsHistHtml()}</div></div></div>`;
+}
+// counter, price line, button and the balance hint follow every keystroke without re-rendering the page (focus + caret stay put)
+function ttsLive() {
+  const cnt = $('#ttsCnt'); if (!cnt) return;
+  const c = ttsCalc(); const q = T.quote || {};
+  cnt.textContent = `${fmt(c.n)} / ${fmt(q.max)}`; cnt.classList.toggle('bad', c.long);
+  const bar = $('#ttsBar'); bar.style.width = `${Math.min(100, (c.n / (Number(q.max) || 1)) * 100)}%`; bar.classList.toggle('bad', c.long); bar.classList.toggle('warn', !c.long && c.n > (Number(q.max) || 0) * 0.85);
+  let txt, tone = '';
+  if (c.long) { txt = _t('tts_long', fmt(q.max)); tone = 'bad'; }
+  else if (q.exempt) { txt = _t('tts_cost_admin'); tone = 'ok'; }
+  else if (!c.n) txt = _t('tts_cost_none', fmt(q.freeLeft || 0));
+  else if (!c.cost) { txt = _t('tts_cost_free', fmt(c.left)); tone = 'ok'; }
+  else { txt = _t('tts_cost', fmt(c.cost), c.free ? fmt(c.free) : 0); tone = c.low ? 'bad' : 'pay'; }
+  const cost = $('#ttsCost'); cost.className = `tts-cost ${tone}`; cost.innerHTML = `${ic(tone === 'bad' ? 'x' : tone === 'ok' ? 'check' : tone === 'pay' ? 'wallet' : 'spark', 'sm')}<span>${esc(txt)}</span>`;
+  const go = $('#ttsGo'); go.disabled = T.busy || !c.n || c.long || c.low; go.classList.toggle('busy', T.busy);
+  const low = $('#ttsLow'); low.hidden = !c.low || c.long || T.busy;
+  if (!low.hidden) $('#ttsLowT').textContent = _t('tts_low', fmt(c.cost), fmt(state.me.balance || 0));
+  const er = $('#ttsErr'); er.hidden = !T.fail || T.busy; er.textContent = T.fail ? `⚠️ ${T.fail}` : '';   // the last failure stays until the text changes
+  const x = $('[data-ttsclear]'); if (x) x.hidden = !T.text;
+  const fp = $('#ttsFree'); if (fp) fp.textContent = freePill();
+}
+const growTa = (ta) => { ta.style.height = 'auto'; ta.style.height = `${Math.min(380, Math.max(140, ta.scrollHeight + 4))}px`; };
+let ttsDraftT = 0, ttsPrefT = 0;
+function ttsInput(ta) {
+  T.text = ta.value; T.fail = ''; growTa(ta); ttsLive();
+  clearTimeout(ttsDraftT); ttsDraftT = setTimeout(() => { try { sessionStorage.setItem('ttsDraft', T.text.slice(0, 20000)); } catch {} }, 400);   // a draft survives closing the app by mistake
+}
+// the voice / speed choice is kept on the server (the bot uses the same one); a few quick taps = one request
+const savePrefs = () => { clearTimeout(ttsPrefT); ttsPrefT = setTimeout(() => api('/api/tts/prefs', { voice: T.voice, speed: T.speed }).catch(() => {}), 500); };
+function ttsVoice(id) {
+  if (id === T.voice || !T.voices.some((v) => v.id === id)) return;
+  T.voice = id; track('tts_voice', id);
+  const row = $('#ttsVoices'); if (row) { const x = row.scrollLeft; row.innerHTML = T.voices.map(voiceCard).join(''); row.scrollLeft = x; row.classList.add('noanim'); }
+  $('#main').dataset.h = ''; apSync(); savePrefs(); tg?.HapticFeedback?.selectionChanged();
+}
+function ttsSpeed(s) {
+  if (s === T.speed || !(T.speeds || []).includes(s)) return;
+  T.speed = s; $$('[data-tspeed]').forEach((b) => b.classList.toggle('on', Number(b.dataset.tspeed) === s));
+  $('#main').dataset.h = ''; savePrefs(); tg?.HapticFeedback?.selectionChanged();
+}
+function ttsPaintSide(fresh = false) {
+  const side = $('#ttsSide'); if (!side) return;
+  side.innerHTML = ttsResHtml() + ttsHistHtml(); $('#main').dataset.h = '';
+  if (fresh) { const r = $('#ttsRes'); if (r) { restart(r, 'tts-pop'); if (matchMedia('(max-width:899px)').matches) setTimeout(() => r.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' }), 80); } }
+  apSync();
+}
+async function ttsGenerate() {
+  const c = ttsCalc();
+  if (T.busy || !c.n || c.long) return;
+  if (c.low) { toast(_t('tts_low', fmt(c.cost), fmt(state.me.balance || 0)), true); return; }
+  T.busy = true; T.fail = ''; apStop(); ttsLive(); track('tts_gen', String(c.n));
+  tg?.HapticFeedback?.impactOccurred?.('medium');
+  try {
+    const r = await api('/api/tts', { text: T.text, voice: T.voice, speed: T.speed, cost: c.cost });   // the server refuses a higher price than shown
+    T.quote = r.quote || T.quote; if (typeof r.balance === 'number') state.me.balance = r.balance;
+    T.last = { ...r.job, sent: !!r.sent };
+    T.history = [r.job, ...T.history.filter((h) => h.id !== r.job.id)].slice(0, 12);
+    renderHeader(); ttsPaintSide(true); toast(_t('tts_done'));
+    apToggle(`j:${r.job.id}`, r.job.url, { quiet: true });   // plays right away where the WebView allows it (no gesture after an await on iOS)
+  } catch (e) {
+    toast(e.message, true);
+    if (e.code !== 'insufficient') T.fail = e.message;   // "not enough balance" has its own box with the top-up button
+    if (e.code === 'off') { state.tts = { on: false }; T.loaded = false; T.busy = false; renderHeader(); render(true); return; }
+    loadTts({ soft: true }).then(() => { renderHeader(); ttsLive(); }).catch(() => {});   // the price / balance / free characters may have changed
+  } finally { T.busy = false; ttsLive(); }
+}
+function ttsDownload(id) {
+  const j = (T.last?.id === id ? T.last : null) || T.history.find((h) => h.id === id); if (!j) return;
+  track('tts_dl');
+  const abs = new URL(`${j.url}&dl=1`, location.href).href; const name = `ovoz-${id}.mp3`;
+  // Telegram 8.0+: its own "save file" dialog (a plain download link does nothing inside most WebViews)
+  if (tg?.downloadFile && tg.isVersionAtLeast?.('8.0')) { try { tg.downloadFile({ url: abs, file_name: name }); return; } catch {} }
+  const a = document.createElement('a'); a.href = abs; a.download = name; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove();
+  toast(_t('tts_dl_started'));
+}
+
 function renderHeader() {
   $('#hBalV').textContent = fmt(state.me.balance);
   const hs = $('#hStar'); if (hs) { hs.hidden = !state.me.stars; $('#hStarV').textContent = fmt(state.me.stars || 0); }
   const n = owned().length; const c = $('#hCount'); c.hidden = !n; c.textContent = n;
+  // the "Ovoz" tab exists only while voice generation is switched on: the dock is 3 or 4 columns, the indicator follows the visible ones
+  const vb = $('.dock [data-tab="voice"]'); if (vb) vb.hidden = !ttsOn();
+  const shown = $$('.dock button').filter((b) => !b.hidden).map((b) => b.dataset.tab);
   $$('.dock button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.tab));
-  $('.dock').style.setProperty('--i', Math.max(0, ['catalog', 'mine', 'profile'].indexOf(state.tab)));
+  const dock = $('.dock'); dock.style.setProperty('--n', shown.length); dock.classList.toggle('n4', shown.length > 3);
+  dock.style.setProperty('--i', Math.max(0, shown.indexOf(state.tab)));
   renderSecTabs();
 }
 // ---------- catalog heading + section tabs (outside <main>: they stay above the robot curtain, so a second tap can queue) ----------
@@ -557,7 +766,7 @@ const settleImages = () => $$('img.ph').forEach((i) => { if (i.complete) i.class
 function render(quiet = false) {
   stopPreview();
   const y = window.scrollY;
-  const views = { catalog: viewCatalog, mine: viewMine, profile: viewProfile };
+  const views = { catalog: viewCatalog, mine: viewMine, voice: viewVoice, profile: viewProfile };
   const main = $('#main');
   const first = !state.rendered && state.loaded;
   main.classList.toggle('noanim', quiet);
@@ -586,6 +795,8 @@ function wireDynamic() {
     clearTimeout(wireDynamic._sq); const q = state.q.trim().toLowerCase();
     if (q.length >= 2) wireDynamic._sq = setTimeout(() => track('search', q), 1400);   // typing paused: that is what they looked for
   });
+  const ta = $('#ttsText'); if (ta) { growTa(ta); ttsLive(); }
+  apSync();
   $('#getPhone')?.addEventListener('click', () => {
     track('phone');
     if (!tg?.requestContact) return toast(_t('phone_hint'), true);
@@ -818,6 +1029,7 @@ function setTab(t) {
   if (t === state.tab && $('#sheet').hidden) { window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' }); return; }
   tabScroll[state.tab] = window.scrollY;
   if (state.tab === 'profile' && t !== 'profile') { state.ptab = 'acc'; tabScroll.profile = 0; }   // coming back to Profil always starts on Hisob
+  if (state.tab === 'voice' && t !== 'voice') apStop();
   closeSheet(); stopPreview();
   state.tab = t; renderHeader();            // the dock indicator slides right away
   track('view', placeNow());
@@ -1110,7 +1322,9 @@ async function refresh({ quiet = false } = {}) {
   if (d.unchanged) return false;
   const prev = { loaded: state.loaded, balance: state.me.balance, stars: state.me.stars || 0, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)), orders: new Map(state.products.map((p) => [p.id, p.orderId])) };
   if (d.me?.lang && !state.langBusy && d.me.lang !== LANG && LANGS.includes(d.me.lang)) applyLang(d.me.lang);   // changed in the bot chat
-  Object.assign(state, { history: d.history || [], topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, loaded: true, sig: d.sig });
+  const ttsWas = ttsOn();
+  Object.assign(state, { history: d.history || [], topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, tts: d.tts || { on: false }, loaded: true, sig: d.sig });
+  if (ttsWas !== ttsOn()) T.loaded = false;   // switched on / off in the admin panel: voices and prices are read again
   rankProducts();
   if (state.cat !== 'Hammasi' && !cats().includes(state.cat)) state.cat = 'Hammasi';
   if (quiet && prev.loaded) notifyChanges(prev);
@@ -1122,7 +1336,9 @@ async function refresh({ quiet = false } = {}) {
   if (d.me && d.me.lang_chosen === false) showLangGate();
   if (!state.rendered) { render(); return true; }
   renderHeader();
-  if (state.tab === 'catalog') { if (pv || secRun) state.dirty = true; else renderList(true); } else render(quiet);
+  if (state.tab === 'catalog') { if (pv || secRun) state.dirty = true; else renderList(true); }
+  else if (state.tab === 'voice' && ttsWas === ttsOn()) ttsLive();   // never rebuild the composer under the customer's fingers (text, caret, playing audio)
+  else render(quiet);
   prefetchOthers();
   return true;
 }
@@ -1278,6 +1494,15 @@ async function download(orderId) {
 document.addEventListener('submit', (e) => { if (e.target.id === 'promoForm') { e.preventDefault(); redeemPromo(e.target); return; } if (e.target.id === 'tpForm') { e.preventDefault(); payTopup(Number($('#tpIn').value), e.target.querySelector('button')); } });
 document.addEventListener('click', async (e) => {
   const t = e.target; let x;
+  // "Ovoz" tab (the sample button sits inside a voice card: it is checked first, so it plays instead of selecting)
+  if ((x = t.closest('[data-apk]'))) { e.preventDefault(); track('tts_play', x.dataset.apk.slice(0, 1)); apToggle(x.dataset.apk, x.dataset.src); return; }
+  if ((x = t.closest('[data-apseek]'))) { const b = x.getBoundingClientRect(); apSeek(x.dataset.apseek, x.dataset.src, (e.clientX - b.left) / (b.width || 1)); return; }
+  if ((x = t.closest('[data-tvoice]'))) { ttsVoice(x.dataset.tvoice); return; }
+  if ((x = t.closest('[data-tspeed]'))) { ttsSpeed(Number(x.dataset.tspeed)); return; }
+  if (t.closest('[data-ttsgo]')) { ttsGenerate(); return; }
+  if ((x = t.closest('[data-ttsdl]'))) { ttsDownload(Number(x.dataset.ttsdl)); return; }
+  if (t.closest('[data-ttsclear]')) { const ta = $('#ttsText'); if (ta) { ta.value = ''; ttsInput(ta); ta.focus(); } return; }
+  if (t.closest('[data-ttsretry]')) { T.err = ''; render(true); return; }
   if ((x = t.closest('[data-pay]'))) {
     const p = state.products.find((q) => q.id === x.dataset.id); if (!p) return;
     return ({ stars: payStars, wallet: payWallet, balance: payBalance, card: payCard, click: payClick }[x.dataset.pay])(p, x);
@@ -1354,7 +1579,7 @@ function coverFallback(img) {
 document.addEventListener('error', (e) => {
   if (e.target.tagName === 'IMG' && coverFallback(e.target)) return;
   if (e.target.classList?.contains('ph')) e.target.classList.add('ld');
-  if (e.target.closest?.('.me-av')) e.target.remove();   // profile photo failed to load -> the initial letter stays
+  if (e.target.closest?.('.me-av,.tv-av')) e.target.remove();   // profile photo / voice cover failed to load -> the initial letter stays
 }, true);
 // feed cards without a stored aspect take it from the poster once it has loaded
 document.addEventListener('load', (e) => {
@@ -1367,6 +1592,10 @@ tg?.BackButton?.onClick(closeSheet);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('pfs')) state.exitPfs?.(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) hideAllReveals(); else if (state.loaded) refresh({ quiet: true }).catch(() => {}); });   // secrets are wiped as soon as the app goes to the background
 addEventListener('pagehide', hideAllReveals);
+document.addEventListener('input', (e) => { if (e.target.id === 'ttsText') ttsInput(e.target); });
+document.addEventListener('keydown', (e) => { if (e.target.id === 'ttsText' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ttsGenerate(); } });   // Ctrl+Enter on a computer
+document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList?.contains('tv-s')) { e.preventDefault(); e.target.click(); } });   // the sample "button" is a span inside a button
+document.addEventListener('visibilitychange', () => { if (document.hidden) apStop(); });
 
 // ---------- boot ----------
 (async () => {
@@ -1386,6 +1615,7 @@ addEventListener('pagehide', hideAllReveals);
     if (wp && secOf(wp) !== state.sec) { state.sec = secOf(wp); state.cat = 'Hammasi'; render(); }   // a deep link opens normally; the catalog behind it shows the product's own section (the saved choice is kept)
     track('section', state.sec);
     if (want) openProduct(want);
+    else if (new URLSearchParams(location.search).get('tts') === '1' && ttsOn()) setTab('voice');   // bot "open in Mini App" buttons
     prefetchOthers();
   } catch (e) {
     $('#main').innerHTML = `<div class="empty glass center-note">${ic('search-off')}<b>${_t('err')}</b><span>${esc(e.message)}</span></div>`;

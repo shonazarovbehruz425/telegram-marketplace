@@ -9,7 +9,8 @@ import { esc, fmt } from './util.mjs';
 
 // what the Mini App may report (anything else is ignored)
 const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
-  'lang_gate', 'share', 'ref_copy', 'phone', 'fullscreen', 'faq', 'hist_all', 'dl', 'send_bot', 'id_copy', 'section', 'item_view', 'item_copy']);
+  'lang_gate', 'share', 'ref_copy', 'phone', 'fullscreen', 'faq', 'hist_all', 'dl', 'send_bot', 'id_copy', 'section', 'item_view', 'item_copy',
+  'tts_gen', 'tts_voice', 'tts_play', 'tts_dl']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -172,6 +173,15 @@ export function createHttp({ db, core, bot, env, root, admin }) {
   }
   const soldOut = (res, t) => json(res, 409, { error: t.e_soldout, code: 'soldout' });
 
+  // ---- text-to-speech (src/tts.mjs) for the Mini App "Ovoz" tab ----
+  // generate() error code -> HTTP status: the client shows `error` (already in the customer's language) and branches on `code`
+  const TTS_STATUS = { off: 503, empty: 400, too_long: 400, no_voice: 400, running: 409, busy: 503, insufficient: 402, failed: 502, price: 409 };
+  // what the composer needs to price a text before sending it (the server stays authoritative: db.ttsReserve charges atomically)
+  const ttsQuote = async (uid) => { const q = await core.tts.quote(uid, 0); return { freeLeft: q.freeLeft, freeDaily: q.freeDaily, price: q.price, max: q.max, exempt: q.exempt }; };
+  const ttsItem = (j, uid) => ({ id: j.id, text: String(j.text || '').slice(0, 160), chars: j.chars, cost: Number(j.cost_uzs) || 0, voice: j.voice_name || '', speed: Number(j.speed) || 1,
+    duration: Number(j.duration) || 0, at: Number(j.created_at) || 0, url: core.tts.audioUrl(j.id, uid) });
+  const balanceOf = async (uid) => Number((await db.getUser(uid))?.balance_uzs) || 0;
+
   async function api(req, res, url) {
     const user = authUser(req);
     if (!user) return json(res, 401, { error: tr(null).e_open_tg });
@@ -204,6 +214,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
           },
         },
         history,
+        tts: { on: core.tts.enabled() },   // the "Ovoz" dock tab is shown only while customers can actually generate
         products: shownProducts(paidMap).map((p) => ({ ...view(core.texts.localize(p, row.lang), paidMap), views: views.get(p.id) || 0 })),   // texts in the customer's language
       };
       // polling: when nothing changed since the client's last copy, answer with a tiny "unchanged"
@@ -211,8 +222,50 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       if (url.searchParams.get('sig') === sig) return json(res, 200, { unchanged: true, sig });
       return jsonZ(req, res, 200, { ...state, sig });
     }
+    if (route === 'GET /api/tts') {
+      const tts = core.tts; const c = tts.config();
+      const [pf, quote, balance, hist] = await Promise.all([tts.prefs(user.id), ttsQuote(user.id), balanceOf(user.id), db.ttsHistory(user.id, 12)]);
+      return jsonZ(req, res, 200, {
+        on: tts.enabled(),
+        voices: c.voices.map((v) => ({ id: v.id, name: v.name || '', lang: v.lang || '', sample: /^https:\/\//i.test(v.sample || '') ? v.sample : '', cover: /^https:\/\//i.test(v.cover || '') ? v.cover : '', default: !!v.default })),
+        voice: pf.voice?.id || null, speed: pf.speed, speeds: tts.SPEEDS, quote, balance,
+        history: hist.map((j) => ttsItem(j, user.id)),
+      });
+    }
     if (req.method !== 'POST') return json(res, 404, { error: 'not found' });
     const body = await readJson(req);
+
+    if (url.pathname === '/api/tts') {
+      // a generation costs a Fish Audio call: a few per minute is plenty for a person (the per-customer lock in tts.generate stops double taps)
+      if (limited(`tts${user.id}`, 12, 60000)) return json(res, 429, { error: t.e_many });
+      const r = await core.tts.generate(user.id, { text: typeof body.text === 'string' ? body.text : '', voiceId: typeof body.voice === 'string' && body.voice ? body.voice : null, speed: body.speed ?? null, source: 'app',
+        maxCost: Number.isFinite(Number(body.cost)) && body.cost !== null && body.cost !== '' ? Math.max(0, Number(body.cost)) : null });   // the price the app showed
+      if (!r.ok) {
+        return json(res, TTS_STATUS[r.error] || 502, { error: core.tts.errorText(t, r), code: r.error, ...(r.balance !== undefined ? { balance: r.balance } : {}),
+          ...(r.error === 'insufficient' || r.error === 'too_long' || r.error === 'price' ? { quote: await ttsQuote(user.id) } : {}) });
+      }
+      // the voice message also lands in the bot chat; a blocked bot / Telegram hiccup must not lose the result the customer already paid for
+      let sent = false;
+      try { sent = !!(await core.tts.sendToChat(user.id, r, { caption: t.tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration) })); }
+      catch (e) { console.error('[tts send]', r.job.id, e.message); }
+      await db.setTtsPrefs(user.id, { voice: r.voice.id, speed: Number(r.job.speed) || null }).catch(() => {});   // the choice is kept for the next visit (and for the bot)
+      return json(res, 200, {
+        ok: true, sent,
+        job: { id: r.job.id, chars: r.job.chars, cost: r.cost, freeChars: r.freeChars, duration: Number(r.job.duration) || 0, voice: r.voice.name || '', speed: Number(r.job.speed) || 1,
+          at: tsOf(r.job.created_at), text: String(r.job.text || '').slice(0, 160), url: core.tts.audioUrl(r.job.id, user.id) },
+        balance: r.balance, quote: await ttsQuote(user.id),
+      });
+    }
+    if (url.pathname === '/api/tts/prefs') {
+      const voice = body.voice === undefined || body.voice === null ? null : String(body.voice);
+      const speed = body.speed === undefined || body.speed === null ? null : Number(body.speed);
+      if (voice !== null && !core.tts.voices().some((v) => v.id === voice)) return json(res, 400, { error: t.e_tts_voice, code: 'no_voice' });
+      if (speed !== null && !core.tts.SPEEDS.includes(speed)) return json(res, 400, { error: 'speed', code: 'speed' });
+      if (voice === null && speed === null) return json(res, 400, { error: 'empty', code: 'empty' });
+      await db.setTtsPrefs(user.id, { voice, speed });
+      const pf = await core.tts.prefs(user.id);
+      return json(res, 200, { ok: true, voice: pf.voice?.id || null, speed: pf.speed });
+    }
 
     if (url.pathname === '/api/track') {   // usage statistics from the Mini App (batched)
       if (limited(`tr${user.id}`, 90, 60000)) return json(res, 429, { error: t.e_many });
@@ -389,6 +442,34 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         const loc = core.storage.locate(key, { type: 'video/mp4', stable: true });
         if (loc.file) return serveFile(req, res, loc.file, { type: 'video/mp4', cache: IMMUTABLE });
         return res.writeHead(302, { Location: loc.redirect, 'Cache-Control': 'public, max-age=3600' }).end();
+      }
+
+      // a generated voice for the Mini App player: /tts/<jobId>.mp3?u=<userId>&e=<expiry>&s=<sig> (core.tts.audioUrl). <audio src> cannot send the
+      // Telegram auth header, so the link itself is the permission: signed for one customer + one job, valid 6 hours. Anything else is a plain 404.
+      m = /^\/tts\/(\d{1,15})\.mp3$/.exec(url.pathname);
+      if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+        const nf = () => res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end('Not found');
+        const uid = url.searchParams.get('u') || '';
+        if (!core.tts.verifyAudio(m[1], uid, url.searchParams.get('e') || '', url.searchParams.get('s'))) return nf();
+        if (limited(`tts-a:${uid}`, 240)) return res.writeHead(429, { 'Cache-Control': 'no-store' }).end('Too many requests');   // seeking = many range requests
+        const job = await db.ttsGet(Number(m[1]));
+        if (!job || String(job.user_id) !== uid || job.status !== 'ok') return nf();
+        const buf = await core.tts.audioOf(job);
+        if (!buf) return nf();
+        const size = buf.length;
+        const h = { 'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' };
+        // ?dl=1: "save the file" (Telegram's downloadFile needs an attachment; Telegram Web fetches it from its own origin)
+        if (url.searchParams.get('dl') === '1') Object.assign(h, { 'Content-Disposition': `attachment; filename="ovoz-${job.id}.mp3"`, 'Access-Control-Allow-Origin': 'https://web.telegram.org' });
+        let start = 0, end = size - 1, status = 200;
+        const rg = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+        if (rg && (rg[1] || rg[2])) {   // iOS / Safari will not play audio without byte ranges
+          if (rg[1]) { start = Number(rg[1]); end = rg[2] ? Math.min(Number(rg[2]), size - 1) : size - 1; } else { start = Math.max(0, size - Number(rg[2])); }
+          if (start > end || start >= size) return res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end();
+          status = 206; h['Content-Range'] = `bytes ${start}-${end}/${size}`;
+        }
+        h['Content-Length'] = end - start + 1;
+        res.writeHead(status, h);
+        return res.end(req.method === 'HEAD' ? undefined : buf.subarray(start, end + 1));
       }
 
       // referral: a friend opens a YouTube / Instagram / other channel through this link -> the click is recorded, then 302 to the channel.
