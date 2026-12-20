@@ -8,6 +8,7 @@ import { esc, fmt } from './util.mjs';
 import { tr } from './i18n.mjs';
 import { createClick } from './click.mjs';
 import { createReseller } from './reseller.mjs';
+import { createProductText } from './ptext.mjs';
 import { isSection, SECTION_DELIVERIES, isStockDelivery, isRepeatable } from './sections.mjs';
 export { esc, fmt };
 const DOC_LIMIT = 49 * 1024 * 1024;
@@ -18,7 +19,7 @@ export const STOCK_TTL_SEC = 30 * 60;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const soldOutError = () => Object.assign(new Error('sold out'), { code: 'SOLD_OUT' });
 
-export function createCore({ db, tg, env, root, r2 = null, storage = null, clickFetch, resellerFetch }) {
+export function createCore({ db, tg, env, root, r2 = null, storage = null, clickFetch, resellerFetch, translateFetch }) {
   let reseller = null;   // set at the end (src/reseller.mjs); product() asks it about 'rs-' products
   const catalog = JSON.parse(fs.readFileSync(path.join(root, 'catalog.json'), 'utf8')).products;
   const byId = new Map(catalog.map((p) => [p.id, p]));
@@ -710,6 +711,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
     redeemPromo, starsOrderFor, clickOrderFor, finishPaid, serial, readyStock, readyOrder, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
     onDuplicateOwned, notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, sweepReferrals, startSweeper, ORDER_TTL_SEC, langOf,
   };
+  api.texts = createProductText({ env, db, core: api, ...(translateFetch ? { fetchImpl: translateFetch } : {}) });   // product texts in uz / en / ru
   reseller = createReseller({ env, db, core: api, ...(resellerFetch ? { fetchImpl: resellerFetch } : {}) });
   api.reseller = reseller;
   api.click = createClick({ env, db, core: api, botUsername: botName, ...(clickFetch ? { fetchImpl: clickFetch } : {}) });

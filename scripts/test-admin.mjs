@@ -1235,7 +1235,7 @@ ok('broadcast attachments (validation, caption, file_id reuse, long text split)'
   const kCover = await upKey('poster', 'c.png', png);
   r = await A('/products/my-prog', { poster_key: kCover }); assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(core.product('my-prog').hasCover, true); assert.equal((await fetch(`${url}/media/my-prog.jpg`)).status, 200); assert.equal((await fetch(`${url}/media/my-prog.mp4`)).status, 404);
-  assert.match((await U(U1, '/api/state')).body.products.find((p) => p.id === 'my-prog').poster, /^\/media\/my-prog\.jpg\?v=\d+$/);
+  assert.match((await U(U1, '/api/state')).body.products.find((p) => p.id === 'my-prog').poster, /^\/media\/my-prog\.jpg\?v=[0-9a-f]{10}$/);
   const cu = await core.coverUpload(core.product('my-prog')); assert.ok(cu.photo.path || cu.photo.buffer); assert.match(cu.photo.filename, /c\.png/);
   await A('/products/my-prog', { active: false }); assert.equal((await fetch(`${url}/media/my-prog.jpg`)).status, 404, 'hidden products serve no media'); await A('/products/my-prog', { active: true });
   r = await A('/products/my-prog', { clear_poster: true }); assert.equal(r.status, 200); assert.equal(core.product('my-prog').hasCover, false); assert.equal(await core.coverUpload(core.product('my-prog')), null); assert.equal((await fetch(`${url}/media/my-prog.jpg`)).status, 404);

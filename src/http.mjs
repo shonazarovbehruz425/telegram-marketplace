@@ -133,6 +133,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     return null;
   }
 
+  const fileVer = (k, fallback) => (k ? crypto.createHash('sha1').update(String(k)).digest('hex').slice(0, 10) : fallback);
   const tsOf = (d) => (d ? Math.floor(new Date(d).getTime() / 1000) : 0);
   // paidMap: product id -> that customer's paid orders, NEWEST first. Never carries credentials, instructions or shared data.
   const view = (p, paidMap) => {
@@ -146,7 +147,8 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       // listed:false = hidden by the admin but the customer paid for it: the Mini App keeps it in "Xaridlarim" / the product page only.
       // /media/ serves listed products only, so a hidden product advertises no media (the client draws its generated cover).
       listed: !!p.listed,
-      video: p.listed && p.hasPreview ? `/media/${p.id}.mp4?v=${ver}` : '', poster: p.listed && p.hasCover ? `/media/${p.id}.jpg?v=${ver}` : '',
+      // the version follows the FILE (not the product's last edit): a price change never makes phones download the same image again
+      video: p.listed && p.hasPreview ? `/media/${p.id}.mp4?v=${fileVer(p.previewKey || p.previewFile, ver)}` : '', poster: p.listed && p.hasCover ? `/media/${p.id}.jpg?v=${fileVer(p.posterKey || p.posterFile, ver)}` : '',
       aspect: p.aspect || 0, format: p.format, owned: paid.length > 0, orderId: paid[0]?.id || null,
       purchases: p.repeatable ? paid.slice(0, 20).map((o) => ({ orderId: o.id, ts: tsOf(o.paid_at) })) : [],
     };
@@ -202,7 +204,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
           },
         },
         history,
-        products: shownProducts(paidMap).map((p) => ({ ...view(p, paidMap), views: views.get(p.id) || 0 })),
+        products: shownProducts(paidMap).map((p) => ({ ...view(core.texts.localize(p, row.lang), paidMap), views: views.get(p.id) || 0 })),   // texts in the customer's language
       };
       // polling: when nothing changed since the client's last copy, answer with a tiny "unchanged"
       const sig = crypto.createHash('sha1').update(JSON.stringify(state)).digest('hex').slice(0, 16);
@@ -336,6 +338,26 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     return json(res, 404, { error: 'not found' });
   }
 
+  // product images from object storage: kept in memory (up to ~60 MB, least recently used out) and sent with an immutable cache header
+  const posterMem = new Map(); let posterBytes = 0;
+  async function servePoster(req, res, key, cache) {
+    const etag = `"${crypto.createHash('sha1').update(key).digest('hex').slice(0, 20)}"`;
+    if (req.headers['if-none-match'] === etag) return res.writeHead(304, { ETag: etag, 'Cache-Control': cache }).end();
+    let hit = posterMem.get(key);
+    if (hit) { posterMem.delete(key); posterMem.set(key, hit); }   // LRU touch
+    else {
+      const loc = core.storage.locate(key, { type: 'image/jpeg' });
+      if (loc.file) return serveFile(req, res, loc.file, { type: 'image/jpeg', cache });
+      const up = await fetch(loc.redirect).catch(() => null);
+      if (!up || !up.ok) return res.writeHead(up?.status === 404 ? 404 : 502).end();
+      hit = { buf: Buffer.from(await up.arrayBuffer()), type: up.headers.get('content-type') || 'image/jpeg' };
+      posterMem.set(key, hit); posterBytes += hit.buf.length;
+      while (posterBytes > 60 * 1048576 && posterMem.size > 1) { const [k, v] = posterMem.entries().next().value; posterMem.delete(k); posterBytes -= v.buf.length; }
+    }
+    res.writeHead(200, { 'Content-Type': hit.type, 'Content-Length': hit.buf.length, 'Cache-Control': cache, ETag: etag });
+    return res.end(req.method === 'HEAD' ? undefined : hit.buf);
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://x');
@@ -358,11 +380,15 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         const isVideo = m[2] === 'mp4';
         // listed products (sold-out subscriptions stay visible); 404 when that very asset was never uploaded
         if (!p?.listed || !(isVideo ? p.hasPreview : p.hasCover)) return res.writeHead(404).end('Not found');
+        // the URL carries ?v=<version> (a new upload = a new URL): what the phone downloaded once is reused on every later visit
+        const IMMUTABLE = 'public, max-age=31536000, immutable';
         const local = isVideo ? p.previewFile : p.posterFile;
-        if (local) return serveFile(req, res, local, { cache: 'public, max-age=3600' });
-        const loc = core.storage.locate(isVideo ? p.previewKey : p.posterKey, { expires: 3600, type: isVideo ? 'video/mp4' : 'image/jpeg' });
-        if (loc.file) return serveFile(req, res, loc.file, { type: isVideo ? 'video/mp4' : 'image/jpeg', cache: 'public, max-age=3600' });
-        return res.writeHead(302, { Location: loc.redirect, 'Cache-Control': 'public, max-age=600' }).end();
+        if (local) return serveFile(req, res, local, { cache: IMMUTABLE });
+        const key = isVideo ? p.previewKey : p.posterKey;
+        if (!isVideo) return servePoster(req, res, key, IMMUTABLE);   // images: through this server, cached in memory, never a changing signed URL
+        const loc = core.storage.locate(key, { type: 'video/mp4', stable: true });
+        if (loc.file) return serveFile(req, res, loc.file, { type: 'video/mp4', cache: IMMUTABLE });
+        return res.writeHead(302, { Location: loc.redirect, 'Cache-Control': 'public, max-age=3600' }).end();
       }
 
       // referral: a friend opens a YouTube / Instagram / other channel through this link -> the click is recorded, then 302 to the channel.

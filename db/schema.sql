@@ -300,6 +300,20 @@ CREATE TABLE IF NOT EXISTS reseller_orders (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- product texts in uz / en / ru (src/translate.mjs): src_hash = the source texts they were made from; manual = corrected by the admin
+CREATE TABLE IF NOT EXISTS product_i18n (
+  product_id  TEXT NOT NULL,
+  lang        TEXT NOT NULL CHECK (lang IN ('uz','en','ru')),
+  tagline     TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  features    JSONB NOT NULL DEFAULT '[]'::jsonb,
+  src_hash    TEXT NOT NULL,
+  src_lang    TEXT,
+  manual      BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (product_id, lang)
+);
+
 -- ============ SETTINGS / FILE CACHE ============
 CREATE TABLE IF NOT EXISTS settings   (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_cache (k TEXT PRIMARY KEY, file_id TEXT NOT NULL);

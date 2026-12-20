@@ -19,8 +19,9 @@ export function createR2({ accountId, accessKeyId, secret, bucket }) {
   const host = `${accountId}.r2.cloudflarestorage.com`;
   const region = 'auto';
 
-  function presign(method, key, { expires = 600, query = {} } = {}) {
-    const amz = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
+  // at = signing time; a fixed time (start of the UTC day) gives the SAME URL all day, so browsers can cache what it points to
+  function presign(method, key, { expires = 600, query = {}, at = new Date() } = {}) {
+    const amz = at.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const date = amz.slice(0, 8);
     const scope = `${date}/${region}/s3/aws4_request`;
     const q = {
@@ -37,11 +38,12 @@ export function createR2({ accountId, accessKeyId, secret, bucket }) {
 
   return {
     bucket,
-    presignGet: (key, { expires = 900, filename, type } = {}) => presign('GET', key, {
-      expires,
+    presignGet: (key, { expires = 900, filename, type, cache, at } = {}) => presign('GET', key, {
+      expires, ...(at ? { at } : {}),
       query: {
         ...(filename ? { 'response-content-disposition': `attachment; filename="${filename.replace(/[^\w.\-+]/g, '_')}"` } : {}),
         ...(type ? { 'response-content-type': type } : {}),
+        ...(cache ? { 'response-cache-control': cache } : {}),
       },
     }),
     async head(key) {

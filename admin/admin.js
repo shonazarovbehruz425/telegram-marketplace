@@ -851,7 +851,7 @@ function openEditor(id) {
       </div></section>
       <div id="ed-err" class="form-err" hidden></div>
     </div>
-    <footer class="ed-f">${p ? `<button type="button" class="btn danger" data-pdelete="${esc(p.id)}">${ic('x')}O'chirish</button>` : '<span></span>'}<div class="row-act"><button type="button" class="btn" data-ecancel>Bekor qilish</button><button class="btn primary" id="psubmit">${ic('check')}Saqlash</button></div></footer>
+    <footer class="ed-f">${p ? `<button type="button" class="btn danger" data-pdelete="${esc(p.id)}">${ic('x')}O'chirish</button>` : '<span></span>'}<div class="row-act">${p ? `<button type="button" class="btn" data-i18n="${esc(p.id)}" title="Tavsifning o'zbek / ingliz / rus tarjimalari">🌐 Tarjimalar</button>` : ''}<button type="button" class="btn" data-ecancel>Bekor qilish</button><button class="btn primary" id="psubmit">${ic('check')}Saqlash</button></div></footer>
   </form></div>`;
   $('#editor').hidden = false; document.body.classList.add('noscroll');
   captureStored();
@@ -1021,7 +1021,7 @@ function openSectionEditor(p, sec) {
       <section class="ed-sec full"><h4>Fayllar</h4><div class="files auto">${pkgBox}${prevBox}${coverBox}</div></section>
       <div id="ed-err" class="form-err" hidden></div>
     </div>
-    <footer class="ed-f">${p ? `<button type="button" class="btn danger" data-pdelete="${esc(p.id)}">${ic('x')}O'chirish</button>` : '<span></span>'}<div class="row-act"><button type="button" class="btn" data-ecancel>Bekor qilish</button><button class="btn primary" id="psubmit">${ic('check')}Saqlash</button></div></footer>
+    <footer class="ed-f">${p ? `<button type="button" class="btn danger" data-pdelete="${esc(p.id)}">${ic('x')}O'chirish</button>` : '<span></span>'}<div class="row-act">${p ? `<button type="button" class="btn" data-i18n="${esc(p.id)}" title="Tavsifning o'zbek / ingliz / rus tarjimalari">🌐 Tarjimalar</button>` : ''}<button type="button" class="btn" data-ecancel>Bekor qilish</button><button class="btn primary" id="psubmit">${ic('check')}Saqlash</button></div></footer>
   </form></div>`;
   $('#editor').hidden = false; document.body.classList.add('noscroll');
   syncKind();
@@ -1447,7 +1447,7 @@ async function resellerPage(el, data) {
       ${d.items.length ? `<div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Mahsulot</th><th class="num">Tannarx</th><th class="num">Zaxira</th><th class="num">Sotuv narxi</th><th class="num">Foyda</th><th>Holat</th><th class="act-col">Sotuvda</th></tr></thead><tbody>
         ${items.map((x) => `<tr><td><div class="rs-name">${x.shown?.hasCover ? `<span class="rs-thumb" style="background-image:url('${mediaUrl({ id: x.productId, mediaVer: x.shown.mediaVer }, 'jpg')}')"></span>` : ''}<div><b>${esc(x.shown?.name || x.name)}</b>
           <div class="muted" style="font-size:12px">${esc([x.shown?.category || x.category, x.shown?.duration || x.duration].filter(Boolean).join(' · ') || x.sid)}${x.shown && x.shown.name !== x.name ? ` · <span title="Yetkazuvchidagi nomi">${esc(x.name)}</span>` : ''}</div>
-          ${x.productId ? `<button type="button" class="btn sm rs-meta" data-rsmeta="${esc(x.sid)}">${ic('edit')}Ko'rinish va rasm</button>` : ''}</div></div></td>
+          ${x.productId ? `<button type="button" class="btn sm rs-meta" data-rsmeta="${esc(x.sid)}">${ic('edit')}Ko'rinish va rasm</button><button type="button" class="btn sm" data-i18n="${esc(x.productId)}">🌐 Tarjimalar</button>` : ''}</div></div></td>
           <td class="num">${x.cost ? `${x.cost.toFixed(2)} $` : '—'}</td><td class="num">${x.stock === null || x.stock === undefined ? '∞' : fmt(x.stock)}</td>
           <td class="num rs-pc">${x.price ? `<button type="button" class="rs-price${x.price.custom ? ' custom' : ''}" data-rsedit="${esc(x.sid)}" title="${x.productId ? "Narxni o'zgartirish" : "Avval sotuvga qo'ying"}"${x.productId ? '' : ' disabled'}>
               <b>${fmt(x.price.uzs)} so'm</b><span class="muted">⭐ ${fmt(x.price.stars)}</span>${x.price.custom ? `<em class="tag acc">qo'lda</em>` : ''}${x.productId ? ic('edit') : ''}</button>` : '—'}
@@ -1530,6 +1530,50 @@ function rsMetaDialog(x, done) {
     } catch (e2) { if (e2.message !== 'Sessiya tugadi') { err.textContent = e2.message; err.hidden = false; } btn.disabled = false; }
   });
   paint(); f.name.focus();
+}
+
+// ---------- product texts in 3 languages: auto-translated, editable per language ----------
+const I18N_L = { uz: "O'zbekcha", en: 'English', ru: 'Русский' };
+async function i18nDialog(id) {
+  let d = await api(`/products/${encodeURIComponent(id)}/i18n`);
+  let cur = 'uz';
+  const tagOf = (l) => {
+    const r = d.langs[l];
+    if (d.from === l && (!r || (r.fresh && !r.manual))) return '<span class="tag info">Asl matn</span>';
+    if (!r) return '<span class="tag">Kutilmoqda</span>';
+    if (!r.fresh) return `<span class="tag warn" title="Asl matn o'zgargan - yangi tarjima navbatda">Eskirgan</span>`;
+    return r.manual ? '<span class="tag ok">Qo\'lda ✓</span>' : '<span class="tag ok">Avtomatik ✓</span>';
+  };
+  const draw = () => {
+    const r = d.langs[cur] || (d.from === cur ? d.source : null) || { tagline: '', description: '', features: [] };
+    const st = d.status || {};
+    $('#pmcard').innerHTML = `<form id="i18nForm"><div class="card-h" style="margin-bottom:10px"><h3>🌐 Tarjimalar</h3><button type="button" class="icon-btn sm" data-pm-close>${ic('x')}</button></div>
+      <p class="muted" style="margin:0 0 12px;font-size:13px">Tavsifni bitta tilda yozasiz - u avtomatik o'zbek, ingliz va rus tillariga tarjima qilinadi. Asl matn o'zgarsa, tarjimalar ham yangilanadi. Mijoz botda qaysi tilni tanlasa, shu tilda ko'radi. Kerak bo'lsa, tarjimani qo'lda tuzating.</p>
+      <div class="seg" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${Object.keys(I18N_L).map((l) => `<button type="button" class="btn sm${l === cur ? ' primary' : ''}" data-i18l="${l}">${I18N_L[l]} ${tagOf(l)}</button>`).join('')}</div>
+      <label class="field"><span>Qisqa tavsif</span><input name="tagline" maxlength="160" value="${esc(r.tagline || '')}"></label>
+      <label class="field"><span>Batafsil tavsif</span><textarea name="description" maxlength="1200" style="min-height:130px">${esc(r.description || '')}</textarea></label>
+      <label class="field"><span>Imkoniyatlar <em class="muted">(har qatorda bittadan)</em></span><textarea name="features" style="min-height:90px">${esc((r.features || []).join('\n'))}</textarea></label>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">Asl til: <b>${esc(I18N_L[d.from] || 'aniqlanmagan')}</b>${st.provider ? ` · tarjimon: ${esc(st.provider)}` : ''}${st.error ? ` · <span class="bad">oxirgi xato: ${esc(st.error)}</span>` : ''}</p>
+      <p class="pm-err bad" id="i18nErr" hidden></p>
+      <div class="dlg-act" style="margin-top:14px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><button type="button" class="btn" id="i18nRedo" title="Qo'lda tuzatishlar o'chadi">↻ Qaytadan tarjima qilish</button>
+        <div style="display:flex;gap:8px"><button type="button" class="btn" data-pm-close>Yopish</button><button class="btn primary" id="i18nSave">${ic('check')}${I18N_L[cur]} saqlash</button></div></div></form>`;
+    $('#pmodal').hidden = false;
+    const f = $('#i18nForm'), err = $('#i18nErr');
+    const fail = (e) => { if (e.message !== 'Sessiya tugadi') { err.textContent = e.message; err.hidden = false; } };
+    f.querySelectorAll('[data-i18l]').forEach((b) => b.addEventListener('click', () => { cur = b.dataset.i18l; draw(); }));
+    $('#i18nRedo').addEventListener('click', async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Tarjima qilinmoqda…'; err.hidden = true;
+      try { d = await api(`/products/${encodeURIComponent(id)}/i18n/redo`, {}); toast('Qayta tarjima qilindi'); draw(); } catch (e2) { fail(e2); b.disabled = false; b.textContent = '↻ Qaytadan tarjima qilish'; }
+    });
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault(); e.stopPropagation(); err.hidden = true; const b = $('#i18nSave'); b.disabled = true;
+      try {
+        d = await api(`/products/${encodeURIComponent(id)}/i18n`, { lang: cur, tagline: f.tagline.value, description: f.description.value, features: f.features.value.split('\n') });
+        toast(`${I18N_L[cur]} tarjima saqlandi`); draw();
+      } catch (e2) { fail(e2); b.disabled = false; }
+    });
+  };
+  draw();
 }
 // sidebar pages split out of Sozlamalar
 async function clickPage(el) {
@@ -1877,6 +1921,7 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-promo-users]'))) return void act(() => openPromoUsers(Number(x.dataset.promoUsers)));
   if (t.closest('[data-pm-rand]')) { $('#promoform').code.value = randCode(); return; }
   if (t.closest('[data-pm-close]') || t.id === 'pmodal') { $('#pmodal').hidden = true; return; }
+  if ((x = t.closest('[data-i18n]'))) { i18nDialog(x.dataset.i18n).catch((e) => toast(e.message, true)); return; }
   if ((x = t.closest('[data-pm-del]'))) {
     const p = promoCache.find((q) => q.id === Number(x.dataset.pmDel));
     $('#pmodal').hidden = true;

@@ -692,7 +692,23 @@ export function createAdmin({ db, core, tg, env, root }) {
       for (const col of ['pkg_key', 'preview_key', 'poster_key']) {
         if (files.fields[col] !== undefined && existing?.[col] && existing[col] !== files.fields[col]) await core.storage.remove(existing[col]);
       }
+      core.texts.touch(id);   // translate the (new) texts into uz / en / ru in the background
       return json(res, 200, { ok: true, id });
+    }
+    // ---- product texts in three languages: view, correct by hand, translate again ----
+    m = /^GET \/products\/([a-z0-9-]+)\/i18n$/.exec(route);
+    if (m) { const d = core.texts.forAdmin(m[1]); return d ? json(res, 200, d) : json(res, 404, { error: 'Mahsulot topilmadi' }); }
+    m = /^POST \/products\/([a-z0-9-]+)\/i18n$/.exec(route);
+    if (m) {
+      const b = await readJson(req);
+      if (!['uz', 'en', 'ru'].includes(b.lang)) return json(res, 400, { error: 'Til noto\'g\'ri', field: 'lang' });
+      if (!(await core.texts.saveManual(m[1], b.lang, b))) return json(res, 404, { error: 'Mahsulot topilmadi' });
+      return json(res, 200, core.texts.forAdmin(m[1]));
+    }
+    m = /^POST \/products\/([a-z0-9-]+)\/i18n\/redo$/.exec(route);
+    if (m) {
+      if (!core.product(m[1])) return json(res, 404, { error: 'Mahsulot topilmadi' });
+      try { return json(res, 200, await core.texts.redo(m[1])); } catch (e) { return json(res, 502, { error: `Tarjima qilinmadi: ${e.message}` }); }
     }
     m = /^POST \/products\/([a-z0-9-]+)\/delete$/.exec(route);
     if (m) {
@@ -742,6 +758,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (files.error) return json(res, 400, { error: files.error, field: files.field || 'poster_key' });
       if (b.clear_poster && !files.fields.poster_key) files.fields.poster_key = null;
       await db.updateProduct(pid, { ...v.fields, ...files.fields });
+      core.texts.touch(pid);
       if (files.fields.poster_key !== undefined && existing.poster_key && existing.poster_key !== files.fields.poster_key) await core.storage.remove(existing.poster_key);
       return json(res, 200, await core.reseller.overview());
     }

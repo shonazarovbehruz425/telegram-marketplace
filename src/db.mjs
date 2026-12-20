@@ -322,6 +322,18 @@ export async function createDb(conn, opts = {}) {
       tries       INTEGER NOT NULL DEFAULT 0,
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
     )`);
+    await query(`CREATE TABLE IF NOT EXISTS product_i18n (
+      product_id  TEXT NOT NULL,
+      lang        TEXT NOT NULL CHECK (lang IN ('uz','en','ru')),
+      tagline     TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      features    JSONB NOT NULL DEFAULT '[]'::jsonb,
+      src_hash    TEXT NOT NULL,
+      src_lang    TEXT,
+      manual      BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (product_id, lang)
+    )`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING`);
     await query(`CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
@@ -727,6 +739,7 @@ export async function createDb(conn, opts = {}) {
         await tx(async (q) => {
           await q(`DELETE FROM downloads WHERE product_id = $1`, [id]);
           await q(`DELETE FROM orders WHERE product_id = $1 AND status IN ('pending','cancelled','rejected')`, [id]);
+          await q('DELETE FROM product_i18n WHERE product_id = $1', [id]);
           await q('DELETE FROM products WHERE id = $1', [id]);
           await q('INSERT INTO deleted_products (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [id]);
         });
@@ -1287,6 +1300,15 @@ export async function createDb(conn, opts = {}) {
     async productViewCounts() {
       return new Map((await query('SELECT product_id, count(*) AS n FROM product_views GROUP BY product_id')).map((r) => [r.product_id, Number(r.n)]));
     },
+    // ---- product texts in three languages ----
+    i18nAll: () => query('SELECT product_id, lang, tagline, description, features, src_hash, src_lang, manual FROM product_i18n'),
+    async i18nSave(productId, lang, t, srcHash, srcLang, manual = false) {
+      await query(`INSERT INTO product_i18n (product_id, lang, tagline, description, features, src_hash, src_lang, manual, updated_at) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8, now())
+        ON CONFLICT (product_id, lang) DO UPDATE SET tagline = EXCLUDED.tagline, description = EXCLUDED.description, features = EXCLUDED.features,
+          src_hash = EXCLUDED.src_hash, src_lang = EXCLUDED.src_lang, manual = EXCLUDED.manual, updated_at = now()`,
+      [productId, lang, t.tagline || '', t.description || '', JSON.stringify(t.features || []), srcHash, srcLang || null, !!manual]);
+    },
+    i18nDelete: (productId) => query('DELETE FROM product_i18n WHERE product_id = $1', [productId]),
     trackBot: (userId, name, target = '') => query(`INSERT INTO events (user_id, src, name, target) VALUES ($1, 'bot', $2, $3)`, [userId, name, String(target).slice(0, 64)]),
     async analytics(days = 7) {
       days = [1, 7, 20].includes(days) ? days : 7;

@@ -393,6 +393,7 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
     await loadMap();
     m = [...st.map.values()].find((x) => x.sid === sid);
     if (m?.product_id) await applyProduct(m);
+    if (m?.product_id) core.texts?.touch(m.product_id);
     return { ok: true, productId: m?.product_id || null };
   }
 

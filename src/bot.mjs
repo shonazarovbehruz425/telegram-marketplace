@@ -53,6 +53,7 @@ export function createBot({ db, tg, core, env }) {
 
   // plugin card caption (unchanged since the plugin-only days)
   function caption(p, owned, t) {
+    p = core.texts.localize(p, t.code);   // tagline / description / features in the customer's language
     const feats = p.features.map((f) => `✅ ${esc(f)}`).join('\n');
     const tail = owned ? t.owned_tail : t.price_tail(p.price_uzs, starsShown() ? p.price_stars : 0);
     const head = `🎬 <b>${esc(p.name)}</b> · <i>v${p.version}</i>\n<i>${esc(p.tagline)}</i>\n🎞 <b>${t.format[p.format] || t.format.adaptive}</b>${p.aspect ? ` · ${aspectLabel(p.aspect)}` : ''}`;
@@ -64,6 +65,7 @@ export function createBot({ db, tg, core, env }) {
   // program / AI product card text. st = { owned, bought }; limit = 1000 for a photo / video caption, ~3900 for a plain message.
   // The description is the first thing to shrink, then the feature list; name, kind, price and stock state always stay.
   function itemCaption(p, st, t, limit) {
+    p = core.texts.localize(p, t.code);
     const ver = p.section === 'program' && p.version ? ` · <i>v${esc(p.version)}</i>` : '';
     const head = `${ITEM_EMOJI[p.section] || '📦'} <b>${esc(p.name)}</b>${ver}${p.tagline ? `\n<i>${esc(p.tagline)}</i>` : ''}\n${t.card_meta(esc(t.dk[p.delivery] || p.delivery), p.duration)}`;
     const feats = p.features.length ? `<b>${t.whats_inside}</b>\n<blockquote>${p.features.map((f) => `✅ ${esc(f)}`).join('\n')}</blockquote>` : '';

@@ -63,7 +63,12 @@ export function createStorage({ r2, dataDir }) {
       await pipeline(readable, fs.createWriteStream(p));
     },
     // where a client should fetch the object: { redirect } (R2 presigned URL) or { file } (local path)
-    locate(key, { expires = 900, filename, type } = {}) {
+    // stable: the same signed URL for the whole UTC day (valid 2 days) with a browser cache header -> repeat visits load it from cache
+    locate(key, { expires = 900, filename, type, stable = false } = {}) {
+      if (r2 && stable) {
+        const day = new Date(); day.setUTCHours(0, 0, 0, 0);
+        return { redirect: r2.presignGet(key, { expires: 2 * 86400, filename, type, at: day, cache: 'public, max-age=86400' }) };
+      }
       if (r2) return { redirect: r2.presignGet(key, { expires, filename, type }) };
       return { file: localPath(key) };
     },

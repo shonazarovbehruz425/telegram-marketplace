@@ -456,7 +456,7 @@ async function chooseLang(l) {
   state.langBusy = true;
   applyLang(l);
   hideLangGate();
-  try { await api('/api/lang', { lang: l }); state.me.lang = l; state.me.lang_chosen = true; }
+  try { await api('/api/lang', { lang: l }); state.me.lang = l; state.me.lang_chosen = true; refresh().catch(() => {}); }   // product texts come back in the new language
   catch (e) { applyLang(prev); toast(e.message, true); }
   state.langBusy = false;
 }
