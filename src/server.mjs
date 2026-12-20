@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import net from 'node:net';
+import dns from 'node:dns';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +13,11 @@ import { createHttp } from './http.mjs';
 import { r2FromEnv } from './s3.mjs';
 import { createStorage } from './storage.mjs';
 import { createAdmin } from './admin.mjs';
+
+// Outgoing connections (Telegram, Fish Audio, R2...): Node tries IPv6 and IPv4 addresses one after another ("happy eyeballs") with
+// only 250 ms per attempt, so on a slow cloud network EVERY attempt can time out (ETIMEDOUT) even though IPv4 works. IPv4 first, 2 s each.
+dns.setDefaultResultOrder('ipv4first');
+net.setDefaultAutoSelectFamilyAttemptTimeout(2000);
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -71,6 +78,15 @@ if (env.NO_BOT !== '1') core.startSweeper(); // cancels unpaid orders after 2 ho
 core.reseller.start();   // Reseller API (AI subscriptions on demand): catalog / price / stock sync every 3 minutes
 core.texts.start();   // translates new / changed product texts into uz / en / ru (every 2 minutes)
 core.click.start();   // CLICK follow-ups (delivery / refund) that a crash or an error left behind, every 2 minutes
-(env.NO_BOT === '1' ? bot.init() : bot.start({ webhook: !!env.RENDER || env.WEBHOOK === '1' })).catch((e) => { console.error('[bot] fatal', e); process.exit(1); });
+// Telegram unreachable at start-up (network hiccup) must not take the whole server down: the shop, the admin panel and the webhook
+// route keep working while the bot set-up is retried in the background (5 s, 10 s, 20 s ... at most 2 min apart).
+(async function startBot(attempt = 1) {
+  try { await (env.NO_BOT === '1' ? bot.init() : bot.start({ webhook: !!env.RENDER || env.WEBHOOK === '1' })); if (attempt > 1) console.log(`[bot] started (attempt ${attempt})`); }
+  catch (e) {
+    const wait = Math.min(120, 5 * 2 ** (attempt - 1));
+    console.error(`[bot] start failed (attempt ${attempt}): ${e?.cause?.code || e?.code || ''} ${e.message} - retrying in ${wait} s`);
+    setTimeout(() => startBot(attempt + 1), wait * 1000);
+  }
+})();
 
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => { try { await db.close?.(); } catch {} process.exit(0); });

@@ -243,6 +243,26 @@ ok('catalog, product card, back buttons');
   ok('style rejected by Telegram -> retried without style');
 }
 
+// 5d. Telegram unreachable (Render deploy: "fetch failed" ETIMEDOUT) -> retried; errors after the request went out are not (no double send)
+{
+  const { createTg, isConnectError } = await import('../src/tg.mjs');
+  const netErr = (code, multi = false) => Object.assign(new TypeError('fetch failed'), { cause: multi ? Object.assign(new AggregateError([Object.assign(new Error('x'), { code }), Object.assign(new Error('y'), { code })]), { code }) : Object.assign(new Error(code), { code }) });
+  assert.equal(isConnectError(netErr('ETIMEDOUT', true)), true); assert.equal(isConnectError(netErr('ECONNRESET')), false); assert.equal(isConnectError(new Error('x')), false);
+  let n = 0;
+  const flaky = async () => { n++; if (n < 3) throw netErr('ETIMEDOUT', true); return { json: async () => ({ ok: true, result: { id: 1, username: 'b' } }) }; };
+  const me = await createTg('1:x', { fetchImpl: flaky, retryDelay: 1 }).call('getMe');
+  assert.equal(me.username, 'b'); assert.equal(n, 3, 'two timeouts, then success');
+  n = 0;
+  const reset = async () => { n++; throw netErr('ECONNRESET'); };
+  await assert.rejects(createTg('1:x', { fetchImpl: reset, retryDelay: 1 }).call('sendMessage', { chat_id: 1, text: 'x' }));
+  assert.equal(n, 1, 'a reset after sending is not retried (the message may have been sent)');
+  n = 0;
+  const down = async () => { n++; throw netErr('ETIMEDOUT', true); };
+  await assert.rejects(createTg('1:x', { fetchImpl: down, retryDelay: 1 }).call('getMe'), /fetch failed/);
+  assert.equal(n, 4, 'gives up after 3 retries');
+  ok('Telegram unreachable: connection errors retried 3 times, errors after sending never');
+}
+
 // 5d. product card shows the video type and format
 {
   clear();

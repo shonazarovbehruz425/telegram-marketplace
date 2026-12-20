@@ -1212,6 +1212,7 @@ export function createBot({ db, tg, core, env }) {
 
   async function handle(u) {
     try {
+      if (!me) me = await tg.call('getMe').catch(() => null);   // start-up could not reach Telegram yet: the bot's own username (referral links) on demand
       if (u.pre_checkout_query) return await onPreCheckout(u.pre_checkout_query);
       if (u.callback_query) return await onCallback(u.callback_query);
       if (u.message) return await onMessage(u.message);
