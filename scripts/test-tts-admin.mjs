@@ -305,6 +305,45 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
   ok('admin UI: "Ovoz" in the sidebar, title, show() map, icons present, no inline handlers, customer / Fish texts escaped');
 }
 
+// ---------- Analitika: the "🎙 Ovoz generatsiya" card ----------
+{
+  const ids = [8101, 8102, 8103];
+  for (const id of ids) await db.touchUser({ id, first_name: 'A' + id, username: 'a' + id, language_code: 'uz' });
+  const { tashkentDayStart } = await import('../src/tts.mjs');
+  const mk = async (uid, source, format, voiceName, speed = 1, fail = false) => {
+    const r = await db.ttsReserve(uid, { text: 'salom dunyo', chars: 11, voiceId: 'v-' + voiceName, voiceName, speed, format, source, freeDaily: 1000, price: 0, dayStart: tashkentDayStart() });
+    return fail ? db.ttsFail(r.job.id, 'x') : db.ttsDone(r.job.id, { sizeBytes: 24000, duration: 1 });
+  };
+  await mk(8101, 'bot', 'mp3', 'Uz 2'); await mk(8101, 'bot', 'wav', 'Uz 2', 1.15); await mk(8102, 'app', 'mp3', 'Uzbel'); await mk(8103, 'bot', 'mp3', 'Uz 2', 1, true);
+  // Mini App: session s1 opens the tab, picks a voice, listens to a sample, generates twice, listens, downloads; s2 only opens the tab
+  await db.trackApp(8102, 's1', [['view', 'voice'], ['tts_voice', 'v-uzbel'], ['tts_play', 's'], ['tts_gen', '30'], ['tts_gen', '31'], ['tts_play', 'j'], ['tts_dl', '']].map(([nn, t]) => ({ n: nn, t, ago: 0 })));
+  await db.trackApp(8103, 's2', [{ n: 'view', t: 'voice', ago: 0 }]);
+  await db.trackBot(8101, 'tts', '11'); await db.trackBot(8101, 'tts', '11'); await db.trackBot(8103, 'tts', '11');
+  await db.trackBot(8101, 'btn', 'tra'); await db.trackBot(8101, 'btn', 'trf'); await db.trackBot(8103, 'cmd', 'voice'); await db.trackBot(8103, 'btn', 'pf');
+  const r = await A('/analytics?days=7');
+  assert.equal(r.status, 200);
+  const t = r.body.tts;
+  assert.ok(t.ok >= 3 && t.failed >= 1, 'generated / failed jobs counted');
+  assert.equal(t.source.bot - t.source.app >= 1, true); assert.ok(t.format.wav >= 1 && t.format.mp3 >= 2);
+  assert.ok(t.voices.some((v) => v.name === 'Uz 2' && v.n >= 2), 'voices ranked by generations');
+  assert.ok(t.speeds.some((x) => x.speed === 1.15));
+  assert.deepEqual({ opened: t.app.opened, sample: t.app.sample, picked: t.app.picked, gen: t.app.gen, genTaps: t.app.genTaps, played: t.app.played, dl: t.app.dl },
+    { opened: 2, sample: 1, picked: 1, gen: 1, genTaps: 2, played: 1, dl: 1 }, 'Mini App steps per session');
+  assert.equal(t.bot.texts, 3); assert.equal(t.bot.users, 2);
+  const btn = Object.fromEntries(t.bot.buttons.map((b) => [b.target, b.n]));
+  assert.equal(btn.tra, 1); assert.equal(btn.trf, 1); assert.equal(btn.voice, 1); assert.equal(btn.pf, undefined, 'only the voice buttons');
+  assert.ok(t.daily.length >= 1);
+  assert.ok(!r.body.actions.some((x) => /^tts_/.test(x.name)), 'tts_* events live in the voice card, not in the generic actions list');
+  assert.equal(typeof t.voiceNames, 'object');
+  // the page: card + readable names instead of raw codes
+  const js = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.match(js, /function ttsAnCard\(tt, S\)/); assert.match(js, /\$\{ttsAnCard\(d\.tts, S\)\}/);
+  assert.match(js, /voice: '🎙 Ovoz generatsiya'/); assert.match(js, /case 'tts_gen': return/); assert.match(js, /tra: '🔁 Qayta generatsiya'/);
+  const card = js.slice(js.indexOf('function ttsAnCard('), js.indexOf('// ---------- payments history'));
+  assert.ok(!/\$\{v\.name\}|\$\{b\.target\}/.test(card), 'voice names / codes escaped');
+  ok('Analitika: voice card data (generations, sources, formats, voices, speeds, Mini App steps, bot texts + buttons) and readable labels');
+}
+
 server.close();
 console.log(`\nALL ${n} TTS ADMIN TESTS PASSED`);
 process.exit(0);

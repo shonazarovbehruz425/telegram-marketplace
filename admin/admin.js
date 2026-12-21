@@ -459,13 +459,18 @@ async function orders(el) {
 }
 
 // ---------- analytics: where customers go, what they tap, where they leave ----------
-const AN_SCREEN = { catalog: 'Katalog', mine: 'Xaridlarim', 'profile:acc': 'Profil · Hisob', 'profile:hist': 'Profil · Tarix', 'profile:ref': 'Profil · Referal', 'profile:help': 'Profil · Yordam', profile: 'Profil' };
+const AN_SCREEN = { catalog: 'Katalog', mine: 'Xaridlarim', voice: '🎙 Ovoz generatsiya', 'profile:acc': 'Profil · Hisob', 'profile:hist': 'Profil · Tarix', 'profile:ref': 'Profil · Referal', 'profile:help': 'Profil · Yordam', profile: 'Profil' };
 const AN_PAYOPT = { stars: 'Telegram Stars', wallet: 'Stars hisobidan', balance: "So'm balans", card: 'Karta orqali' };
 const AN_LANG = { uz: "O'zbekcha", en: 'English', ru: 'Русский' };
 const AN_FAQ = ['Plagin nima?', "Plaginni qanday o'rnataman?", 'Qaysi AI agentlar bilan ishlaydi?', "To'lovni qanday qilaman?", 'Karta bilan to\'lasam fayl qachon keladi?', "To'lov ID nima?",
   "Faylni yo'qotib qo'ysam?", 'Referal dasturi', "Balansni qanday to'ldiraman?", 'Promokod nima?', 'Long / Shorts / Moslashuvchan nima?', 'Namuna video nima uchun?', 'Telefon raqam nima uchun?'];
 const AN_BTN = { pg: 'Katalog sahifasi', p: 'Mahsulot kartasi', bs: 'Stars bilan sotib olish', bb: "So'm balans bilan", bw: 'Stars hisobidan', bc: 'Karta orqali', dl: 'Faylni qayta olish', dm: 'Xaridlardan mahsulot', my: 'Xaridlarim',
-  pf: 'Profil', refs: 'Referallar', about: 'Plagin nima?', tu: "Stars to'ldirish", pm: 'Promokod', ph: 'Telefon raqam', lg: 'Til tanlash', ls: "Tilni o'zgartirish", home: 'Bosh sahifa', mb: 'Xaridlarga qaytish', na: 'Sotuvda yo\'q plagin' };
+  pf: 'Profil', refs: 'Referallar', about: 'Plagin nima?', tu: "Stars to'ldirish", pm: 'Promokod', ph: 'Telefon raqam', lg: 'Til tanlash', ls: "Tilni o'zgartirish", home: 'Bosh sahifa', mb: 'Xaridlarga qaytish', na: 'Sotuvda yo\'q plagin',
+  // text -> voice (bot)
+  tt: '🎙 Ovoz generatsiya ekrani', tv: "🗣 Ovozlar ro'yxati", tvs: '🗣 Ovoz tanladi', tsp: '⚡ Tezlik ekrani', tss: '⚡ Tezlik tanladi', tfm: '🎼 Formatni almashtirdi',
+  tra: '🔁 Qayta generatsiya', trv: '🗣 Boshqa ovoz bilan generatsiya', trf: '🎼 Boshqa formatda generatsiya', tc: '✂️ Uzun matnning boshini generatsiya',
+  ty: "✅ Pullik generatsiyani tasdiqladi", tn: '✖️ Generatsiyani bekor qildi' };
+const AN_TTS_CMD = { voice: '/voice buyrug\'i', tts: '/tts buyrug\'i' };
 // where a balance came from: chips under the number (a single source shows just its name)
 const SRC = { pay: ["💳 To'lov", 'ok'], promo: ['🎁 Promokod', 'warn'], admin: ['🛠 Admin', 'acc'], referral: ['🤝 Referal', 'info'], refund: ['↩ Qaytarilgan', 'bad'], other: ['Boshqa', 'dim'] };
 const srcChips = (list, unit = '') => (list && list.length
@@ -475,7 +480,7 @@ const pf = (v) => `${String(v).replace('.', ',')}%`;
 function anBars(rows, { color = 'var(--acc)', empty = "Hali ma'lumot yo'q" } = {}) {
   if (!rows.length) return `<div class="muted" style="padding:14px 4px">${empty}</div>`;
   const max = Math.max(...rows.map((r) => r.pct), 1);
-  return `<div class="an-bars">${rows.map((r) => `<div class="an-row"><div class="an-l" title="${esc(r.label)}">${r.label}</div><div class="an-t"><i style="width:${Math.max(2, (r.pct / max) * 100)}%;background:${r.color || color}"></i></div><div class="an-v"><b>${pf(r.pct)}</b><span>${fmt(r.n)}</span></div></div>`).join('')}</div>`;
+  return `<div class="an-bars">${rows.map((r) => `<div class="an-row"><div class="an-l" title="${esc(r.title ?? r.label)}">${r.label}</div><div class="an-t"><i style="width:${Math.max(2, (r.pct / max) * 100)}%;background:${r.color || color}"></i></div><div class="an-v"><b>${pf(r.pct)}</b><span>${fmt(r.n)}</span></div></div>`).join('')}</div>`;
 }
 async function analytics(el) {
   const [d, prods] = await Promise.all([api(`/analytics?days=${stAn.days}`), api('/products')]);
@@ -524,6 +529,9 @@ async function analytics(el) {
         const i = t.indexOf(':'), fk = i < 0 ? t : t.slice(0, i), id = i < 0 ? (FIELD_L[t] ? '' : t) : t.slice(i + 1);
         return `${FIELD_L[fk] ? `${FIELD_L[fk]} nusxaladi` : "Xarid ma'lumotini nusxaladi"}${id ? `: ${pname(id)}` : ''}`;
       }
+      case 'tts_gen': return '🎙 Ovoz generatsiya qildi'; case 'tts_dl': return '🎙 Ovoz faylini yuklab oldi';
+      case 'tts_play': return t === 's' ? '🎙 Ovoz namunasini tingladi' : '🎙 Generatsiya qilingan ovozni tingladi';
+      case 'tts_voice': { const v = (d.tts?.voiceNames || {})[t]; return `🎙 Ovoz tanladi${v ? `: ${esc(v)}` : ''}`; }
       case 'hist_all': return "To'lovlar tarixini to'liq ochdi"; case 'dl': return `Faylni yuklab oldi: ${pname(t)}`; case 'send_bot': return `Botga yubordi: ${pname(t)}`;
       default: return esc(`${a.name} ${t}`);
     }
@@ -574,14 +582,61 @@ async function analytics(el) {
       <div class="card"><div class="card-h"><h3>Qaysi sahifalarga kirishdi</h3><span class="muted">% sessiya</span></div>${anBars(d.screens.map((s) => ({ label: AN_SCREEN[s.target] || esc(s.target), n: s.sessions, pct: pctOf(s.sessions, S) })), { color: 'var(--info)' })}</div>
       <div class="card"><div class="card-h"><h3>Nimalarni ko'p bosishdi</h3><span class="muted">bosishlar soni</span></div>${anBars(d.actions.slice(0, 12).map((a) => ({ label: act(a), n: a.n, pct: pctOf(a.sessions, S) })), { color: 'var(--warn)' })}<div class="muted" style="font-size:12px;margin-top:6px">Foiz = shu harakatni qilgan sessiyalar ulushi</div></div>
     </div>
+    ${ttsAnCard(d.tts, S)}
     <div class="tbl" style="margin-bottom:16px"><div class="tbl-scroll"><table><thead><tr><th>Mahsulot</th><th>Bo'lim</th><th class="num">Ochildi</th><th class="num">Video</th><th class="num">«Sotib olish»</th><th class="num">Sotildi</th><th class="num">Ochdi → bosdi</th><th class="num">Botda ochildi</th></tr></thead><tbody>
       ${d.products.slice().sort((x, y) => y.opened - x.opened).map((p) => `<tr><td><b>${pname(p.id)}</b></td><td><span class="tag sec-${SECTIONS[p.section] ? p.section : 'plugin'}">${esc(SECTIONS[p.section]?.one || 'Plagin')}</span></td><td class="num">${fmt(p.opened)}</td><td class="num">${fmt(p.played)}${p.opened ? ` <span class="muted">(${pf(pctOf(p.played, p.opened))})</span>` : ''}</td><td class="num">${fmt(p.buy)}</td><td class="num">${fmt(p.paid)}</td>
         <td class="num"><b class="${p.opened >= 5 && pctOf(p.buy, p.opened) < 10 ? 'bad' : ''}">${p.opened ? pf(pctOf(p.buy, p.opened)) : '-'}</b></td><td class="num">${fmt(p.bot)}</td></tr>`).join('') || `<tr><td colspan="8">${emptyState("Hali mahsulot ochilmagan")}</td></tr>`}</tbody></table></div></div>
     <div class="grid cols-2">
       <div class="card"><div class="card-h"><h3>Qidiruv so'zlari</h3><span class="muted">mijozlar nima qidirdi</span></div>${anBars(d.searches.map((s) => ({ label: esc(s.q), n: s.n, pct: pctOf(s.sessions, S) })), { color: 'var(--acc)', empty: "Hali qidiruv bo'lmagan" })}</div>
-      <div class="card"><div class="card-h"><h3>Botdagi tugmalar va buyruqlar</h3><span class="muted">bosilgan soni</span></div>${anBars(d.bot.slice(0, 12).map((b) => ({ label: b.name === 'cmd' ? `/${esc(b.target)}` : (AN_BTN[b.target] || esc(b.target)), n: b.n, pct: pctOf(b.users, Math.max(1, ...d.bot.map((x) => x.users))) })), { color: 'var(--ok)' })}<div class="muted" style="font-size:12px;margin-top:6px">Foiz = eng faol tugma bosgan mijozlarga nisbatan</div></div>
+      <div class="card"><div class="card-h"><h3>Botdagi tugmalar va buyruqlar</h3><span class="muted">bosilgan soni</span></div>${anBars(d.bot.slice(0, 12).map((b) => ({ label: b.name === 'cmd' ? (AN_TTS_CMD[b.target] || `/${esc(b.target)}`) : (AN_BTN[b.target] || esc(b.target)), n: b.n, pct: pctOf(b.users, Math.max(1, ...d.bot.map((x) => x.users))) })), { color: 'var(--ok)' })}<div class="muted" style="font-size:12px;margin-top:6px">Foiz = eng faol tugma bosgan mijozlarga nisbatan</div></div>
     </div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>Kunlik sessiyalar</h3><span class="muted">bazada ${fmt(d.storage.rows)} yozuv · ${(d.storage.bytes / 1048576).toFixed(1).replace('.', ',')} MB · oxirgi ${d.storage.keepDays} kun saqlanadi</span></div><div class="an-days">${d.daily.map((x) => `<div title="${x.d}: ${x.sessions} sessiya, ${x.users} mijoz"><i style="height:${Math.max(3, (x.sessions / dmax) * 100)}%"></i><span>${x.d.slice(5)}</span></div>`).join('') || '<span class="muted">Ma\'lumot yo\'q</span>'}</div></div>`;
+}
+
+// ---------- analytics: text -> voice (what was generated, how customers got there in the Mini App and in the bot) ----------
+function ttsAnCard(tt, S) {
+  if (!tt) return '';
+  const used = tt.ok + tt.failed + tt.app.opened + tt.bot.texts + tt.bot.buttons.length;
+  const head = `<div class="card-h"><h3>🎙 Ovoz generatsiya</h3><span class="muted">tanlangan davr bo'yicha · batafsil: Ovoz sahifasi</span></div>`;
+  if (!used) return `<div class="card" style="margin-bottom:16px">${head}<div class="muted" style="padding:6px 2px 4px">Bu davrda hech kim ovoz generatsiya qilmagan va «Ovoz» bo'limini ochmagan.</div></div>`;
+  const mins = tt.seconds >= 60 ? `${Math.round(tt.seconds / 60)} daqiqa audio` : `${tt.seconds} soniya audio`;
+  const a = tt.app;
+  const base = Math.max(a.opened, a.gen, 1);
+  const steps = [
+    { label: "«Ovoz» bo'limini ochdi", n: a.opened },
+    { label: 'Ovoz tanladi yoki namunani tingladi', n: Math.max(a.picked, a.sample) },
+    { label: '«Generatsiya qilish» ni bosdi', n: a.gen },
+    { label: 'Natijani tingladi', n: a.played },
+    { label: 'Faylni yuklab oldi', n: a.dl },
+  ];
+  const srcRows = [['🤖 Bot (matn yuborib)', tt.source.bot, 'var(--ok)'], ['📱 Mini App', tt.source.app, 'var(--info)'], ['🛠 Admin (sinov)', tt.source.admin, 'var(--mut)']]
+    .filter(([, nn], i) => nn || i < 2).map(([label, nn, color]) => ({ label, n: nn, pct: pctOf(nn, Math.max(1, tt.ok)), color }));
+  const fmtRows = [['MP3', tt.format.mp3, 'var(--acc)'], ['WAV', tt.format.wav, 'var(--warn)']].map(([label, nn, color]) => ({ label, n: nn, pct: pctOf(nn, Math.max(1, tt.ok)), color }));
+  const voiceRows = tt.voices.map((v) => ({ label: `${esc(v.name || '—')} <span class="muted">· ${fmt(v.users)} mijoz</span>`, title: `${v.name || '—'} · ${fmt(v.users)} mijoz`, n: v.n, pct: pctOf(v.n, Math.max(1, tt.ok)) }));
+  const speedRows = tt.speeds.map((x) => ({ label: `${String(x.speed).replace('.', ',')}x`, n: x.n, pct: pctOf(x.n, Math.max(1, tt.ok)) }));
+  const btnMax = Math.max(1, ...tt.bot.buttons.map((b) => b.users));
+  const btnRows = tt.bot.buttons.map((b) => ({ label: AN_BTN[b.target] || AN_TTS_CMD[b.target] || esc(b.target), n: b.n, pct: pctOf(b.users, btnMax) }));
+  const dmax = Math.max(1, ...tt.daily.map((x) => x.n));
+  return `<div class="card" style="margin-bottom:16px">${head}
+    <div class="ck-stats an-tts-k">
+      <div><b class="tnum">${fmt(tt.ok)}</b><span>generatsiya · ${fmt(tt.users)} mijoz</span></div>
+      <div><b class="tnum">${fmt(tt.chars)}</b><span>belgi · ${mins}</span></div>
+      <div><b class="tnum">${fmt(tt.bot.texts)}</b><span>botga matn yuborildi · ${fmt(tt.bot.users)} mijoz</span></div>
+      <div><b class="tnum">${fmt(a.opened)}</b><span>Mini App «Ovoz» sessiyasi${S ? ` · ${pf(pctOf(a.opened, S))}` : ''}</span></div>
+      <div class="${tt.failed ? 'bad' : ''}"><b class="tnum">${fmt(tt.failed)}</b><span>xato (pul qaytgan)${tt.revenue ? ` · ${fmt(tt.revenue)} so'm tushum` : ''}</span></div>
+    </div>
+    <div class="grid cols-3" style="margin-top:4px">
+      <div><div class="an-sub">Mini App: qadam-baqadam <span class="muted">sessiyalar</span></div>
+        <div class="an-funnel">${steps.map((s, i) => `<div class="an-step"><div class="an-sb"><i style="width:${Math.max(3, pctOf(s.n, base))}%"></i><span>${s.label}</span></div><div class="an-sv"><b>${fmt(s.n)}</b><span>${pf(pctOf(s.n, base))}</span>${i === 2 && a.genTaps > a.gen ? `<em>${fmt(a.genTaps)} marta</em>` : ''}</div></div>`).join('')}</div></div>
+      <div><div class="an-sub">Qayerdan generatsiya qilishdi</div>${anBars(srcRows, { empty: "Hali generatsiya yo'q" })}
+        <div class="an-sub" style="margin-top:12px">Format</div>${anBars(fmtRows, { empty: "Hali generatsiya yo'q" })}</div>
+      <div><div class="an-sub">Eng ko'p tanlangan ovozlar</div>${anBars(voiceRows, { color: 'var(--ok)', empty: "Hali generatsiya yo'q" })}
+        <div class="an-sub" style="margin-top:12px">Tezlik</div>${anBars(speedRows, { color: 'var(--info)', empty: "Hali generatsiya yo'q" })}</div>
+    </div>
+    <div class="grid cols-2" style="margin-top:12px">
+      <div><div class="an-sub">Botda nimalarni bosishdi <span class="muted">bosilgan soni</span></div>${anBars(btnRows, { color: 'var(--warn)', empty: "Hali bosilmagan" })}<div class="muted" style="font-size:12px;margin-top:6px">Foiz = eng ko'p bosilgan tugmani bosgan mijozlarga nisbatan</div></div>
+      <div><div class="an-sub">Kunlik generatsiyalar</div><div class="an-days">${tt.daily.map((x) => `<div title="${x.d}: ${x.n} generatsiya, ${x.users} mijoz"><i style="height:${Math.max(3, (x.n / dmax) * 100)}%"></i><span>${x.d.slice(5)}</span></div>`).join('') || '<span class="muted">Ma\'lumot yo\'q</span>'}</div></div>
+    </div></div>`;
 }
 
 // ---------- payments history ----------

@@ -591,7 +591,8 @@ function apToggle(key, src, { quiet = false } = {}) {
   const a = apAudio();
   if (AP.key === key && !a.paused) { a.pause(); return; }
   if (AP.key !== key) { AP.key = key; a.src = src; AP.wait = true; }
-  a.play().catch((e) => { AP.wait = false; apSync(); if (!quiet && e?.name !== 'AbortError') toast(_t('tts_play_err'), true); });
+  // analytics: counted when playback really starts ('j' = a generated result, 's' = a voice sample), autoplay included, pauses never
+  a.play().then(() => track('tts_play', String(key).slice(0, 1)), (e) => { AP.wait = false; apSync(); if (!quiet && e?.name !== 'AbortError') toast(_t('tts_play_err'), true); });
   apSync();
   if (!quiet) tg?.HapticFeedback?.impactOccurred?.('light');
 }
@@ -1502,7 +1503,7 @@ document.addEventListener('submit', (e) => { if (e.target.id === 'promoForm') { 
 document.addEventListener('click', async (e) => {
   const t = e.target; let x;
   // "Ovoz" tab (the sample button sits inside a voice card: it is checked first, so it plays instead of selecting)
-  if ((x = t.closest('[data-apk]'))) { e.preventDefault(); track('tts_play', x.dataset.apk.slice(0, 1)); apToggle(x.dataset.apk, x.dataset.src); return; }
+  if ((x = t.closest('[data-apk]'))) { e.preventDefault(); apToggle(x.dataset.apk, x.dataset.src); return; }
   if ((x = t.closest('[data-apseek]'))) { const b = x.getBoundingClientRect(); apSeek(x.dataset.apseek, x.dataset.src, (e.clientX - b.left) / (b.width || 1)); return; }
   if ((x = t.closest('[data-tvoice]'))) { ttsVoice(x.dataset.tvoice); return; }
   if ((x = t.closest('[data-tspeed]'))) { ttsSpeed(Number(x.dataset.tspeed)); return; }

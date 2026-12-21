@@ -1442,13 +1442,44 @@ export async function createDb(conn, opts = {}) {
       const paidBy = await query(`SELECT target AS id, count(*) AS n FROM events WHERE name = 'paid' AND ts >= $1 GROUP BY target`, [since]);
       const botOpens = await query(`SELECT target AS id, count(*) AS n FROM events WHERE src = 'bot' AND name = 'product' AND ts >= $1 GROUP BY target`, [since]);
       const actions = await query(`SELECT name, target, count(*) AS n, count(DISTINCT sid) AS sessions FROM events
-        WHERE ${A} AND name NOT IN ('open','view','product','play','buy','search') GROUP BY name, target ORDER BY n DESC LIMIT 40`, [since]);
+        WHERE ${A} AND name NOT IN ('open','view','product','play','buy','search','tts_gen','tts_voice','tts_play','tts_dl') GROUP BY name, target ORDER BY n DESC LIMIT 40`, [since]);   // tts_*: the voice card
       const searches = await query(`SELECT lower(target) AS q, count(*) AS n, count(DISTINCT sid) AS sessions FROM events WHERE ${A} AND name = 'search' AND target <> '' GROUP BY 1 ORDER BY n DESC LIMIT 15`, [since]);
       const bot = await query(`SELECT name, target, count(*) AS n, count(DISTINCT user_id) AS users FROM events WHERE src = 'bot' AND name IN ('cmd','btn') AND ts >= $1 GROUP BY name, target ORDER BY n DESC LIMIT 30`, [since]);
       const daily = await query(`SELECT to_char(date_trunc('day', ts), 'YYYY-MM-DD') AS d, count(DISTINCT sid) AS sessions, count(DISTINCT user_id) AS users FROM events WHERE ${A} GROUP BY 1 ORDER BY 1`, [since]);
       const entries = await query(`SELECT target, count(*) AS n FROM events WHERE ${A} AND name = 'open' GROUP BY target`, [since]);
       const n = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'string' && /^\d+$/.test(v) && !['id', 'target', 'name', 'q', 'loc', 'd'].includes(k) ? Number(v) : v])));
+      // ---- text -> voice: what was generated (tts_jobs) + how customers got there (Mini App events, bot buttons / texts) ----
+      const tj = (await query(`SELECT count(*) FILTER (WHERE status = 'ok') AS ok, count(*) FILTER (WHERE status = 'failed') AS failed,
+          count(*) FILTER (WHERE status = 'ok' AND source = 'bot') AS bot, count(*) FILTER (WHERE status = 'ok' AND source = 'app') AS app,
+          count(*) FILTER (WHERE status = 'ok' AND source = 'admin') AS adm, count(*) FILTER (WHERE status = 'ok' AND format = 'wav') AS wav,
+          count(DISTINCT user_id) FILTER (WHERE status = 'ok') AS users, COALESCE(sum(chars) FILTER (WHERE status = 'ok'), 0) AS chars,
+          COALESCE(sum(cost_uzs) FILTER (WHERE status = 'ok'), 0) AS revenue, COALESCE(sum(duration) FILTER (WHERE status = 'ok'), 0) AS seconds
+        FROM tts_jobs WHERE created_at >= $1`, [since]))[0];
+      const ttsVoices = await query(`SELECT voice_name AS name, count(*) AS n, count(DISTINCT user_id) AS users FROM tts_jobs WHERE status = 'ok' AND created_at >= $1
+        GROUP BY voice_name ORDER BY n DESC LIMIT 10`, [since]);
+      const ttsSpeeds = await query(`SELECT speed, count(*) AS n FROM tts_jobs WHERE status = 'ok' AND created_at >= $1 GROUP BY speed ORDER BY speed`, [since]);
+      const ttsDaily = await query(`SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS d, count(*) FILTER (WHERE status = 'ok') AS n, count(DISTINCT user_id) AS users
+        FROM tts_jobs WHERE created_at >= $1 GROUP BY 1 ORDER BY 1`, [since]);
+      const ta = (await query(`SELECT count(DISTINCT sid) FILTER (WHERE name = 'view' AND target = 'voice') AS opened,
+          count(DISTINCT sid) FILTER (WHERE name = 'tts_voice') AS picked, count(DISTINCT sid) FILTER (WHERE name = 'tts_play' AND target = 's') AS sample,
+          count(DISTINCT sid) FILTER (WHERE name = 'tts_gen') AS gen, count(*) FILTER (WHERE name = 'tts_gen') AS gen_n,
+          count(DISTINCT sid) FILTER (WHERE name = 'tts_play' AND target = 'j') AS played, count(DISTINCT sid) FILTER (WHERE name = 'tts_dl') AS dl, count(*) FILTER (WHERE name = 'tts_dl') AS dl_n
+        FROM events WHERE ${A} AND (name IN ('tts_voice', 'tts_play', 'tts_gen', 'tts_dl') OR (name = 'view' AND target = 'voice'))`, [since]))[0];
+      const ttsBtns = await query(`SELECT target, count(*) AS n, count(DISTINCT user_id) AS users FROM events WHERE src = 'bot' AND ts >= $1 AND
+        ((name = 'btn' AND target IN ('tt', 'tv', 'tvs', 'tsp', 'tss', 'tfm', 'tra', 'trv', 'trf', 'tc', 'ty', 'tn')) OR (name = 'cmd' AND target IN ('voice', 'tts')))
+        GROUP BY target ORDER BY n DESC`, [since]);
+      const tb = (await query(`SELECT count(*) AS n, count(DISTINCT user_id) AS users FROM events WHERE src = 'bot' AND name = 'tts' AND ts >= $1`, [since]))[0];
+      const tts = {
+        ok: num(tj.ok), failed: num(tj.failed), users: num(tj.users), chars: num(tj.chars), revenue: num(tj.revenue), seconds: Math.round(Number(tj.seconds) || 0),
+        source: { bot: num(tj.bot), app: num(tj.app), admin: num(tj.adm) }, format: { wav: num(tj.wav), mp3: num(tj.ok) - num(tj.wav) },
+        app: { opened: num(ta.opened), picked: num(ta.picked), sample: num(ta.sample), gen: num(ta.gen), genTaps: num(ta.gen_n), played: num(ta.played), dl: num(ta.dl), dlTaps: num(ta.dl_n) },
+        bot: { texts: num(tb.n), users: num(tb.users), buttons: n(ttsBtns) },
+        voices: n(ttsVoices), speeds: ttsSpeeds.map((r) => ({ speed: Number(r.speed), n: num(r.n) })), daily: n(ttsDaily),
+        // Mini App 'tts_voice' events carry the voice id: the admin page shows its name
+        voiceNames: (() => { try { return Object.fromEntries(JSON.parse(cache.settings.get('tts_voices') || '[]').map((v) => [v.id, v.name || ''])); } catch { return {}; } })(),
+      };
       return {
+        tts,
         days, sessions: num(f.sessions), users: num(f.users), events,
         storage: await (async () => { const r = (await query(`SELECT pg_total_relation_size('events') AS b, (SELECT count(*) FROM events) AS n`))[0]; return { bytes: num(r.b), rows: num(r.n), keepDays: 20 }; })(),
         funnel: { sessions: num(f.sessions), product: num(f.prod), buy: num(f.buy), payopt: num(f.po), paid: num(f.paid), paid_any: num(f.paid_any) },
