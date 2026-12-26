@@ -342,11 +342,11 @@ export function createBot({ db, tg, core, env }) {
   function homeView(firstName, t) {
     const base = core.httpsUrl();
     const rows = [];
-    if (base) rows.push([{ text: t.btn_shop, web_app: { url: base } }]);
+    if (base) rows.push([{ text: t.btn_shop, web_app: { url: base }, style: 'success' }]);
     rows.push([{ text: t.btn_catalog, callback_data: 'cs' }, { text: t.btn_profile, callback_data: 'pf' }]);
     if (core.tts.enabled()) rows.push([{ text: t.btn_tts, callback_data: 'tt', style: 'success' }]);
     rows.push([{ text: t.btn_my, callback_data: 'my' }, { text: t.btn_about, callback_data: 'about' }]);
-    rows.push([{ text: t.btn_lang, callback_data: 'lg:home' }]);
+    rows.push([{ text: t.btn_lang, callback_data: 'lg:home', style: 'danger' }]);
     return { text: t.home(firstName, core.refStars()), markup: { inline_keyboard: rows } };
   }
 
