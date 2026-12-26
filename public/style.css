@@ -1036,3 +1036,10 @@ html.lite .cue-strip{-webkit-mask-image:none;mask-image:none}
   .cue-card{max-width:560px;height:min(80vh,600px);border-bottom:2px solid var(--ink);border-radius:28px;box-shadow:6px 6px 0 var(--ink)}
 }
 .cue-m.closing,.cue-m.closing *{pointer-events:none}   /* the closing animation takes no taps: a double tap inserted a cue twice */
+/* Fluent 3D emoji images (app.js emo()): sized per place, never stretched, no drag ghost */
+.emo{display:inline-block;width:1.2em;height:1.2em;vertical-align:-.22em;object-fit:contain;user-select:none;-webkit-user-drag:none;pointer-events:none}
+.cue-c .emo{width:18px;height:18px;vertical-align:middle;filter:drop-shadow(0 1px 1px rgba(0,0,0,.18))}
+.cue-tabs button .emo{width:20px;height:20px}
+.cue-g .emo{width:30px;height:30px;filter:drop-shadow(0 2px 2px rgba(0,0,0,.18))}
+.cue-top h3 .emo{width:24px;height:24px;vertical-align:-.3em}
+.cue-g:active .emo,.cue-c:active .emo{transform:scale(.9)}

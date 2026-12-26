@@ -702,11 +702,19 @@ function ttsInput(ta) {
 // customer's language) comes with GET /api/tts (src/tts-tags.mjs). The strip offers the few that sound most different; the rest live in the sheet.
 const CUE_QUICK = ['happy', 'excited', 'sad', 'whispering', 'laughing', 'sighing', 'break', 'angry'];
 const cueAll = () => (T.tags || []).flatMap((g) => g.tags || []);
-const cueChip = (t, cls = 'cue-c', i = 0) => `<button class="${cls}" data-cue="${esc(t.tag)}" style="--i:${Math.min(i, 14)}" title="[${esc(t.tag)}]"><i aria-hidden="true">${esc(t.emoji)}</i><span>${esc(t.label)}</span>${cls === 'cue-g' ? `<code>[${esc(t.tag)}]</code>` : ''}</button>`;
+// Fluent Emoji 3D (Microsoft, MIT licence - public/emoji/LICENSE): the same glossy emoji on every phone / computer instead of each
+// platform's own font. File name = the code points without FE0F; anything not in the set falls back to the system emoji.
+const EMO = new Set(['1f324', '1f39a', '1f3ad', '1f44f', '1f4a1', '1f4aa', '1f4e2', '1f50a', '1f525', '1f54a', '1f570', '1f5e3', '1f602', '1f60a', '1f60c', '1f60e', '1f60f', '1f61e', '1f61f', '1f620', '1f622', '1f628', '1f62c', '1f62d', '1f62e', '1f62e-200d-1f4a8', '1f631', '1f632', '1f64f', '1f917', '1f929', '1f92b', '1f92d', '1f971', '1f972', '1f975', '1f979', '1f9d0', '23ef', '23f8', '26a1', '2757']);
+const EMO_V = 1;   // bump when the images change (they are cached)
+function emo(ch, cls = '') {
+  const hex = [...String(ch || '')].map((c) => c.codePointAt(0).toString(16)).filter((h) => h !== 'fe0f').join('-');
+  return EMO.has(hex) ? `<img class="emo${cls ? ' ' + cls : ''}" src="/emoji/${hex}.png?v=${EMO_V}" alt="${esc(ch)}" draggable="false" decoding="async">` : esc(ch);
+}
+const cueChip = (t, cls = 'cue-c', i = 0) => `<button class="${cls}" data-cue="${esc(t.tag)}" style="--i:${Math.min(i, 14)}" title="[${esc(t.tag)}]"><i aria-hidden="true">${emo(t.emoji)}</i><span>${esc(t.label)}</span>${cls === 'cue-g' ? `<code>[${esc(t.tag)}]</code>` : ''}</button>`;
 function cueStrip() {
   const all = cueAll(); if (!all.length) return '';
   const quick = CUE_QUICK.map((k) => all.find((t) => t.tag === k)).filter(Boolean);
-  return `<div class="cue-strip" role="toolbar" aria-label="${esc(_t('cue_title'))}"><button class="cue-c cue-all" data-cuepick aria-haspopup="dialog"><i aria-hidden="true">🎭</i><span>${esc(_t('cue_all'))}</span></button>${quick.map((t) => cueChip(t)).join('')}</div>`;
+  return `<div class="cue-strip" role="toolbar" aria-label="${esc(_t('cue_title'))}"><button class="cue-c cue-all" data-cuepick aria-haspopup="dialog"><i aria-hidden="true">${emo('🎭')}</i><span>${esc(_t('cue_all'))}</span></button>${quick.map((t) => cueChip(t)).join('')}</div>`;
 }
 // where a cue goes when the textarea is not focused (a tap in the sheet): the last caret / selection, else the end of the text
 const cueSel = { s: null, e: null };
@@ -782,9 +790,9 @@ function cueOpen(help = false) {
   try { seen = localStorage.getItem('cueSeen') === '1'; localStorage.setItem('cueSeen', '1'); last = Number(sessionStorage.getItem('cueTab')) || 0; } catch {}
   const m = document.createElement('div'); m.className = 'modal cue-m'; m.id = 'cueM';
   m.innerHTML = `<div class="modal-card cue-card" role="dialog" aria-modal="true" aria-labelledby="cueMh">
-    <div class="cue-top"><h3 id="cueMh"><i aria-hidden="true">🎭</i>${esc(_t('cue_title'))}</h3><button class="cue-x" data-cueclose aria-label="${esc(_t('cue_close'))}">${ic('x', 'sm')}</button></div>
+    <div class="cue-top"><h3 id="cueMh"><i aria-hidden="true">${emo('🎭')}</i>${esc(_t('cue_title'))}</h3><button class="cue-x" data-cueclose aria-label="${esc(_t('cue_close'))}">${ic('x', 'sm')}</button></div>
     <p class="cue-lead">${esc(_t('cue_lead'))}</p>
-    <div class="cue-tabs" role="tablist" style="--n:${tabs.length};--i:0"><i class="cue-ind" aria-hidden="true"></i>${tabs.map((t, i) => `<button role="tab" data-cuetab="${i}" aria-selected="false"><i aria-hidden="true">${esc(t.emoji)}</i><span>${esc(t.name)}</span></button>`).join('')}</div>
+    <div class="cue-tabs" role="tablist" style="--n:${tabs.length};--i:0"><i class="cue-ind" aria-hidden="true"></i>${tabs.map((t, i) => `<button role="tab" data-cuetab="${i}" aria-selected="false"><i aria-hidden="true">${emo(t.emoji)}</i><span>${esc(t.name)}</span></button>`).join('')}</div>
     <div class="cue-body" role="tabpanel"></div></div>`;
   document.body.appendChild(m); CUE.el = m;
   cueTab(help || !seen ? tabs.length - 1 : Math.min(last, tabs.length - 1), true);

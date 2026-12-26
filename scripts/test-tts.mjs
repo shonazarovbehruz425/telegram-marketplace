@@ -246,6 +246,22 @@ ok('free Fish models: speed left out (they read at 1x), a prosody 400 is retried
 }
 ok('emotion cues: free and passed through; at most 60 per text and a bounded raw size; cue-only text is empty; S1 counts brackets');
 
+// ---------- every emoji the Mini App shows for cues has its Fluent 3D image (public/emoji/<code points>.png) ----------
+{
+  const { TAG_GROUPS } = await import('../src/tts-tags.mjs');
+  const hex = (ch) => [...ch].map((c) => c.codePointAt(0).toString(16)).filter((h) => h !== 'fe0f').join('-');
+  const need = new Set(['🎭', '💡']); for (const g of TAG_GROUPS) { need.add(g.emoji); for (const t of g.tags) need.add(t[1]); }
+  const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+  for (const ch of need) {
+    const f = path.join(root, 'public', 'emoji', `${hex(ch)}.png`);
+    assert.ok(fs.existsSync(f), `image for ${ch} (${hex(ch)})`);
+    assert.equal(fs.readFileSync(f).subarray(1, 4).toString('latin1'), 'PNG');
+    assert.ok(appJs.includes(`'${hex(ch)}'`), `${ch} listed in app.js EMO`);
+  }
+  assert.ok(fs.existsSync(path.join(root, 'public', 'emoji', 'LICENSE')), 'MIT licence kept next to the images');
+}
+ok('Fluent 3D emoji: an image for every cue / group / tab emoji, listed in the Mini App, licence included');
+
 // CORE_TESTS_END
 
 console.log(`\nALL ${n} TTS CHECKS PASSED`);
