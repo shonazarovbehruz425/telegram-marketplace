@@ -20,6 +20,10 @@ const cues = (n) => (n ? ` · 🎭 ${n}` : '');
 
 export default {
   uz: {
+    tts_voices_listen: "▶️ - ovoz namunasini tinglash (tanlashdan oldin eshitib ko'ring)",
+    tts_sample_caption: (name) => `🎧 <b>${esc(name)}</b> - ovoz namunasi\n<i>Yoqsa, pastdagi tugmani bosing.</i>`, tts_sample_performer: 'Ovoz namunasi',
+    btn_tts_pick: (name) => `✅ «${name}» ovozini tanlash`, tts_no_sample: "Bu ovozning namunasi yo'q", tts_sample_loading: '🎧 Namuna yuborilmoqda...',
+    tts_sample_fail: "⚠️ Namunani yuborib bo'lmadi. Ovozni tanlab, qisqa matn bilan sinab ko'ring.",
     e_tts_cues: (max) => `Emotsiya teglari juda ko'p: bitta matnda ko'pi bilan ${fmt(max)} ta`,
     // caption under every generated file (bot and Mini App)
     tts_caption: (voice, chars, cost, seconds, format, n = 0) => `🎙 <b>${esc(voice)}</b> · ${F(format)} · ${fmt(chars)} belgi${cues(n)}${seconds ? ` · ${dur(seconds)}` : ''}${cost ? ` · ${fmt(cost)} so'm` : ' · bepul'}`,
@@ -51,6 +55,10 @@ export default {
     tts_emo: (g, i, n) => `🎭 <b>Emotsiya bilan gapirtirish</b>\n\nMatnga kvadrat qavsda inglizcha so'z qo'shing - ovoz o'sha joyni shunday o'qiydi:\n<code>[happy] Salom! [laughing] Ha-ha</code>\n\n${emoHead(g, i, n, EMO_ABOUT.uz)}\n\n💡 <b>Maslahatlar</b>\n• Tegni gapning oldiga yozing\n• ${cue('laughing')} dan keyin kulgini ham yozing: "Ha-ha"\n• Bir gapda 2-3 tadan ko'p emas, bitta asosiy hissiyot\n• Erkin inglizcha ham ishlaydi: ${cue('whispering nervously')}\n• Teglar belgiga hisoblanmaydi - bepul\n\n<i>Tegga bossangiz nusxa olinadi. Qisqa gaplarda eng yaxshi chiqadi.</i>`,
   },
   en: {
+    tts_voices_listen: '▶️ - listen to a voice sample (hear it before you choose)',
+    tts_sample_caption: (name) => `🎧 <b>${esc(name)}</b> - voice sample\n<i>Like it? Tap the button below.</i>`, tts_sample_performer: 'Voice sample',
+    btn_tts_pick: (name) => `✅ Choose «${name}»`, tts_no_sample: 'This voice has no sample', tts_sample_loading: '🎧 Sending the sample...',
+    tts_sample_fail: '⚠️ Could not send the sample. Choose the voice and try it with a short text.',
     e_tts_cues: (max) => `Too many emotion cues: ${fmt(max)} at most per text`,
     tts_caption: (voice, chars, cost, seconds, format, n = 0) => `🎙 <b>${esc(voice)}</b> · ${F(format)} · ${fmt(chars)} chars${cues(n)}${seconds ? ` · ${dur(seconds)}` : ''}${cost ? ` · ${fmt(cost)} UZS` : ' · free'}`,
     e_tts_off: 'Voice generation is turned off for now', e_tts_empty: 'Enter some text', e_tts_long: (max) => `Text is too long: ${fmt(max)} characters at most`,
@@ -78,6 +86,10 @@ export default {
     tts_emo: (g, i, n) => `🎭 <b>Speak with emotion</b>\n\nAdd an English word in square brackets to the text - the voice reads that spot that way:\n<code>[happy] Hello! [laughing] Ha-ha</code>\n\n${emoHead(g, i, n, EMO_ABOUT.en)}\n\n💡 <b>Tips</b>\n• Put the cue before the sentence\n• After ${cue('laughing')} write the laugh too: "Ha-ha"\n• 2-3 cues per sentence at most, one main emotion\n• Free English works too: ${cue('whispering nervously')}\n• Cues are not counted as characters - free\n\n<i>Tap a cue to copy it. Works best in short sentences.</i>`,
   },
   ru: {
+    tts_voices_listen: '▶️ - прослушать образец голоса (послушайте перед выбором)',
+    tts_sample_caption: (name) => `🎧 <b>${esc(name)}</b> - образец голоса\n<i>Понравился? Нажмите кнопку ниже.</i>`, tts_sample_performer: 'Образец голоса',
+    btn_tts_pick: (name) => `✅ Выбрать «${name}»`, tts_no_sample: 'У этого голоса нет образца', tts_sample_loading: '🎧 Отправляю образец...',
+    tts_sample_fail: '⚠️ Не удалось отправить образец. Выберите голос и попробуйте на коротком тексте.',
     e_tts_cues: (max) => `Слишком много эмоциональных тегов: не больше ${fmt(max)} в одном тексте`,
     tts_caption: (voice, chars, cost, seconds, format, n = 0) => `🎙 <b>${esc(voice)}</b> · ${F(format)} · ${fmt(chars)} симв.${cues(n)}${seconds ? ` · ${dur(seconds)}` : ''}${cost ? ` · ${fmt(cost)} сум` : ' · бесплатно'}`,
     e_tts_off: 'Генерация голоса сейчас отключена', e_tts_empty: 'Введите текст', e_tts_long: (max) => `Текст слишком длинный: не больше ${fmt(max)} символов`,

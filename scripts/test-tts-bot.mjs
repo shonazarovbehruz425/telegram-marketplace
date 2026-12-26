@@ -637,5 +637,39 @@ await msg(bob, 'blocked text');
 assert.equal(log.filter((l) => l.params.chat_id === 2002).length, 0);
 ok('blocked customers are ignored');
 
+// ---------- ▶ voice samples in the voice list: listen before choosing ----------
+{
+  const saved = db.getSetting('tts_voices');
+  await db.setSetting('tts_voices', JSON.stringify([
+    { id: 'aaaaaaaa11111111aaaaaaaa11111111', name: 'Samplo', lang: 'uz', default: true, sample: 'https://cdn.fish.example/a.mp3' },
+    { id: 'bbbbbbbb22222222bbbbbbbb22222222', name: 'Jim', lang: 'en' },
+  ]));
+  const sam = U(9101, 'Sam');
+  clear(); await cbq(sam, 'tv:0');
+  const ts = tr((await db.getUser(9101)).lang);   // the customer's own language
+  const view = lastOf('editMessageText', 9101) || lastOf('sendMessage', 9101);
+  const rows = view.params.reply_markup.inline_keyboard;
+  assert.match(rows[0][1].callback_data, /^tvp:0:aaaaaaaa$/, '▶ next to a voice with a sample'); assert.equal(rows[0][1].text, '▶️');
+  assert.equal(rows[1].length, 1, 'no ▶ without a sample');
+  assert.ok(view.params.text.includes(ts.tts_voices_listen));
+  // ▶ -> the sample by URL, with "choose this voice" under it; the choice itself is not changed by listening
+  clear(); await cbq(sam, 'tvp:0:aaaaaaaa');
+  let a1 = lastOf('sendAudio', 9101);
+  assert.equal(a1.params.audio, 'https://cdn.fish.example/a.mp3'); assert.equal(a1.params.caption, ts.tts_sample_caption('Samplo'));
+  assert.equal(btns(a1)[0].callback_data, 'tvs:0:aaaaaaaa'); assert.equal(btns(a1)[0].text, ts.btn_tts_pick('Samplo'));
+  assert.equal(db.getCache('tts-sample:aaaaaaaa11111111aaaaaaaa11111111'), a1.ret.audio.file_id, 'file_id cached');
+  // the next listener gets the cached file at once
+  clear(); await cbq(U(9102, 'Tom'), 'tvp:0:aaaaaaaa');
+  assert.equal(lastOf('sendAudio', 9102).params.audio, a1.ret.audio.file_id);
+  // a voice without a sample -> an alert, nothing sent
+  clear(); await cbq(sam, 'tvp:1:bbbbbbbb');
+  assert.equal(of('sendAudio').length, 0); assert.ok(alerts().includes(ts.tts_no_sample));
+  // "choose this voice" under the sample
+  clear(); await cbq(sam, 'tvs:0:aaaaaaaa', { message_id: a1.ret.message_id, chat: { id: 9101 }, caption: 'x', audio: {} });
+  assert.equal((await db.getTtsPrefs(9101)).tts_voice, 'aaaaaaaa11111111aaaaaaaa11111111');
+  await db.setSetting('tts_voices', saved);
+}
+ok('▶ voice samples: listed next to voices that have one, sent by URL with a "choose" button, cached file_id reused, alert without a sample');
+
 console.log(`\nALL ${n} TTS BOT CHECKS PASSED`);
 process.exit(0);

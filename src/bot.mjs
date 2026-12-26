@@ -537,9 +537,10 @@ export function createBot({ db, tg, core, env }) {
     const cur = (await core.tts.prefs(userId)).voice?.id;
     const pages = Math.max(1, Math.ceil(vs.length / TTS_PAGE));
     page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+    // [name -> choose] [▶ -> listen to its sample first]: a voice is picked by ear, not by its name
     const rows = vs.slice(page * TTS_PAGE, (page + 1) * TTS_PAGE).map((v, i) => [{
       text: `${flagOf(v.lang)} ${v.name || vKey(v)}${v.id === cur ? ' ✓' : ''}`, callback_data: `tvs:${page * TTS_PAGE + i}:${vKey(v)}`, ...(v.id === cur ? { style: 'success' } : {}),
-    }]);
+    }, ...(/^https:\/\//i.test(v.sample || '') ? [{ text: '▶️', callback_data: `tvp:${page * TTS_PAGE + i}:${vKey(v)}` }] : [])]);
     if (pages > 1) {
       const nav = [];
       if (page > 0) nav.push({ text: '⬅️', callback_data: `tv:${page - 1}`, style: 'danger' });
@@ -548,7 +549,29 @@ export function createBot({ db, tg, core, env }) {
       rows.push(nav);
     }
     rows.push(backRow('tt', t));
-    return { text: t.tts_voices_head(page, pages, vs.length), markup: { inline_keyboard: rows } };
+    return { text: t.tts_voices_head(page, pages, vs.length) + (vs.some((v) => /^https:\/\//i.test(v.sample || '')) ? `\n${t.tts_voices_listen}` : ''), markup: { inline_keyboard: rows } };
+  }
+
+  // ▶ next to a voice: its sample (from Fish Audio) as an audio message with "✅ choose this voice" under it. Sent by URL (Telegram
+  // fetches it), or downloaded here when Telegram cannot; its file_id is cached, so the next listener gets it at once.
+  async function ttsSendSample(chat, t, v, idx) {
+    const caption = t.tts_sample_caption(v.name || vKey(v));
+    const params = { chat_id: chat, caption, parse_mode: 'HTML', title: `${v.name || vKey(v)}`.slice(0, 60), performer: t.tts_sample_performer,
+      reply_markup: { inline_keyboard: [[{ text: t.btn_tts_pick(v.name || vKey(v)), callback_data: `tvs:${idx}:${vKey(v)}`, style: 'success' }]] } };
+    const key = `tts-sample:${v.id}`;
+    const fidOf = (m) => m?.audio?.file_id || m?.voice?.file_id || m?.document?.file_id || null;
+    tgSafe('sendChatAction', { chat_id: chat, action: 'upload_voice' });
+    const cached = db.getCache(key);
+    let m = cached ? await tgSafe('sendAudio', { ...params, audio: cached }) : null;
+    if (!m) m = await tgSafe('sendAudio', { ...params, audio: v.sample });
+    if (!m) {   // Telegram could not fetch the link itself: bring the bytes here (samples are short; 15 MB cap)
+      const r = await fetch(v.sample, { signal: AbortSignal.timeout(20000) }).catch(() => null);
+      const buf = r?.ok && Number(r.headers.get('content-length') || 0) <= 15 * 1048576 ? Buffer.from(await r.arrayBuffer()) : null;
+      if (buf && buf.length && buf.length <= 15 * 1048576) m = await tgSafe('sendAudio', params, { audio: { buffer: buf, filename: `${vKey(v)}-namuna.mp3` } });
+    }
+    const fid = fidOf(m);
+    if (fid && fid !== cached) db.putCache(key, fid).catch?.(() => {});
+    return m;
   }
 
   async function ttsSpeedView(userId) {
@@ -1081,7 +1104,7 @@ export function createBot({ db, tg, core, env }) {
       if (!core.tts.enabled()) return answer(cb.id, t.e_tts_off, true);
       return onTtsAgain(cb, t, kind, arg);
     }
-    if (['tt', 'tv', 'tvs', 'tsp', 'tss', 'tfm', 'tem'].includes(kind)) {
+    if (['tt', 'tv', 'tvs', 'tvp', 'tsp', 'tss', 'tfm', 'tem'].includes(kind)) {
       if (!core.tts.enabled()) return answer(cb.id, t.e_tts_off, true);
       if (kind === 'tfm') {   // MP3 <-> WAV
         const f = otherFormat((await core.tts.prefs(uid)).format);
@@ -1093,6 +1116,16 @@ export function createBot({ db, tg, core, env }) {
       if (kind === 'tem') { await answer(cb.id); return editOrSend(cb, await ttsEmoView(uid, arg)); }
       if (kind === 'tv') { await answer(cb.id); return editOrSend(cb, await ttsVoicesView(uid, Number(arg) || 0)); }
       if (kind === 'tsp') { await answer(cb.id); return editOrSend(cb, await ttsSpeedView(uid)); }
+      if (kind === 'tvp') {   // tvp:<index>:<id prefix> - listen to a voice's sample
+        const [i, key] = arg.split(':');
+        const v = voiceAt(i, key);
+        if (!v) { await answer(cb.id, t.tts_voice_gone, true); return editOrSend(cb, await ttsVoicesView(uid, 0)); }
+        if (!/^https:\/\//i.test(v.sample || '')) return answer(cb.id, t.tts_no_sample, true);
+        await answer(cb.id, t.tts_sample_loading);
+        const idx = core.tts.voices().findIndex((x) => x.id === v.id);
+        if (!(await ttsSendSample(chat, t, v, idx))) await send(chat, t.tts_sample_fail);
+        return;
+      }
       if (kind === 'tvs') {   // tvs:<index>:<id prefix>
         const [i, key] = arg.split(':');
         const v = voiceAt(i, key);
