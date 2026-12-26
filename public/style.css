@@ -1062,3 +1062,9 @@ html.lite .tvl.on,html.lite .tv-row.tv-swap .tv{animation:none}
 .cue-g .emo{width:34px;height:34px;filter:drop-shadow(0 4px 5px rgba(0,0,0,.32));transition:transform .22s cubic-bezier(.22,1,.36,1)}
 @media (hover:hover){.cue-g:hover .emo{transform:scale(1.14) rotate(-4deg)}.cue-c:hover .emo{transform:scale(1.12) rotate(-4deg)}}
 .cue-tabs button .emo{width:22px;height:22px;filter:drop-shadow(0 1.5px 2px rgba(0,0,0,.25))}
+/* real generation progress (server-side from Fish's stream): a filling bar + the percent; the sliding bar stays only while unknown */
+.tts-go .tg-bar{position:absolute;left:0;bottom:0;height:4px;width:var(--p,0%);background:var(--yellow);transition:width .6s cubic-bezier(.2,.8,.3,1);display:none}
+.tts-go.busy.prog .tg-bar{display:block}
+.tts-go.busy.prog::after{display:none}
+.tts-go .tg-pct{font:800 16px/22px var(--f-mono);font-style:normal;color:var(--yellow);min-width:3.2ch;text-align:left}
+.tts-go.busy.prog::before{content:"";position:absolute;inset:0;width:var(--p,0%);background:linear-gradient(90deg,rgba(255,214,10,.08),rgba(255,214,10,.16));transition:width .6s cubic-bezier(.2,.8,.3,1);pointer-events:none}

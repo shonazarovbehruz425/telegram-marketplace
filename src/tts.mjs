@@ -132,8 +132,57 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const fishTimeout = (text) => Math.min(30 * 60e3, 120e3 + [...String(text)].length * 90);
   // Fish's free models refuse prosody.speed ("does not support custom prosody speed control ... use a paid model"): they read at 1x
   const speedOk = (model) => !/-free$/.test(String(model));
-  async function fishOnce(text, voiceId, speed, model, format = 'mp3', { noProsody = false } = {}) {
+  // REAL progress (MP3): Fish's /v1/tts/stream/with-timestamp sends the audio as SSE events while it generates, each with the text
+  // already voiced (alignment.segments, cumulative per chunk_seq). progress = voiced characters / speakable characters of the text.
+  // Concatenating the MP3 chunks gives a normal MP3 file. A stream Fish refuses as such (404 / 405 / 415 / 501) -> the plain call.
+  async function fishStream(text, body, model, onProgress) {
+    const r = await fetchImpl('https://api.fish.audio/v1/tts/stream/with-timestamp', {
+      method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', model },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(fishTimeout(text)),
+    });
+    if (!r.ok) {
+      const j = await r.json().catch(() => null);
+      throw Object.assign(new Error(`fish ${r.status}: ${j?.message || j?.detail || r.statusText || 'error'}`), { status: r.status, stream: true });
+    }
+    // not an event stream (a proxy / an older API answering with plain audio): the bytes are the file, progress simply jumps to the end
+    if (!/event-stream/i.test(r.headers.get('content-type') || '')) {
+      const raw = Buffer.from(await r.arrayBuffer());
+      if (raw.length < 200) throw Object.assign(new Error('fish: empty audio'), { status: 502 });
+      return raw;
+    }
+    const total = Math.max(1, speakableChars(text));
+    const voiced = new Map();   // chunk_seq -> characters already voiced in it (the latest snapshot wins)
+    const parts = []; let pct = 0; let rest = '';
+    const take = (block) => {
+      const data = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('');
+      if (!data || data === '[DONE]') return;
+      let e; try { e = JSON.parse(data); } catch { return; }
+      if (e.audio_base64) parts.push(Buffer.from(e.audio_base64, 'base64'));
+      const seq = Number(e.chunk_seq) || 0;
+      const segs = e.alignment?.segments;
+      const n = Array.isArray(segs) ? segs.reduce((a, s) => a + speakableChars(s?.text || ''), 0) : e.audio_base64 ? speakableChars(e.content || '') : 0;
+      if (n > (voiced.get(seq) || 0)) voiced.set(seq, n);
+      const p = Math.min(99, Math.floor(([...voiced.values()].reduce((a, b) => a + b, 0) / total) * 100));
+      if (p > pct) { pct = p; try { onProgress(pct); } catch {} }
+    };
+    const dec = new TextDecoder();
+    for await (const chunk of r.body) {
+      rest += dec.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+      let i;
+      while ((i = rest.indexOf('\n\n')) >= 0) { take(rest.slice(0, i)); rest = rest.slice(i + 2); }
+    }
+    if (rest.trim()) take(rest);
+    const buf = Buffer.concat(parts);
+    if (buf.length < 200) throw Object.assign(new Error('fish: empty audio'), { status: 502 });
+    return buf;
+  }
+  async function fishOnce(text, voiceId, speed, model, format = 'mp3', { noProsody = false, onProgress = null } = {}) {
     const prosody = noProsody ? null : speedOk(model) ? { speed, normalize_loudness: true } : null;
+    if (onProgress && format === 'mp3') {
+      const body = { text, reference_id: voiceId, format, mp3_bitrate: MP3_KBPS, normalize: true, latency: 'normal', ...(prosody ? { prosody } : {}) };
+      try { return await fishStream(text, body, model, onProgress); }
+      catch (e) { if (!(e.stream && [404, 405, 415, 501].includes(e.status))) throw e; }   // no streaming here: the plain call below
+    }
     const r = await fetchImpl('https://api.fish.audio/v1/tts', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', model },
@@ -151,17 +200,17 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     return buf;
   }
   // model 'auto': the paid model, and the free one when the Fish Audio account has no credit (402)
-  async function fish(text, voiceId, speed, format = 'mp3') {
+  async function fish(text, voiceId, speed, format = 'mp3', onProgress = null) {
     const m = config().model;
     const order = m === 'auto' ? ['s3-pro', 's3-pro-free'] : [m];
     let last;
     for (const model of order) {
-      try { return { audio: await fishOnce(text, voiceId, speed, model, format), model }; }
+      try { return { audio: await fishOnce(text, voiceId, speed, model, format, { onProgress }), model }; }
       catch (e) {
         last = e;
         // a model that turns out not to take prosody (Fish may change which ones do): the same request once more without it, at 1x
         if (e.status === 400 && /prosody/i.test(e.message)) {
-          try { return { audio: await fishOnce(text, voiceId, speed, model, format, { noProsody: true }), model }; } catch (e2) { last = e2; }
+          try { return { audio: await fishOnce(text, voiceId, speed, model, format, { noProsody: true, onProgress }), model }; } catch (e2) { last = e2; }
         }
         if (last.status !== 402) break;
       }
@@ -203,6 +252,10 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
 
   // the per-customer lock: one generation at a time (a double tap / two devices cannot spend the free allowance twice)
   const running = new Set();
+  // where each customer's generation is: { stage: 'queue' | 'gen' | 'send', pct: 0-100 | null (WAV: Fish gives no progress), at }
+  const progress = new Map();
+  const setProgress = (uid, p) => progress.set(uid, { ...(progress.get(uid) || {}), ...p, at: Date.now() });
+  const progressOf = (uid) => { const p = progress.get(uid); return p && Date.now() - p.at < 35 * 60e3 ? { stage: p.stage, pct: p.pct ?? null } : null; };
   const inFlight = new Set();   // job ids between reserve and done / fail: never swept as "interrupted"
   const sweep = (minutes = 35) => db.ttsFailStale(minutes, [...inFlight]);   // longer than the longest Fish wait (30 min)
 
@@ -237,22 +290,26 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       if (r.error) return r.error === 'insufficient' ? { error: 'insufficient', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) } : { error: 'failed' };
       inFlight.add(r.job.id);
       try {
+        setProgress(userId, { stage: 'queue', pct: fmt === 'mp3' ? 0 : null });
         await slot();
+        setProgress(userId, { stage: 'gen' });
         let out;
-        try { out = await fish(clean, voice.id, sp, fmt); }
+        try { out = await fish(clean, voice.id, sp, fmt, fmt === 'mp3' ? (pct) => setProgress(userId, { stage: 'gen', pct }) : null); }
         catch (e) {
           const f = await db.ttsFail(r.job.id, e.message).catch(() => null);
           console.error('[tts]', r.job.id, e.message);
           if (e.status === 401 || e.status === 402 || e.status === 400) core.notifyAdmins?.(`🎙 <b>Ovoz yaratilmadi</b> (Fish Audio): <code>${String(e.message).replace(/[<&>]/g, '')}</code>`).catch?.(() => {});
           return { error: 'failed', refunded: f?.refunded || 0, balance: f?.balance ?? r.balance, reason: e.status === 400 ? 'voice' : 'provider' };
         } finally { release(); }
+        setProgress(userId, { stage: 'send', pct: fmt === 'mp3' ? 100 : null });
         remember(r.job.id, out.audio);
         const secs = audioSeconds(out.audio, fmt);
         const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: secs, model: out.model })
           || { ...r.job, status: 'ok', size_bytes: out.audio.length, duration: secs };
         return { ok: true, job, audio: out.audio, voice, format: fmt, cost: r.cost, freeChars: r.freeChars, balance: r.balance };
       } finally { inFlight.delete(r.job.id); }
-    } finally { running.delete(userId); }
+    } catch (e) { progress.delete(userId); throw e; }
+    finally { running.delete(userId); if (progress.get(userId)?.stage !== 'send') progress.delete(userId); }   // 'send': the caller clears it after the chat upload
   }
 
   // admin: voices from the Fish Audio library (own ones with self=true) to pick from
@@ -329,5 +386,6 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       default: return t.e_tts_failed(r.refunded || 0);
     }
   }
-  return { voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+  const clearProgress = (uid) => progress.delete(uid);
+  return { progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
 }

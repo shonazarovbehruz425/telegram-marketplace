@@ -224,6 +224,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       if (url.searchParams.get('sig') === sig) return json(res, 200, { unchanged: true, sig });
       return jsonZ(req, res, 200, { ...state, sig });
     }
+    if (route === 'GET /api/tts/progress') return json(res, 200, { progress: core.tts.progressOf(user.id) });   // polled while generating
     if (route === 'GET /api/tts') {
       const tts = core.tts; const c = tts.config();
       const [pf, quote, balance, hist] = await Promise.all([tts.prefs(user.id), ttsQuote(user.id), balanceOf(user.id), db.ttsHistory(user.id, 12)]);
@@ -252,6 +253,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       let sent = false;
       try { sent = !!(await core.tts.sendToChat(user.id, r, { caption: t.tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration, r.format) })); }
       catch (e) { console.error('[tts send]', r.job.id, e.message); }
+      core.tts.clearProgress(user.id);
       await db.setTtsPrefs(user.id, { voice: r.voice.id, speed: Number(r.job.speed) || null, format: r.format, vlang: core.tts.vLangOf(r.voice) }).catch(() => {});   // the choice is kept for the next visit (and for the bot)
       return json(res, 200, {
         ok: true, sent,

@@ -389,6 +389,20 @@ assert.equal((await U(U1, '/api/state')).body.tts.on, false);
 assert.equal((await U(U1, '/api/tts')).body.on, false);
 ok('switching off hides the tab again');
 
+// ---------- real progress for the Mini App's button: idle -> null; set by the generator -> shown; per customer ----------
+{
+  let r = await U(U1, '/api/tts/progress');
+  assert.equal(r.status, 200); assert.equal(r.body.progress, null, 'nothing running');
+  core.tts.setProgress(U1, { stage: 'gen', pct: 42 });
+  r = await U(U1, '/api/tts/progress'); assert.deepEqual(r.body.progress, { stage: 'gen', pct: 42 });
+  assert.equal((await U(U2, '/api/tts/progress')).body.progress, null, 'another customer sees only their own');
+  core.tts.clearProgress(U1);
+  assert.equal((await U(U1, '/api/tts/progress')).body.progress, null);
+  const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+  assert.ok(appJs.includes("api('/api/tts/progress')") && /function ttsProgPaint/.test(appJs), 'the button polls the real progress');
+}
+ok('GET /api/tts/progress: the real generation progress per customer (null when idle)');
+
 server.close();
 console.log(`\nALL ${n} TTS MINI APP CHECKS PASSED`);
 process.exit(0);

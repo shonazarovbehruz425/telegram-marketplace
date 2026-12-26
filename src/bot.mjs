@@ -640,8 +640,18 @@ export function createBot({ db, tg, core, env }) {
     act();
     const timer = setInterval(act, 4000); timer.unref?.();
     let r;
+    // the real percent from Fish's stream (MP3), edited into the progress line at most every 2.5 s (Telegram edit limits)
+    let shown = -1; let lastEdit = 0;
+    const base = t.tts_progress(su.voice?.name || '-', su.speed, su.format, charCount(text));
+    const prog = setInterval(() => {
+      const p = core.tts.progressOf(uid);
+      if (!status?.message_id || !p || typeof p.pct !== 'number' || p.pct === shown || Date.now() - lastEdit < 2500) return;
+      shown = p.pct; lastEdit = Date.now();
+      const bar = '▰'.repeat(Math.round(p.pct / 10)) + '▱'.repeat(10 - Math.round(p.pct / 10));
+      tgSafe('editMessageText', { chat_id: chat, message_id: status.message_id, text: `${base}\n${bar} <b>${p.pct}%</b>`, parse_mode: 'HTML' });
+    }, 700); prog.unref?.();
     try { r = await core.tts.generate(uid, { text, source: 'bot', maxCost, voiceId: su.voice?.id || null, speed: su.speed, format: su.format }); }
-    finally { clearInterval(timer); if (status?.message_id) tgSafe('deleteMessage', { chat_id: chat, message_id: status.message_id }); }
+    finally { clearInterval(timer); clearInterval(prog); if (status?.message_id) tgSafe('deleteMessage', { chat_id: chat, message_id: status.message_id }); }
     if (r.error) {
       if (r.error === 'insufficient') await send(chat, t.tts_low(r.cost ?? 0, r.balance ?? 0), { reply_markup: ttsLowMarkup(t), ...replyTo(replyId) });
       else await send(chat, esc(core.tts.errorText(t, r)), replyTo(replyId));
@@ -649,6 +659,7 @@ export function createBot({ db, tg, core, env }) {
     }
     const caption = t.tts_caption(r.voice?.name || '', r.job?.chars ?? charCount(text), r.cost, r.job?.duration, r.format, cueCount(text));
     const m = await core.tts.sendToChat(chat, r, { caption, reply_to: replyId, reply_markup: ttsResultMarkup(t, r.job, r.voice) }).catch((e) => { console.error('[tts send]', r.job?.id, e.message); return null; });
+    core.tts.clearProgress(uid);
     if (!m) {   // nothing reached the chat (bot-only result): the customer must not pay for it
       const f = await db.ttsUndeliverable(r.job.id, 'telegram refused the file').catch(() => null);
       await send(chat, t.tts_send_fail(f?.refunded || 0));

@@ -706,7 +706,7 @@ function viewVoice() {
         <div class="tts-sp"${(T.speeds || []).length > 1 ? '' : ' hidden'}><span>${esc(_t('tts_speed_h'))}</span><div class="tts-spc">${(T.speeds || []).map((s) => `<button class="tts-sb${s === T.speed ? ' on' : ''}" data-tspeed="${s}">${s}×</button>`).join('')}</div></div>
         <div class="tts-sp"><span>${esc(_t('tts_format_h'))}</span><div class="tts-fmc">${(T.formats || ['mp3']).map((f) => `<button class="tts-fb${f === T.format ? ' on' : ''}" data-tformat="${f}"><b>${f.toUpperCase()}</b><small>${esc(_t('tts_fmt_' + f))}</small></button>`).join('')}</div></div>
       </article>
-      <button class="btn-ink btn-block tts-go" id="ttsGo" data-ttsgo><span class="tg-l">${ic('mic')}<b>${esc(_t('tts_go'))}</b></span><span class="tg-b"><span class="tg-w" aria-hidden="true">${eqBars(9)}</span><b>${esc(_t('tts_going'))}</b></span></button>
+      <button class="btn-ink btn-block tts-go" id="ttsGo" data-ttsgo><span class="tg-l">${ic('mic')}<b>${esc(_t('tts_go'))}</b></span><span class="tg-b"><span class="tg-w" aria-hidden="true">${eqBars(9)}</span><b id="ttsGoT">${esc(_t('tts_going'))}</b><em class="tg-pct tnum" id="ttsGoP" hidden></em></span><i class="tg-bar" id="ttsGoBar" aria-hidden="true"></i></button>
       <div class="tts-low" id="ttsLow" hidden><span id="ttsLowT"></span><button class="btn-yellow btn-sm" data-tab="profile">${ic('wallet', 'sm')}${esc(_t('tts_topup'))}</button></div>
       <p class="tts-err" id="ttsErr" role="alert" hidden></p>
     </div>
@@ -891,11 +891,32 @@ function ttsPaintSide(fresh = false) {
   if (fresh) { const r = $('#ttsRes'); if (r) { restart(r, 'tts-pop'); if (matchMedia('(max-width:899px)').matches) setTimeout(() => r.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' }), 80); } }
   apSync();
 }
+// REAL progress while Fish works: the server reads it from Fish's own stream (voiced characters / all characters; src/tts.mjs).
+// Polled once a second; no number is ever invented - WAV (no stream) shows the stage only.
+let ttsProgT = 0;
+function ttsProgPaint(p) {
+  const btn = $('#ttsGo'); if (!btn) return;
+  const t = $('#ttsGoT'), pe = $('#ttsGoP');
+  const known = p && typeof p.pct === 'number';
+  btn.classList.toggle('prog', known);
+  btn.style.setProperty('--p', `${known ? p.pct : 0}%`);
+  if (t) t.textContent = !p ? _t('tts_going') : p.stage === 'queue' ? _t('tts_queue') : p.stage === 'send' ? _t('tts_sending') : _t('tts_going');
+  if (pe) { pe.hidden = !known || p.stage === 'queue'; pe.textContent = known ? `${p.pct}%` : ''; }
+}
+function ttsProgStart() {
+  ttsProgStop(); ttsProgPaint(null);
+  const tick = async () => {
+    try { const d = await api('/api/tts/progress'); if (T.busy) ttsProgPaint(d.progress); } catch {}
+    if (T.busy) ttsProgT = setTimeout(tick, 1000);
+  };
+  ttsProgT = setTimeout(tick, 600);
+}
+function ttsProgStop() { clearTimeout(ttsProgT); ttsProgT = 0; const b = $('#ttsGo'); if (b) { b.classList.remove('prog'); b.style.removeProperty('--p'); } }
 async function ttsGenerate() {
   const c = ttsCalc();
   if (T.busy || !c.n || c.long) return;
   if (c.low) { toast(_t('tts_low', fmt(c.cost), fmt(state.me.balance || 0)), true); return; }
-  T.busy = true; T.fail = ''; apStop(); ttsLive(); track('tts_gen', String(c.n));
+  T.busy = true; T.fail = ''; apStop(); ttsLive(); track('tts_gen', String(c.n)); ttsProgStart();
   tg?.HapticFeedback?.impactOccurred?.('medium');
   try {
     const r = await api('/api/tts', { text: T.text, voice: T.voice, speed: T.speed, format: T.format, cost: c.cost });   // the server refuses a higher price than shown
@@ -909,7 +930,7 @@ async function ttsGenerate() {
     if (e.code !== 'insufficient') T.fail = e.message;   // "not enough balance" has its own box with the top-up button
     if (e.code === 'off') { state.tts = { on: false }; T.loaded = false; T.busy = false; renderHeader(); render(true); return; }
     loadTts({ soft: true }).then(() => { renderHeader(); ttsLive(); }).catch(() => {});   // the price / balance / free characters may have changed
-  } finally { T.busy = false; ttsLive(); }
+  } finally { T.busy = false; ttsProgStop(); ttsLive(); }
 }
 function ttsDownload(id) {
   const j = (T.last?.id === id ? T.last : null) || T.history.find((h) => h.id === id); if (!j) return;

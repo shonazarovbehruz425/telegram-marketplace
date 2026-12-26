@@ -279,6 +279,64 @@ ok('Fluent 3D emoji: an image for every cue / group / tab emoji, listed in the M
 }
 ok('voice language: English default, the voice always belongs to the shown language (also after the admin re-tags a voice), unknown language refused');
 
+// ---------- REAL progress: Fish's SSE stream (MP3) -> voiced characters / speakable characters; audio = the concatenated chunks ----------
+{
+  const text = 'Birinchi gap shu yerda. Ikkinchi gap ham bor. Uchinchi gap tugadi.';   // 63 characters
+  const ev = (o) => `event: message\ndata: ${JSON.stringify(o)}\n\n`;
+  const a = Buffer.alloc(300, 1), b = Buffer.alloc(300, 2), c = Buffer.alloc(300, 3);
+  const events = [
+    ev({ chunk_seq: 0, content: 'Birinchi gap shu yerda.', audio_base64: a.toString('base64'), alignment: { segments: [{ text: 'Birinchi gap', start: 0, end: 1 }] } }),
+    ev({ chunk_seq: 0, content: 'Birinchi gap shu yerda.', audio_base64: b.toString('base64'), alignment: { segments: [{ text: 'Birinchi gap', start: 0, end: 1 }, { text: 'shu yerda.', start: 1, end: 2 }] } }),
+    ev({ chunk_seq: 1, content: 'Ikkinchi gap ham bor. Uchinchi gap tugadi.', audio_base64: c.toString('base64'), alignment: { segments: [{ text: 'Ikkinchi gap ham bor. Uchinchi gap tugadi.', start: 0, end: 3 }] } }),
+  ];
+  const seenUrls = [];
+  const sse = async (url, opts = {}) => {
+    seenUrls.push(new URL(url).pathname);
+    if (new URL(url).pathname === '/v1/tts/stream/with-timestamp') {
+      let i = 0; const enc = new TextEncoder();
+      // split one event across two network chunks: the parser must join them
+      const pieces = [events[0].slice(0, 25), events[0].slice(25), events[1], events[2]];
+      return new Response(new ReadableStream({ pull(ctl) { if (i < pieces.length) ctl.enqueue(enc.encode(pieces[i++])); else ctl.close(); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    return ttsFetch(url, opts);
+  };
+  const t2 = createTts({ env, db, core, tg, fetchImpl: sse });
+  let r = await t2.generate(ADMIN, { text, format: 'mp3' });
+  assert.equal(r.ok, true); assert.deepEqual(r.audio, Buffer.concat([a, b, c]), 'MP3 = the chunks in arrival order');
+  assert.ok(seenUrls.includes('/v1/tts/stream/with-timestamp'));
+  // a slow stream: the progress board is read while Fish works (as the Mini App does)
+  const slow = async (url, opts = {}) => {
+    if (new URL(url).pathname !== '/v1/tts/stream/with-timestamp') return ttsFetch(url, opts);
+    let i = 0; const enc = new TextEncoder();
+    return new Response(new ReadableStream({ async pull(ctl) { await sleep(60); if (i < events.length) ctl.enqueue(enc.encode(events[i++])); else ctl.close(); } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  const t3 = createTts({ env, db, core, tg, fetchImpl: slow });
+  const UP = 7061; await db.touchUser({ id: UP, first_name: 'P', username: 'p7061', language_code: 'uz' }); await db.creditBalance(UP, 100000, 'admin', 'test');
+  const seen = [];
+  const job = t3.generate(UP, { text, format: 'mp3' });
+  let done = false; job.then(() => { done = true; });
+  while (!done) { const pg = t3.progressOf(UP); if (pg && (!seen.length || seen.at(-1).pct !== pg.pct || seen.at(-1).stage !== pg.stage)) seen.push(pg); await sleep(5); }
+  r = await job; assert.equal(r.ok, true);
+  const { speakableChars: sc } = await import('../src/tts-tags.mjs');
+  const first = Math.floor(sc('Birinchi gap') / sc(text) * 100), second = Math.floor((sc('Birinchi gap') + sc('shu yerda.')) / sc(text) * 100);
+  const gen = seen.filter((x) => x.stage === 'gen').map((x) => x.pct);
+  // the last step is Fish's own segment text (spaces / punctuation between segments are not in it): close to, not exactly, 99
+  assert.ok(gen.includes(first) && gen.includes(second) && gen.at(-1) >= 90 && gen.at(-1) <= 99, `real steps ${JSON.stringify(gen)} (expected ${first}, ${second}, then 90-99)`);
+  assert.ok(gen.every((x, k) => k === 0 || x >= gen[k - 1]), 'never backwards');
+  assert.ok(!gen.includes(100), '100 only when the file is complete');
+  assert.deepEqual(t3.progressOf(UP), { stage: 'send', pct: 100 }, 'done -> 100 % while the caller sends the file');
+  t3.clearProgress(UP); assert.equal(t3.progressOf(UP), null);
+  // WAV: no stream (no reliable way to join WAV chunks) -> plain call, progress stays null
+  seenUrls.length = 0;
+  r = await t2.generate(ADMIN, { text: 'wav matn', format: 'wav' });
+  assert.equal(r.ok, true); assert.ok(!seenUrls.includes('/v1/tts/stream/with-timestamp')); assert.ok(seenUrls.includes('/v1/tts'));
+  // a Fish without the stream endpoint (404) -> the plain call, still fine
+  const nostream = async (url, opts = {}) => (new URL(url).pathname.endsWith('with-timestamp') ? new Response('nf', { status: 404 }) : ttsFetch(url, opts));
+  r = await createTts({ env, db, core, tg, fetchImpl: nostream }).generate(ADMIN, { text: 'oddiy', format: 'mp3' });
+  assert.equal(r.ok, true);
+}
+ok('real progress: Fish SSE stream parsed (split events, cumulative alignment per chunk), MP3 chunks joined, WAV and no-stream fall back to the plain call');
+
 // CORE_TESTS_END
 
 console.log(`\nALL ${n} TTS CHECKS PASSED`);
