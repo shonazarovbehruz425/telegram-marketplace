@@ -40,6 +40,7 @@ const TITLES = {
   orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], analytics: ['Analitika', "Mijozlar qayerga kirib, nimani bosib, qayerdan chiqib ketayotgani"], promos: ['Promokodlar', "Stars yoki so'm sovg'a qiluvchi kodlar"], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Plaginlar, dasturlar va AI obunalari: narx, zaxira va ko\'rinish'],
   broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', "To'lov usullari va karta rekvizitlari"], click: ['Click', "Avtomatik to'lov: holat, statistika, kabinet manzillari"], reseller: ['AI reseller', "Yetkazuvchidan avtomatik sotiladigan AI obunalari (+ustama)"], referral: ['Referal dasturi', "Do'st taklif qilganlarga Stars va majburiy kanallar"],
   tts: ['Ovoz', "Matndan ovoz (Fish Audio): model, narxlar, ovozlar va statistika"],
+  sched: ['⏰ Avtomatik xabar', "Belgilangan vaqtda o'zi yuboriladigan xabarlar (Toshkent vaqti)"],
 };
 let view = 'dash';
 const stAn = { days: 7 };
@@ -155,7 +156,7 @@ new MutationObserver(() => labelTables($('#view'))).observe($('#view'), { childL
 $('#gs').addEventListener('keydown', (e) => { if (e.key === 'Enter') { st.users = { q: e.target.value.trim(), page: 1 }; show('users'); } });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !$('#app').hidden) { e.preventDefault(); $('#gs').focus(); }
-  if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) { document.body.classList.remove('nav-open'); return; } if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#drawer').hidden && $('#drawer').classList.contains('over')) return closeDrawer(); if (!$('#stockmodal').hidden) return void tryCloseStock(); if (!$('#pmodal').hidden) { $('#pmodal').hidden = true; ttStop(); return; } if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
+  if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) { document.body.classList.remove('nav-open'); return; } if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#sced').hidden) return void scTryClose(); if (!$('#drawer').hidden && $('#drawer').classList.contains('over')) return closeDrawer(); if (!$('#stockmodal').hidden) return void tryCloseStock(); if (!$('#pmodal').hidden) { $('#pmodal').hidden = true; ttStop(); return; } if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
 });
 async function pollBadge() {
   if ($('#app').hidden) return;
@@ -165,12 +166,12 @@ async function pollBadge() {
 setInterval(pollBadge, 45000);
 
 async function show(v) {
-  view = v; ttStop();
+  view = v; ttStop(); if (v !== 'sched') scStop();
   $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
   $('#title').textContent = TITLES[v][0]; $('#subtitle').textContent = TITLES[v][1];
   const el = $('#view');
   el.innerHTML = skeleton(110, 3);
-  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast, click: clickPage, referral, reseller: resellerPage, tts: ttsPage }[v])(el); }
+  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast, click: clickPage, referral, reseller: resellerPage, tts: ttsPage, sched: schedPage }[v])(el); }
   catch (e) { if (e.message !== 'Sessiya tugadi') el.innerHTML = `<div class="card empty">${ic('x')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`; }
   el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
 }
@@ -1745,7 +1746,7 @@ async function ttsPage(el, data) {
       <div class="tt-grid">
         <label class="field"><span>Kunlik bepul belgilar <em class="muted">(har mijozga, 0 = yo'q)</em></span><input name="free_daily" inputmode="numeric" value="${esc(c.freeDaily)}"></label>
         <label class="field"><span>Narx: 1 000 belgi uchun, so'm</span><input name="price" inputmode="numeric" value="${esc(c.price)}"><small class="muted">Fish tannarxi / 1 000 belgi: ~$0.015 lotin · ~$0.03 kirill</small></label>
-        <label class="field"><span>Bir so'rovda ko'pi bilan <em class="muted">(50 - 5 000 belgi)</em></span><input name="max" inputmode="numeric" value="${esc(c.max)}"></label>
+        <label class="field"><span>Bir so'rovda ko'pi bilan <em class="muted">(belgi, cheklanmagan)</em></span><input name="max" inputmode="numeric" value="${esc(c.max)}"><small class="muted">Botda bitta xabar Telegram qoidasi bilan 4 096 belgigacha. Mini App'da cheklov yo'q, lekin Telegram ~50 MB dan katta faylni (MP3 ≈ 30 000 belgi) chatga qabul qilmaydi - u holda fayl faqat Mini App'da qoladi.</small></label>
       </div>
       <div class="dm-note tt-calc" id="ttCalc"></div>
       <p class="pm-err bad" id="ttErr" hidden></p>
@@ -2099,7 +2100,11 @@ const BC_TPL = [
   ['🎁 Chegirma', '🎁 <b>Maxsus taklif!</b>\n\nBugun barcha plaginlar uchun <b>chegirma</b> bor. Ulgurib qoling.'],
   ['📣 Yangilanish', '📣 <b>Yangilanish</b>\n\nPlaginlarimiz yangilandi:\n• yangi imkoniyat\n• tezroq render\n• xatolar tuzatildi'],
 ];
-const BC_SEG = { all: 'Hammaga', buyers: 'Xaridorlarga', nobuyers: 'Xarid qilmaganlarga', lang_uz: "🇺🇿 O'zbekcha", lang_en: '🇬🇧 English', lang_ru: '🇷🇺 Русский' };
+const BC_SEG = { all: 'Hammaga', buyers: 'Xaridorlarga', nobuyers: 'Xarid qilmaganlarga', lang_uz: "🇺🇿 O'zbekcha", lang_en: '🇬🇧 English', lang_ru: '🇷🇺 Русский', inactive_3: '😴 3 kundan beri kirmaganlar', inactive_7: '😴 7 kundan beri kirmaganlar', inactive_30: '😴 30 kundan beri kirmaganlar' };
+// attachment kind the server sends it as (a photo / video can be forced to a file so Telegram does not recompress it): broadcast + automatic messages
+const mediaKind = (f, asDoc) => (asDoc ? 'document' : /^image\/(jpeg|png|webp)$/.test(f.type) ? 'photo' : /^video\/(mp4|webm|quicktime)$/.test(f.type) ? 'video' : 'document');
+const MEDIA_L = { photo: 'Rasm', video: 'Video', document: 'Fayl' };
+const MEDIA_ACCEPT = 'image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,.pdf,.zip,.txt,.doc,.docx,.xlsx,.mp3,.json';
 async function broadcast(el) {
   if (!productsCache.length) productsCache = await api('/products').catch(() => []);   // the "Mahsulot sahifasi" button lists them
   const aud = await api('/broadcast/audience').catch(() => ({ all: 0, buyers: 0, nobuyers: 0 }));
@@ -2135,8 +2140,7 @@ async function broadcast(el) {
   const bcPayload = () => ({ text: t.value, seg, buttons: kbPayload(bRows), silent: $('#bSilent').checked, media: !!(bMedia && bMedia.ready) });
   // ----- attachment -----
   let bMedia = null; let bUrl = null;
-  const kindFor = (f, asDoc) => asDoc ? 'document' : /^image\/(jpeg|png|webp)$/.test(f.type) ? 'photo' : /^video\/(mp4|webm|quicktime)$/.test(f.type) ? 'video' : 'document';
-  const KL = { photo: 'Rasm', video: 'Video', document: 'Fayl' };
+  const kindFor = mediaKind; const KL = MEDIA_L;
   const showMedia = () => {
     const box = $('#bPrevMedia'); box.innerHTML = '';
     $('#bMRow').hidden = !bMedia;
@@ -2186,6 +2190,373 @@ async function watchBroadcast() {
   };
   bcTimer = setInterval(tick, 1000); tick();
 }
+
+// ---------- automatic messages (scheduled broadcasts) ----------
+// every time on this page is Tashkent time (UTC+5, no DST) whatever zone the admin's PC is in: the server plans in the same zone
+const SC_MAX = 20;
+const SC_TZ = 'Asia/Tashkent';
+const SC_KIND = { once: 'Bir marta', hourly: 'Har N soatda', daily: 'Har kuni', weekly: 'Haftaning kunlari', monthly: 'Har oyda' };
+const SC_WD = ['', 'Du', 'Se', 'Ch', 'Pa', 'Ju', 'Sh', 'Ya'];
+const SC_WDL = ['', 'Dushanba', 'Seshanba', 'Chorshanba', 'Payshanba', 'Juma', 'Shanba', 'Yakshanba'];
+const SC_WDN = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
+const SC_TPL = [...BC_TPL, ['👋 Qaytib keling', "👋 <b>Sizni sog'indik!</b>\n\nDo'konimizda yangi mahsulotlar paydo bo'ldi. Ko'rib chiqing, balki aynan sizga keragi bordir 👇"], ['⏳ Eslatma', '⏳ <b>Eslatma</b>\n\nChegirma tugashiga oz qoldi. Ulgurib qoling!']];
+const scFmt = new Intl.DateTimeFormat('en-GB', { timeZone: SC_TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' });
+const scParts = (ms) => Object.fromEntries(scFmt.formatToParts(new Date(ms)).filter((p) => p.type !== 'literal').map((p) => [p.type, p.value]));
+const scDay = (ms) => { const p = scParts(ms); return `${p.year}-${p.month}-${p.day}`; };
+const p2 = (n) => String(n).padStart(2, '0');
+// "bugun 10:00" / "ertaga 10:00" / "kecha 10:00" / "28.12 10:00" (the year only when it is not this year)
+function scWhen(ms, now) {
+  if (!ms) return '—';
+  const p = scParts(ms), d = scDay(ms), hm = `${p.hour}:${p.minute}`;
+  if (d === scDay(now)) return `bugun ${hm}`;
+  if (d === scDay(now + 864e5)) return `ertaga ${hm}`;
+  if (d === scDay(now - 864e5)) return `kecha ${hm}`;
+  return `${p.day}.${p.month}${p.year === scParts(now).year ? '' : '.' + p.year} ${hm}`;
+}
+// the schedule as a sentence: "Har kuni 10:00", "Har 3 soatda, :15 da", "Dushanba, Chorshanba · 09:30", "Har oyning 1-kuni · 12:00", "Bir marta: 25.12.2026 18:00"
+function scText(s) {
+  if (!s) return '—';
+  const t = s.time || '';
+  if (s.kind === 'once') { const [y, m, d] = String(s.date || '').split('-'); return `Bir marta: ${d}.${m}.${y} ${t}`; }
+  if (s.kind === 'hourly') return `${Number(s.every) === 1 ? 'Har soatda' : `Har ${Number(s.every)} soatda`}, :${p2(Number(s.minute) || 0)} da`;
+  if (s.kind === 'daily') return `Har kuni ${t}`;
+  if (s.kind === 'weekly') {
+    const d = [...new Set((s.days || []).map(Number))].sort((a, b) => a - b), k = d.join();
+    return `${d.length === 7 ? 'Har kuni' : k === '1,2,3,4,5' ? 'Ish kunlari (Du–Ju)' : k === '6,7' ? 'Dam olish kunlari' : d.map((x) => SC_WDL[x]).join(', ')} · ${t}`;
+  }
+  if (s.kind === 'monthly') return `Har oyning ${Number(s.monthday)}-kuni · ${t}`;
+  return '—';
+}
+function scResult(r) {
+  if (!r) return '';
+  if (r.skipped === 'missed') return "o'tkazib yuborildi (server o'chiq edi)";
+  if (r.skipped === 'busy') return "o'tkazib yuborildi (band edi: boshqa xabar yuborilayotgan edi)";
+  if (r.skipped === 'manual') return "o'tkazildi: shu xabar qo'lda «Hozir yuborish» bilan yuborilgan edi";
+  if (r.skipped === 'media') return "yuborilmadi: biriktirilgan fayl omborda topilmadi - faylni qayta biriktiring";
+  return `${fmt(r.sent)}/${fmt(r.total)} yuborildi${r.failed ? ` · ${fmt(r.failed)} xato` : ''}${r.cancelled ? " · to'xtatilgan" : ''}`;
+}
+// "every N hours" counts from Tashkent midnight (hours 0, N, 2N ...): when 24 is not a multiple of N the last gap of the day is shorter
+function scHoursText(s) {
+  const n = Math.min(24, Math.max(1, Number(s.every) || 1)), mm = p2(Number(s.minute) || 0);
+  const hrs = Array.from({ length: Math.ceil(24 / n) }, (_, i) => i * n);
+  const list = hrs.length > 8 ? `${hrs.slice(0, 4).map((h) => `${p2(h)}:${mm}`).join(', ')} … ${p2(hrs[hrs.length - 1])}:${mm}` : hrs.map((h) => `${p2(h)}:${mm}`).join(', ');
+  const gap = 24 - hrs[hrs.length - 1];
+  return `Har kuni shu vaqtlarda: ${list}.${gap !== n ? ` Hisob har kuni 00:${mm} dan qaytadan boshlanadi (oxirgi oraliq ${gap} soat).` : ''}`;
+}
+// exactly the fields of the chosen kind (the contract): the other kinds' leftovers in the editor state are not sent
+function scSchedule(s) {
+  const k = s.kind;
+  return k === 'once' ? { kind: k, date: s.date, time: s.time } : k === 'hourly' ? { kind: k, every: Number(s.every), minute: Number(s.minute) }
+    : k === 'daily' ? { kind: k, time: s.time } : k === 'weekly' ? { kind: k, days: [...s.days].map(Number).sort((a, b) => a - b), time: s.time } : { kind: 'monthly', monthday: Number(s.monthday), time: s.time };
+}
+const scDefault = (now) => ({ kind: 'daily', time: '10:00', minute: 0, every: 3, days: [1, 3, 5], monthday: 1, date: scDay(now + 864e5) });
+
+let scTimer = null; let scData = null; let scSkew = 0; let se = null;   // se = the open editor
+const scNow = () => Date.now() + scSkew;   // the server's clock: "bugun / ertaga" must not depend on a wrong PC clock
+function scStop() { clearInterval(scTimer); scTimer = null; }
+async function scLoad() { const d = await api('/schedules'); scSkew = (Number(d.now) || Date.now()) - Date.now(); d.items ||= []; scData = d; return d; }
+const scFind = (id) => scData?.items.find((x) => String(x.id) === String(id));
+function scPut(it) { if (!it || !scData) return; const i = scData.items.findIndex((x) => String(x.id) === String(it.id)); if (i >= 0) scData.items[i] = it; else scData.items.push(it); }
+async function scRefresh() { try { await scLoad(); scPaint(); } catch (e) { if (e.message !== 'Sessiya tugadi') toast(e.message, true); } }
+// next / last run change on their own: refresh while the page is open (stopped by show() when leaving)
+function scTick() { if (view !== 'sched' || !$('#scPage')) return scStop(); if (document.hidden) return; scLoad().then(scPaint).catch(() => {}); }
+const scTestToast = (r) => (r.sent ? toast(`Test yuborildi (${fmt(r.sent)} ta admin)`) : toast("Test hech kimga yetib bormadi: botni /start qilganingizni tekshiring", true));
+
+async function schedPage(el) {
+  scStop();
+  if (!productsCache.length) productsCache = await api('/products').catch(() => []);   // the "Mahsulot sahifasi" button lists them
+  await scLoad();
+  el.innerHTML = `<div id="scPage">
+    <div class="card sc-top"><div class="card-h"><h3>${ic('clock')}Avtomatik xabarlar</h3><div class="row-act" style="align-items:center"><span class="tag" id="scCount"></span><button type="button" class="btn primary" id="scNew">${ic('plus')}Yangi avtomatik xabar</button></div></div>
+      <p class="muted" style="margin:0;line-height:1.55">Xabarni bir marta yozasiz, bot uni o'zi belgilangan vaqtda yuboradi: bir marta, har N soatda, har kuni, haftaning tanlangan kunlarida yoki har oyda. Barcha vaqtlar <b>Toshkent vaqti</b> bilan.</p>
+      <div id="scBusy"></div></div>
+    <div class="card an-tips sc-tip"><div class="card-h"><h3>💡 Qanchalik tez-tez yuborish kerak?</h3></div><ul>
+      <li>Juda tez-tez (masalan, <b>har soatda</b>) yuborilsa, odamlar botni ovozsiz qiladi yoki bloklaydi, keyin hech bir xabaringiz yetib bormaydi.</li>
+      <li>Kuniga 1 marta yoki haftasiga 2-3 marta yetarli. «3 / 7 / 30 kundan beri kirmaganlar» uchun haftasiga 1-2 marta eng yaxshi natija beradi.</li>
+      <li>Foydali narsa yozing: yangi mahsulot, chegirma, promokod. «🛍 Do'konni ochish» tugmasini qo'shing, shunda qaytish oson bo'ladi.</li>
+      <li>Kechasi yubormang: 09:00 – 21:00 oralig'ini tanlang.</li></ul></div>
+    <div id="scList" class="sc-list"></div></div>`;
+  const page = $('#scPage');
+  page.addEventListener('click', async (e) => {
+    let b;
+    if (e.target.closest('#scNew')) return scOpen(null);
+    if ((b = e.target.closest('[data-scedit]'))) { const x = scFind(b.dataset.scedit); if (x) scOpen(x); return; }
+    if ((b = e.target.closest('[data-sctest]'))) { b.disabled = true; const r = await act(() => api(`/schedules/${encodeURIComponent(b.dataset.sctest)}/test`, {})); b.disabled = false; if (r) scTestToast(r); return; }
+    if ((b = e.target.closest('[data-scrun]'))) {
+      const x = scFind(b.dataset.scrun); if (!x) return;
+      if (!(await confirmDlg('Hozir yuborilsinmi?', `«${x.title}» hozir yuboriladi. Kimga: ${BC_SEG[x.seg] || x.seg} (${fmt(scData.audience?.[x.seg])} ta). Jadval o'zgarmaydi. Bekor qilib bo'lmaydi: avval «O'zimga test» bilan tekshiring.`, 'Yuborish'))) return;
+      b.disabled = true;
+      const r = await act(() => api(`/schedules/${encodeURIComponent(x.id)}/run`, {}));
+      b.disabled = false;
+      if (r) { toast(`Yuborish boshlandi: ${fmt(r.total)} ta qabul qiluvchi`); scRefresh(); }
+      return;
+    }
+    if ((b = e.target.closest('[data-scdel]'))) {
+      const x = scFind(b.dataset.scdel); if (!x) return;
+      if (!(await confirmDlg("Avtomatik xabar o'chirilsinmi?", `«${x.title}» va uning fayli butunlay o'chadi. Vaqtincha to'xtatish uchun shunchaki o'ng yuqoridagi tugmani o'chiring.`, "O'chirish", true))) return;
+      b.disabled = true;
+      if (await act(() => api(`/schedules/${encodeURIComponent(x.id)}/delete`, {}), "O'chirildi")) { scData.items = scData.items.filter((q) => q !== x); scPaint(); scRefresh(); } else b.disabled = false;
+    }
+  });
+  page.addEventListener('change', async (e) => {
+    const t = e.target; if (!t.dataset.sctoggle) return;
+    t.disabled = true;
+    const r = await act(() => api(`/schedules/${encodeURIComponent(t.dataset.sctoggle)}/toggle`, { enabled: t.checked }), t.checked ? 'Yoqildi' : "To'xtatildi");
+    t.disabled = false;
+    if (!r) { t.checked = !t.checked; return; }
+    scPut(r.item); scPaint();
+  });
+  scPaint();
+  scStop();   // two overlapping opens of the page (slow first load) must not leave an orphan interval behind
+  if (view === 'sched') scTimer = setInterval(scTick, 20000);
+}
+function scPaint() {
+  const box = $('#scList'); if (!box || !scData) return;
+  const d = scData, n = d.items.length, max = d.max || SC_MAX, now = scNow();
+  $('#scCount').textContent = `${n} / ${max}`;
+  const nb = $('#scNew'); nb.disabled = n >= max; nb.title = n >= max ? `Ko'pi bilan ${max} ta: yangisi uchun bittasini o'chiring` : '';
+  $('#scBusy').innerHTML = d.broadcastRunning ? `<p class="sc-busy">${ic('send')}<span>Hozir xabar yuborilmoqda. Shu payt vaqti kelgan avtomatik xabar navbatda turadi: yuborish 1 soat ichida tugasa, kechikib yuboriladi, aks holda shu safar o'tkazib yuboriladi.</span></p>` : '';
+  box.innerHTML = n ? d.items.map((x) => scCard(x, d, now)).join('') : `<div class="card sc-empty">${emptyState("Avtomatik xabar yo'q", "«Yangi avtomatik xabar» tugmasi bilan birinchisini yarating")}</div>`;
+}
+function scCard(x, d, now) {
+  const id = esc(x.id), nb = kbCount(x.buttons || []), r = x.lastResult;
+  const media = x.media ? `<span class="tag">${{ photo: '🖼', video: '🎬' }[x.media.kind] || '📎'} ${esc(MEDIA_L[x.media.kind] || 'Fayl')}</span>` : '';
+  const next = !x.enabled ? `<span class="muted">To'xtatilgan: yuborilmaydi</span>` : x.nextRunAt ? `Keyingi: <b>${esc(scWhen(x.nextRunAt, now))}</b>`
+    : `<span class="muted">${x.schedule?.kind === 'once' && x.runs ? "Yuborib bo'lingan" : "Keyingi vaqt yo'q"}</span>`;
+  // a skipped moment is stored without a run time: its reason is shown on its own, never next to an older successful run
+  const rTag = r ? `<span class="${r.skipped ? 'warn' : r.failed ? 'bad' : ''}">${esc(scResult(r))}</span>` : '';
+  const last = r?.skipped ? `Oxirgi: ${rTag}${x.lastRunAt ? ` <span class="muted">(oxirgi yuborilgani: ${esc(scWhen(x.lastRunAt, now))})</span>` : ''}`
+    : x.lastRunAt ? `Oxirgi: ${esc(scWhen(x.lastRunAt, now))}${rTag ? ` · ${rTag}` : ''}` : '<span class="muted">Hali yuborilmagan</span>';
+  const plain = String(x.text || '').replace(/<[^>]+>/g, '').trim();
+  return `<div class="card sc-card${x.enabled ? '' : ' off'}">
+    <div class="sc-h"><div class="sc-t"><b>${esc(x.title)}</b><span class="sc-when">${ic('clock')}${esc(scText(x.schedule))}</span></div>
+      <label class="switch" title="${x.enabled ? "Yoqilgan (o'chirish uchun bosing)" : "O'chirilgan (yoqish uchun bosing)"}"><input type="checkbox" data-sctoggle="${id}"${x.enabled ? ' checked' : ''}><i></i></label></div>
+    <div class="sc-txt">${plain ? esc(plain) : '<i class="dim">(faqat fayl)</i>'}</div>
+    <div class="sc-tags"><span class="tag acc">${esc(BC_SEG[x.seg] || x.seg)} · ${fmt(d.audience?.[x.seg])}</span>${media}${nb ? `<span class="tag">🔘 ${nb} tugma</span>` : ''}${x.silent ? '<span class="tag">🔕 ovozsiz</span>' : ''}</div>
+    <div class="sc-st"><span>${next}</span><span>${last}</span>${x.runs ? `<span class="muted">Jami ${fmt(x.runs)} marta yuborilgan</span>` : ''}</div>
+    <div class="sc-act"><button type="button" class="btn sm" data-scedit="${id}">${ic('edit')}Tahrirlash</button><button type="button" class="btn sm" data-sctest="${id}">${ic('send')}O'zimga test</button><button type="button" class="btn sm" data-scrun="${id}">${ic('play')}Hozir yuborish</button><button type="button" class="btn sm danger" data-scdel="${id}">${ic('trash')}O'chirish</button></div></div>`;
+}
+
+// ----- editor -----
+function scWhenHtml(s) {
+  const time = `<label class="field"><span>Soat</span><input type="time" name="sc_time" value="${esc(s.time)}" required></label>`;
+  if (s.kind === 'once') return `<div class="two-f"><label class="field"><span>Sana</span><input type="date" name="sc_date" value="${esc(s.date)}" required></label>${time}</div>`;
+  if (s.kind === 'hourly') return `<div class="two-f"><label class="field"><span>Har necha soatda</span><select name="sc_every">${Array.from({ length: 24 }, (_, i) => i + 1).map((v) => `<option value="${v}"${v === Number(s.every) ? ' selected' : ''}>${v === 1 ? 'Har soatda' : `Har ${v} soatda`}</option>`).join('')}</select></label>
+    <label class="field"><span>Daqiqa</span><select name="sc_minute">${Array.from({ length: 60 }, (_, i) => `<option value="${i}"${i === Number(s.minute) ? ' selected' : ''}>:${p2(i)}</option>`).join('')}</select></label></div><p class="hint sc-note" id="scHours">${esc(scHoursText(s))}</p>`;
+  if (s.kind === 'weekly') return `<div class="field"><span>Kunlar</span><div class="chips sc-wd">${[1, 2, 3, 4, 5, 6, 7].map((d) => `<button type="button" data-scwd="${d}" class="${s.days.map(Number).includes(d) ? 'on' : ''}" title="${SC_WDL[d]}">${SC_WD[d]}</button>`).join('')}</div></div><div class="two-f">${time}</div>`;
+  if (s.kind === 'monthly') return `<div class="two-f"><label class="field"><span>Oyning kuni</span><select name="sc_monthday">${Array.from({ length: 31 }, (_, i) => i + 1).map((v) => `<option value="${v}"${v === Number(s.monthday) ? ' selected' : ''}>${v}-kuni</option>`).join('')}</select></label>${time}</div><p class="hint sc-note" id="scMday"${Number(s.monthday) >= 29 ? '' : ' hidden'}>Bu kun bo'lmagan oylarda (masalan, fevralda) xabar oyning oxirgi kunida yuboriladi.</p>`;
+  return `<div class="two-f">${time}</div>`;
+}
+function scOpen(x) {
+  if (!x && scData && scData.items.length >= (scData.max || SC_MAX)) return toast(`Ko'pi bilan ${scData.max || SC_MAX} ta avtomatik xabar: yangisi uchun bittasini o'chiring`, true);
+  if (se) scClose();
+  const now = scNow(), aud = scData?.audience || {};
+  se = { id: x ? x.id : null, item: x, dirty: false, seq: 0, nt: null, seg: x?.seg && BC_SEG[x.seg] ? x.seg : 'all',
+    rows: (x?.buttons || []).map((r) => r.map((b) => kbBtn(b.kind, b.text || '', { url: b.url || '', product: b.product || '' }))),
+    sch: { ...scDefault(now), ...(x?.schedule || {}) },
+    media: { mode: x?.media ? 'keep' : 'none', prev: x?.media ? 'keep' : 'none', file: null, kind: null, ready: false, url: null, uploaded: false, tok: null } };
+  se.sch.days = [...(se.sch.days || [])].map(Number);
+  const m = $('#sced');
+  m.innerHTML = `<div class="ed-card sc-ed"><form id="scform" autocomplete="off" novalidate>
+    <header class="ed-h"><div><h2>${x ? 'Avtomatik xabarni tahrirlash' : 'Yangi avtomatik xabar'}</h2><div class="muted">${x ? esc(x.title) : 'Xabarni yozing va qachon yuborilishini tanlang'}</div></div><button type="button" class="icon-btn" data-scclose aria-label="Yopish">${ic('x')}</button></header>
+    <div class="ed-body">
+      <section class="ed-sec full"><div class="sc-row1">
+        <label class="field" data-scf="title"><span>Nomi * <em class="muted">(faqat sizga ko'rinadi)</em></span><input name="title" maxlength="60" value="${esc(x?.title || '')}" placeholder="Masalan: Haftalik chegirma eslatmasi"></label>
+        <div class="field"><span>Holati</span><label class="switch" style="margin-top:8px"><input type="checkbox" name="enabled"${!x || x.enabled ? ' checked' : ''}><i></i>Yoqilgan</label></div></div></section>
+      <section class="ed-sec"><h4>Xabar</h4>
+        <div class="fmt-bar" style="margin-top:10px"><button type="button" class="btn sm" data-fmt="b" title="Qalin"><b>B</b></button><button type="button" class="btn sm" data-fmt="i" title="Qiya"><i>I</i></button><button type="button" class="btn sm" data-fmt="u" title="Tagiga chizilgan"><u>U</u></button><button type="button" class="btn sm" data-fmt="s" title="O'chirilgan"><s>S</s></button><button type="button" class="btn sm" data-fmt="blockquote">❝ Iqtibos</button><button type="button" class="btn sm" data-fmt="code">&lt;/&gt;</button><button type="button" class="btn sm" data-fmt="tg-spoiler">Spoyler</button><button type="button" class="btn sm" data-scemoji>😊</button><select id="scTpl" class="btn sm" style="margin-left:auto;width:auto;min-width:130px"><option value="">Shablon…</option>${SC_TPL.map((t, i) => `<option value="${i}">${esc(t[0])}</option>`).join('')}</select></div>
+        <div data-scf="text"><textarea name="text" id="scText" style="min-height:180px" maxlength="4000" placeholder="Xabar matni…">${esc(x?.text || '')}</textarea><div class="sc-cnt muted" id="scCnt"></div></div>
+        <div class="bc-media" data-scf="media"><label class="drop"><input type="file" id="scFile" accept="${MEDIA_ACCEPT}" hidden>${ic('plus')}<span id="scFileNm"></span></label>
+          <div class="bc-mrow" id="scMRow" hidden><span class="muted" id="scMInfo"></span><label class="bc-silent" id="scAsDocL" style="margin:0"><input type="checkbox" id="scAsDoc"> Fayl sifatida (siqmasdan)</label><button type="button" class="btn sm" id="scMUndo" hidden>Qaytarish</button><button type="button" class="btn sm danger" id="scMDel">Olib tashlash</button></div>
+          <div class="prog hidden" id="scMProg"><i></i></div></div>
+        <div class="kb" id="scKb" data-scf="buttons"></div>
+        <label class="bc-silent"><input type="checkbox" name="silent"${x?.silent ? ' checked' : ''}> Ovozsiz yuborish <em class="muted">(bildirishnoma tovushisiz)</em></label>
+      </section>
+      <section class="ed-sec"><h4>Telegramdagi ko'rinishi</h4><div class="bubble-wrap sc-prev"><div id="scPrevMedia"></div><div class="bubble" id="scPrev"></div><div id="scPrevKb"></div><div class="bubble-meta muted" id="scPrevMeta"></div></div></section>
+      <section class="ed-sec full"><h4>Kimga</h4><div class="chips sc-seg" id="scSeg" data-scf="seg">${Object.entries(BC_SEG).map(([k, v]) => `<button type="button" class="${k === se.seg ? 'on' : ''}" data-scseg="${k}">${esc(v)} <b>${fmt(aud[k])}</b></button>`).join('')}</div></section>
+      <section class="ed-sec full"><h4>Qachon <em class="muted" style="text-transform:none;letter-spacing:0">(Toshkent vaqti)</em></h4>
+        <div class="seg sc-kind" id="scKind">${Object.entries(SC_KIND).map(([k, l]) => `<button type="button" data-sckind="${k}">${l}</button>`).join('')}</div>
+        <div id="scWhen" data-scf="schedule"></div>
+        <div class="sc-next"><b>Keyingi yuborishlar:</b><div id="scNext" class="muted">…</div></div></section>
+    </div>
+    <div id="scErr" class="form-err sc-err" hidden></div>
+    <footer class="ed-f"><button type="button" class="btn" data-scclose>Bekor qilish</button><span class="row-act"><button type="button" class="btn" id="scTest">${ic('send')}O'zimga test</button><button class="btn primary" id="scSave">${ic('check')}Saqlash</button></span></footer>
+  </form></div>`;
+  m.hidden = false; document.body.classList.add('noscroll');
+  const f = $('#scform');
+  f.addEventListener('submit', (e) => { e.preventDefault(); scSave(); });
+  const onEdit = (e) => {
+    if (!se) return; const t = e.target;
+    if (t.id === 'scFile' || t.id === 'scAsDoc' || t.id === 'scTpl') return;
+    se.dirty = true;
+    const bad = t.closest('.sc-bad'); if (bad) { bad.classList.remove('sc-bad'); bad.querySelector('.ferr')?.remove(); $('#scErr').hidden = true; }
+    if (t.name?.startsWith('sc_') || t.name === 'enabled') { scReadWhen(); scNextSoon(); }
+    scUpd();
+  };
+  f.addEventListener('input', onEdit); f.addEventListener('change', onEdit);
+  f.addEventListener('click', (e) => {
+    if (!se) return; let b;
+    if (e.target.closest('[data-scclose]')) return void scTryClose();
+    if ((b = e.target.closest('[data-sckind]'))) { se.sch.kind = b.dataset.sckind; se.dirty = true; return scWhenPaint(); }
+    if ((b = e.target.closest('[data-scwd]'))) {
+      const d = Number(b.dataset.scwd), i = se.sch.days.indexOf(d);
+      if (i >= 0) se.sch.days.splice(i, 1); else se.sch.days.push(d);
+      b.classList.toggle('on', i < 0); se.dirty = true; scNextSoon(); return scUpd();
+    }
+    if ((b = e.target.closest('[data-scseg]'))) { se.seg = b.dataset.scseg; $$('#scSeg [data-scseg]').forEach((q) => q.classList.toggle('on', q === b)); se.dirty = true; return scUpd(); }
+    if (e.target.closest('[data-scemoji]')) { const t = $('#scText'), em = ['🔥', '🎁', '✅', '🚀', '⭐', '📣', '💡', '🎬', '👇', '❤️', '👋', '⏳']; const i = (se.em = ((se.em ?? -1) + 1) % em.length); t.setRangeText(em[i], t.selectionStart, t.selectionEnd, 'end'); se.dirty = true; scUpd(); return t.focus(); }
+    if (e.target.closest('#scTest')) return void scTestDraft();
+    if (e.target.closest('#scMDel')) return void scMediaDrop();
+    if (e.target.closest('#scMUndo')) { scMediaDrop(); se.media.mode = 'keep'; se.dirty = true; scMediaShow(); return scUpd(); }
+  });
+  $('#scTpl').addEventListener('change', async (e) => {
+    const v = e.target.value; e.target.value = ''; if (v === '') return;
+    const t = $('#scText');
+    if (t.value.trim() && !(await confirmDlg('Matn almashtirilsinmi?', 'Yozilgan matn shablon bilan almashtiriladi.', 'Almashtirish'))) return;
+    t.value = SC_TPL[Number(v)][1]; se.dirty = true; scUpd(); t.focus();
+  });
+  $('#scFile').addEventListener('change', (e) => {
+    const file = e.target.files[0]; if (!file || !se) return;
+    const md = se.media; if (md.url) URL.revokeObjectURL(md.url);
+    if (md.mode !== 'pending') md.prev = md.mode;
+    Object.assign(md, { file, kind: mediaKind(file, false), url: URL.createObjectURL(file), mode: 'pending', ready: false });
+    $('#scAsDoc').checked = false; se.dirty = true; scUpload();
+  });
+  $('#scAsDoc').addEventListener('change', (e) => { if (!se?.media.file) return; se.media.kind = mediaKind(se.media.file, e.target.checked); scUpload(); });
+  kbMount($('#scKb'), se.rows, () => { if (se) { se.dirty = true; scUpd(); } });
+  scWhenPaint(); scMediaShow();
+  (x ? $('#scText') : f.elements.title).focus({ preventScroll: true });
+}
+function scWhenPaint() {
+  if (!se) return;
+  $('#scWhen').innerHTML = scWhenHtml(se.sch);
+  $$('#scKind [data-sckind]').forEach((b) => b.classList.toggle('on', b.dataset.sckind === se.sch.kind));
+  scNextSoon(); scUpd();
+}
+function scReadWhen() {
+  const f = $('#scform'); if (!f || !se) return; const g = (n) => f.elements[n], s = se.sch;
+  if (g('sc_time')) s.time = g('sc_time').value;
+  if (g('sc_date')) s.date = g('sc_date').value;
+  if (g('sc_every')) s.every = Number(g('sc_every').value);
+  if (g('sc_minute')) s.minute = Number(g('sc_minute').value);
+  if (g('sc_monthday')) s.monthday = Number(g('sc_monthday').value);
+  if ($('#scHours')) $('#scHours').textContent = scHoursText(s);
+  if ($('#scMday')) $('#scMday').hidden = s.monthday < 29;
+}
+// the next 5 times come from the server (POST /schedules/next): the one place that knows the rules, so the preview cannot disagree with what really happens
+function scNextSoon() {
+  if (!se) return; clearTimeout(se.nt);
+  const box = $('#scNext'), s = scSchedule(se.sch), mine = se, my = ++se.seq;
+  const local = s.kind === 'weekly' && !s.days.length ? 'Kamida bitta kunni tanlang' : 'time' in s && !/^\d{2}:\d{2}$/.test(s.time || '') ? 'Soatni kiriting' : s.kind === 'once' && !s.date ? 'Sanani kiriting' : '';
+  if (local) { box.innerHTML = `<span class="warn">${esc(local)}</span>`; return; }
+  box.classList.add('sc-wait');
+  se.nt = setTimeout(async () => {
+    let r, err = null;
+    try { r = await api('/schedules/next', { schedule: s }); } catch (e) { err = e; }
+    if (se !== mine || my !== se.seq) return;
+    const b = $('#scNext'); b.classList.remove('sc-wait');
+    if (err) { b.innerHTML = `<span class="bad">${esc(err.message)}</span>`; return; }
+    const now = scNow(), off = !$('#scform').elements.enabled.checked, next = r.next || [];
+    b.innerHTML = (next.length ? `<ol class="sc-nl">${next.map((ms) => `<li><b>${SC_WD[SC_WDN[scParts(ms).weekday]] || ''}</b> ${esc(scWhen(ms, now))}</li>`).join('')}</ol>`
+      : `<span class="warn">${s.kind === 'once' ? "Bu vaqt o'tib ketgan: kelajakdagi sana va soatni tanlang" : "Yaqin orada yuborish vaqti yo'q"}</span>`)
+      + (off ? `<p class="hint" style="margin:6px 0 0">O'chirilgan: yoqmaguningizcha yuborilmaydi.</p>` : '');
+  }, 350);
+}
+function scUpd() {
+  const f = $('#scform'); if (!f || !se) return; const t = f.elements.text.value;
+  $('#scCnt').textContent = `${t.length} / 4000`;
+  $('#scPrev').innerHTML = t.trim() ? bubbleText(t) : '<i class="dim">Matn shu yerda ko\'rinadi…</i>';
+  $('#scPrevKb').innerHTML = kbPreview(se.rows);
+  $('#scPrevMeta').textContent = `${f.elements.silent.checked ? '🔕 ovozsiz · ' : ''}${BC_SEG[se.seg] || ''} · ${fmt(scData?.audience?.[se.seg])} ta · ${scText(scSchedule(se.sch))}`;
+}
+function scMediaShow() {
+  if (!se) return; const md = se.media, it = se.item?.media, box = $('#scPrevMedia');
+  const local = md.mode === 'pending' && md.file;
+  $('#scMRow').hidden = !(local || it);
+  $('#scMDel').hidden = !(local || (it && md.mode === 'keep'));
+  $('#scMUndo').hidden = !(it && md.mode === 'none');
+  $('#scAsDocL').hidden = !(local && /^(image|video)\//.test(md.file.type));
+  $('#scFileNm').innerHTML = local || md.mode === 'keep' ? 'Boshqa fayl bilan almashtirish' : 'Rasm, video yoki fayl biriktirish <em class="muted">(ixtiyoriy · rasm 10 MB, video/fayl 48 MB gacha)</em>';
+  box.innerHTML = '';
+  if (local) {
+    $('#scMInfo').textContent = `${MEDIA_L[md.kind]} · ${md.file.name} · ${sizeOf(md.file.size)}${md.ready ? ' · tayyor ✓' : ' · yuklanmoqda…'}`;
+    if (md.kind === 'photo') box.innerHTML = `<img class="bmedia" src="${esc(md.url)}" alt="">`;
+    else if (md.kind === 'video') box.innerHTML = `<video class="bmedia" src="${esc(md.url)}" controls playsinline preload="metadata"></video>`;
+    else box.innerHTML = `<div class="bmedia bdoc">${ic('box')}<span>${esc(md.file.name)}</span></div>`;
+  } else if (it && md.mode === 'keep') {
+    $('#scMInfo').textContent = `${MEDIA_L[it.kind] || 'Fayl'} · ${it.filename || ''}${it.size ? ' · ' + sizeOf(it.size) : ''} · saqlangan`;
+    box.innerHTML = `<div class="bmedia bdoc">${ic(it.kind === 'photo' ? 'image' : it.kind === 'video' ? 'play' : 'box')}<span>${esc(it.filename || MEDIA_L[it.kind] || 'Fayl')}</span></div>`;
+  } else if (it) $('#scMInfo').textContent = `Saqlangan fayl (${it.filename || MEDIA_L[it.kind] || ''}) saqlaganda olib tashlanadi`;
+}
+async function scUpload() {
+  const mine = se, md = se.media, file = md.file, tok = (md.tok = {}); md.ready = false; scMediaShow();
+  const pg = $('#scMProg'); pg.classList.remove('hidden'); const bar = pg.querySelector('i'); bar.style.width = '0';
+  try {
+    await xhrPut(`${BASE}/api/schedules/media?kind=${md.kind}&name=${encodeURIComponent(file.name)}`, file, (r) => { if (md.tok === tok) bar.style.width = Math.round(r * 100) + '%'; }, { 'x-admin': '1' });
+    if (md.tok === tok) { md.ready = true; md.uploaded = true; }
+  } catch (e) {
+    if (md.tok !== tok) return;
+    toast(e.message, true); md.file = null; md.mode = md.prev; if (md.url) URL.revokeObjectURL(md.url); md.url = null; if (se === mine) $('#scFile').value = '';
+  }
+  if (se !== mine || md.tok !== tok) return;
+  pg.classList.add('hidden'); scMediaShow(); scUpd();
+}
+// drops the picked file (and the server's pending copy); a stored attachment of the item is marked for removal
+function scMediaDrop() {
+  const md = se.media; md.tok = null;
+  if (md.url) URL.revokeObjectURL(md.url);
+  if (md.uploaded) api('/schedules/media/clear', {}).catch(() => {});
+  Object.assign(md, { file: null, kind: null, url: null, ready: false, uploaded: false, mode: 'none' });
+  $('#scFile').value = ''; $('#scMProg').classList.add('hidden'); se.dirty = true; scMediaShow(); scUpd();
+}
+function scErr(msg, field) {
+  const box = $('#scErr'); box.textContent = msg; box.hidden = false;
+  const el = field && $(`#scform [data-scf="${field}"]`);
+  if (!el) return box.scrollIntoView({ block: 'nearest' });
+  el.classList.add('sc-bad'); el.querySelector('.ferr')?.remove(); el.insertAdjacentHTML('beforeend', `<div class="ferr">${esc(msg)}</div>`);
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.querySelector('input:not([type=file]):not([type=checkbox]),textarea')?.focus({ preventScroll: true });
+}
+function scClearErrs() { $('#scErr').hidden = true; $$('#scform .sc-bad').forEach((x) => { x.classList.remove('sc-bad'); x.querySelector('.ferr')?.remove(); }); }
+async function scSave() {
+  if (!se) return; const f = $('#scform'), md = se.media, mine = se; scClearErrs(); scReadWhen();
+  const title = f.elements.title.value.trim(), text = f.elements.text.value;
+  if (!title) return scErr('Nomini yozing', 'title');
+  if (md.mode === 'pending' && !md.ready) return scErr('Fayl hali yuklanmoqda: biroz kuting', 'media');
+  if (!text.trim() && !(md.mode === 'keep' || md.mode === 'pending')) return scErr('Matn yozing yoki fayl biriktiring', 'text');
+  if (se.sch.kind === 'weekly' && !se.sch.days.length) return scErr('Kamida bitta kunni tanlang', 'schedule');
+  const body = { title, text, buttons: kbPayload(se.rows), seg: se.seg, silent: f.elements.silent.checked, enabled: f.elements.enabled.checked, schedule: scSchedule(se.sch), media: se.id ? md.mode : md.mode === 'pending' ? 'pending' : 'none' };
+  const btn = $('#scSave'); btn.disabled = true;
+  try {
+    const r = await api(se.id ? `/schedules/${encodeURIComponent(se.id)}` : '/schedules', body);
+    if (se !== mine) return;
+    md.uploaded = false;   // the server took the pending file: closing must not clear it
+    scPut(r.item); scClose(); scPaint();
+    toast(r.item?.enabled && r.item.nextRunAt ? `Saqlandi · keyingi: ${scWhen(r.item.nextRunAt, scNow())}` : 'Saqlandi');
+    scRefresh();
+  } catch (e) { if (se === mine && e.message !== 'Sessiya tugadi') scErr(e.message, e.field); }
+  finally { btn.disabled = false; }
+}
+async function scTestDraft() {
+  const f = $('#scform'), md = se.media, text = f.elements.text.value;
+  if (md.mode === 'pending' && !md.ready) return toast('Fayl hali yuklanmoqda: biroz kuting', true);
+  const pend = md.mode === 'pending';
+  if (!text.trim() && !pend) return toast(md.mode === 'keep' ? "Saqlangan fayl bilan sinash uchun ro'yxatdagi «O'zimga test» tugmasini bosing" : 'Avval matn yozing yoki fayl biriktiring', true);
+  const b = $('#scTest'); b.disabled = true;
+  const r = await act(() => api('/schedules/test', { text, buttons: kbPayload(se.rows), seg: se.seg, silent: f.elements.silent.checked, media: pend ? 'pending' : 'none' }));
+  b.disabled = false;
+  if (!r) return;
+  scTestToast(r);
+  if (md.mode === 'keep') toast("Saqlangan fayl bu testga qo'shilmadi: uni ro'yxatdagi «O'zimga test» bilan tekshiring");
+}
+async function scTryClose() { if (se?.dirty && !(await confirmDlg('Saqlanmagan o\'zgarishlar bor', "Yopsangiz, yozganlaringiz saqlanmaydi.", 'Yopish', true))) return; scClose(); }
+function scClose() {
+  if (!se) return; clearTimeout(se.nt);
+  if (se.media.url) URL.revokeObjectURL(se.media.url);
+  if (se.media.uploaded) api('/schedules/media/clear', {}).catch(() => {});   // an uploaded but never saved file must not ride along with the next save
+  se = null; const m = $('#sced'); m.hidden = true; m.innerHTML = ''; document.body.classList.remove('noscroll');
+}
+$('#sced').addEventListener('click', (e) => { if (e.target.id === 'sced') scTryClose(); });
 
 // ---------- events ----------
 document.addEventListener('change', async (e) => {

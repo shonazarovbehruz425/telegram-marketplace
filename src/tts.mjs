@@ -58,9 +58,9 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       model: modelOk(envModel) ? envModel : modelOk(db.getSetting('tts_model')) ? db.getSetting('tts_model') : 'auto',
       modelEnv: modelOk(envModel) ? envModel : null,          // the admin panel shows the choice as locked
       modelEnvBad: envModel && !modelOk(envModel) ? envModel : null,   // a typo in Render: ignored, shown as a warning
-      freeDaily: Math.round(num('tts_free_daily', TTS_DEFAULTS.freeDaily, 0, 1_000_000)),
-      price: Math.round(num('tts_price', TTS_DEFAULTS.price, 0, 10_000_000)),
-      max: Math.round(num('tts_max', TTS_DEFAULTS.max, 50, 5000)),
+      freeDaily: Math.round(num('tts_free_daily', TTS_DEFAULTS.freeDaily, 0, Number.MAX_SAFE_INTEGER)),
+      price: Math.round(num('tts_price', TTS_DEFAULTS.price, 0, Number.MAX_SAFE_INTEGER)),
+      max: Math.round(num('tts_max', TTS_DEFAULTS.max, 1, Number.MAX_SAFE_INTEGER)),   // no upper limit (admin's choice)
       voices: vs,
     };
   }

@@ -107,9 +107,9 @@ const { db, core, server, url, cookie, A } = await boot(ENV);
 {
   const bad = [
     [{ model: 's2' }, 'model'], [{ model: '' }, 'model'], [{ model: null }, 'model'],
-    [{ free_daily: -1 }, 'free_daily'], [{ free_daily: 100001 }, 'free_daily'], [{ free_daily: 'abc' }, 'free_daily'], [{ free_daily: 1.5 }, 'free_daily'], [{ free_daily: '' }, 'free_daily'],
-    [{ price: -5 }, 'price'], [{ price: 1000001 }, 'price'], [{ price: '1e9' }, 'price'],
-    [{ max: 49 }, 'max'], [{ max: 5001 }, 'max'], [{ max: '' }, 'max'],
+    [{ free_daily: -1 }, 'free_daily'], [{ free_daily: 'abc' }, 'free_daily'], [{ free_daily: 1.5 }, 'free_daily'], [{ free_daily: '' }, 'free_daily'],
+    [{ price: -5 }, 'price'], [{ price: '99999999999999999999' }, 'price'],
+    [{ max: 0 }, 'max'], [{ max: -3 }, 'max'], [{ max: '' }, 'max'],
   ];
   for (const [b, field] of bad) {
     const r = await A('/tts/settings', b);
@@ -117,9 +117,12 @@ const { db, core, server, url, cookie, A } = await boot(ENV);
     assert.equal(r.body.field, field); assert.ok(r.body.error);
   }
   // one bad field -> nothing of the request is stored
-  let r = await A('/tts/settings', { model: 's3-pro', free_daily: 10, price: 2000, max: 1 });
+  let r = await A('/tts/settings', { model: 's3-pro', free_daily: 10, price: 2000, max: 0 });
   assert.equal(r.status, 400); assert.equal(r.body.field, 'max');
   assert.equal(db.getSetting('tts_model'), null); assert.equal(db.getSetting('tts_free_daily'), null); assert.equal(db.getSetting('tts_price'), null);
+  // no upper limit (owner's request): very large numbers are stored as typed
+  r = await A('/tts/settings', { free_daily: 100000000, max: 250000, price: 5000000 });
+  assert.equal(r.status, 200); assert.equal(r.body.config.freeDaily, 100000000); assert.equal(r.body.config.max, 250000); assert.equal(r.body.config.price, 5000000);
   // bounds are inclusive; numeric strings from the form are fine
   r = await A('/tts/settings', { model: 's3-pro-free', free_daily: '0', price: '0', max: '50' });
   assert.equal(r.status, 200);
@@ -294,7 +297,7 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
   assert.match(html, /<button data-v="tts">.*Ovoz<\/span>/);
   for (const ic of ['mic', 'volume', 'up', 'down', 'stop', 'play', 'trash', 'plus', 'search', 'check', 'alert', 'x', 'spark']) assert.ok(html.includes(`<symbol id="i-${ic}"`), `icon ${ic}`);
   assert.match(js, /tts: \['Ovoz', /, 'page title');
-  assert.match(js, /tts: ttsPage \}\[v\]/, 'page registered in show()');
+  assert.match(js, /tts: ttsPage[,\s}]/, 'page registered in show()');
   assert.ok(!/onerror=|onclick=|onload=/.test(js), 'no inline handlers (blocked by the CSP)');
   const page = js.slice(js.indexOf('async function ttsPage('), js.indexOf('// ---------- referral program'));
   assert.ok(page.length > 1000);

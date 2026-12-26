@@ -75,6 +75,7 @@ const server = createHttp({ db, core, bot, env, root, admin });
 const port = Number(env.PORT || 8787);
 server.listen(port, '0.0.0.0', () => console.log(`[http] listening on :${port}  products: ${core.products().length}`));
 if (env.NO_BOT !== '1') core.startSweeper(); // cancels unpaid orders after 2 hours and tells the customer
+if (env.NO_BOT !== '1') admin.startScheduler();   // automatic broadcasts of the admin panel: due ones go out (checked every 30 s)
 core.reseller.start();   // Reseller API (AI subscriptions on demand): catalog / price / stock sync every 3 minutes
 core.texts.start();   // translates new / changed product texts into uz / en / ru (every 2 minutes)
 core.click.start();   // CLICK follow-ups (delivery / refund) that a crash or an error left behind, every 2 minutes

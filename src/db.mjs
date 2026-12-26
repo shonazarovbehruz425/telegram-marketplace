@@ -29,6 +29,18 @@ const refChannelRow = (r) => ({
   sort_order: Number(r.sort_order) || 0, check_state: r.check_state, created_at: Math.floor(new Date(r.created_at).getTime() / 1000),
 });
 
+// automatic broadcasts: times travel as epoch ms (the scheduler compares numbers; ISO strings in, so a claim matches to the millisecond)
+const SCHED_COLS = `id, title, enabled, text, buttons, seg, silent, media, schedule, last_result, runs,
+  (extract(epoch from next_run_at) * 1000)::bigint AS next_ms, (extract(epoch from slot_at) * 1000)::bigint AS slot_ms,
+  (extract(epoch from last_run_at) * 1000)::bigint AS last_ms, (extract(epoch from created_at) * 1000)::bigint AS created_ms`;
+const msOrNull = (v) => (v === null || v === undefined ? null : Number(v));
+const isoOrNull = (ms) => (ms === null || ms === undefined ? null : new Date(ms).toISOString());
+const schedRow = (r) => r && ({
+  id: Number(r.id), title: r.title, enabled: !!r.enabled, text: r.text, buttons: r.buttons || [], seg: r.seg, silent: !!r.silent, media: r.media || null,
+  schedule: r.schedule, nextRunAt: msOrNull(r.next_ms), slotAt: msOrNull(r.slot_ms), lastRunAt: msOrNull(r.last_ms), lastResult: r.last_result || null,
+  runs: Number(r.runs) || 0, createdAt: msOrNull(r.created_ms),
+});
+
 // opts.stockKey = env STOCK_KEY: seals stock items / shared payloads (see src/secrets.mjs). Without it they are stored as plain JSON.
 export async function createDb(conn, opts = {}) {
   const { query, tx } = conn;
@@ -360,6 +372,26 @@ export async function createDb(conn, opts = {}) {
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_speed REAL NOT NULL DEFAULT 1');
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_format TEXT');
     await query(`ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3'`);
+    // automatic broadcasts (same as db/schema.sql)
+    await query(`CREATE TABLE IF NOT EXISTS scheduled_messages (
+  id          BIGSERIAL PRIMARY KEY,
+  title       TEXT NOT NULL,
+  enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+  text        TEXT NOT NULL DEFAULT '',
+  buttons     JSONB NOT NULL DEFAULT '[]'::jsonb,
+  seg         TEXT NOT NULL DEFAULT 'all',
+  silent      BOOLEAN NOT NULL DEFAULT FALSE,
+  media       JSONB,
+  schedule    JSONB NOT NULL,
+  next_run_at TIMESTAMPTZ,
+  slot_at     TIMESTAMPTZ,
+  last_run_at TIMESTAMPTZ,
+  last_result JSONB,
+  runs        INTEGER NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+)`);
+    await query('CREATE INDEX IF NOT EXISTS scheduled_messages_due_idx ON scheduled_messages (next_run_at) WHERE enabled');
     await query(`INSERT INTO settings (k, v) VALUES ('ref_stars', '35') ON CONFLICT (k) DO NOTHING`);
     await query(`INSERT INTO settings (k, v) VALUES ('ref_daily_cap', '0') ON CONFLICT (k) DO NOTHING`);
     await query(`CREATE OR REPLACE FUNCTION register_referral(p_user BIGINT, p_code TEXT)
@@ -544,12 +576,15 @@ export async function createDb(conn, opts = {}) {
     },
     setBlocked: (id, v) => query('UPDATE users SET is_blocked = $2 WHERE telegram_id = $1', [id, v]),
     allUserIds: async () => (await query('SELECT telegram_id FROM users WHERE NOT is_blocked')).map((r) => r.telegram_id),
-    // audience: all | buyers (>=1 paid order) | nobuyers
+    // audience: all | buyers (>=1 paid order) | nobuyers | lang_uz|en|ru | inactive_3|7|30 (not seen for N days: last_seen moves on every
+    // bot update and every Mini App visit - see touchUser - so these are the people a re-engagement message is for)
     async audienceIds(seg = 'all') {
       const paid = `EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.telegram_id AND o.status = 'paid')`;
       const lang = /^lang_(uz|en|ru)$/.exec(seg);
-      const where = seg === 'buyers' ? ` AND ${paid}` : seg === 'nobuyers' ? ` AND NOT ${paid}` : lang ? ` AND u.lang = '${lang[1]}'` : '';
-      return (await query(`SELECT u.telegram_id FROM users u WHERE NOT u.is_blocked${where}`)).map((r) => r.telegram_id);
+      const idle = /^inactive_(3|7|30)$/.exec(seg);
+      const where = seg === 'buyers' ? ` AND ${paid}` : seg === 'nobuyers' ? ` AND NOT ${paid}` : lang ? ' AND u.lang = $1' : idle ? ' AND u.last_seen < now() - make_interval(days => $1)' : '';
+      const params = lang ? [lang[1]] : idle ? [Number(idle[1])] : [];
+      return (await query(`SELECT u.telegram_id FROM users u WHERE NOT u.is_blocked${where}`, params)).map((r) => r.telegram_id);
     },
     adminIds: () => [...cache.admins],
     async setAdmin(id, v) {
@@ -1396,6 +1431,43 @@ export async function createDb(conn, opts = {}) {
         extract(epoch from j.created_at)::bigint AS created_at FROM tts_jobs j LEFT JOIN users u ON u.telegram_id = j.user_id ORDER BY j.id DESC LIMIT 25`);
       return { days, ok: Number(r.ok), failed: Number(r.failed), chars: Number(r.chars), bytes: Number(r.bytes), revenue: Number(r.revenue), users: Number(r.users), recent };
     },
+    // ---- automatic broadcasts (src/schedule.mjs decides the times; src/admin.mjs sends) ----
+    schedList: async () => (await query(`SELECT ${SCHED_COLS} FROM scheduled_messages ORDER BY id`)).map(schedRow),
+    schedGet: async (id) => schedRow((await query(`SELECT ${SCHED_COLS} FROM scheduled_messages WHERE id = $1`, [id]))[0]) || null,
+    schedCount: async () => Number((await query('SELECT count(*) AS n FROM scheduled_messages'))[0].n),
+    // f = { title, enabled, text, buttons, seg, silent, media, schedule, nextRunAt }: slot_at starts equal to next_run_at
+    async schedCreate(f) {
+      return schedRow((await query(`INSERT INTO scheduled_messages (title, enabled, text, buttons, seg, silent, media, schedule, next_run_at, slot_at)
+        VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7::jsonb, $8::jsonb, $9::timestamptz, $9::timestamptz) RETURNING ${SCHED_COLS}`,
+      [f.title, !!f.enabled, f.text, JSON.stringify(f.buttons || []), f.seg, !!f.silent, f.media ? JSON.stringify(f.media) : null, JSON.stringify(f.schedule), isoOrNull(f.nextRunAt)]))[0]);
+    },
+    async schedUpdate(id, f) {
+      return schedRow((await query(`UPDATE scheduled_messages SET title = $2, enabled = $3, text = $4, buttons = $5::jsonb, seg = $6, silent = $7, media = $8::jsonb,
+        schedule = $9::jsonb, next_run_at = $10::timestamptz, slot_at = $10::timestamptz, updated_at = now() WHERE id = $1 RETURNING ${SCHED_COLS}`,
+      [id, f.title, !!f.enabled, f.text, JSON.stringify(f.buttons || []), f.seg, !!f.silent, f.media ? JSON.stringify(f.media) : null, JSON.stringify(f.schedule), isoOrNull(f.nextRunAt)]))[0]) || null;
+    },
+    async schedSetEnabled(id, enabled, nextRunAt) {
+      return schedRow((await query(`UPDATE scheduled_messages SET enabled = $2, next_run_at = $3::timestamptz, slot_at = $3::timestamptz, updated_at = now()
+        WHERE id = $1 RETURNING ${SCHED_COLS}`, [id, !!enabled, isoOrNull(nextRunAt)]))[0]) || null;
+    },
+    schedDelete: async (id) => schedRow((await query(`DELETE FROM scheduled_messages WHERE id = $1 RETURNING ${SCHED_COLS}`, [id]))[0]) || null,
+    // enabled schedules whose moment has come (nowMs: the scheduler's clock, so tests can move time)
+    schedDue: async (nowMs) => (await query(`SELECT ${SCHED_COLS} FROM scheduled_messages WHERE enabled AND next_run_at <= $1::timestamptz ORDER BY next_run_at, id`, [isoOrNull(nowMs)])).map(schedRow),
+    // Moves a due schedule on - only if nobody else did since it was read: two server instances (Render runs the old and the new one side by side
+    // during a deploy) both see the row, exactly one UPDATE matches the old next_run_at, and only that one sends. nextRunAt null = nothing more
+    // to do (a 'once' that ran / was missed): it is switched off. Returns the updated row or null (another instance won).
+    async claimDue(id, expectedNextRunAt, nextRunAt, slotAt = nextRunAt) {
+      return schedRow((await query(`UPDATE scheduled_messages SET next_run_at = $3::timestamptz, slot_at = $4::timestamptz, enabled = enabled AND $3::timestamptz IS NOT NULL, updated_at = now()
+        WHERE id = $1 AND enabled AND next_run_at = $2::timestamptz RETURNING ${SCHED_COLS}`, [id, isoOrNull(expectedNextRunAt), isoOrNull(nextRunAt), isoOrNull(slotAt)]))[0]) || null;
+    },
+    // result of a run ({ total, sent, failed, cancelled? }) or of a skipped one ({ ..., skipped }); ranAt = null -> not a run (last_run_at / runs stay)
+    async schedSaveResult(id, result, ranAt = null) {
+      await query(`UPDATE scheduled_messages SET last_result = $2::jsonb, last_run_at = COALESCE($3::timestamptz, last_run_at), runs = runs + CASE WHEN $3::timestamptz IS NULL THEN 0 ELSE 1 END
+        WHERE id = $1`, [id, JSON.stringify(result), isoOrNull(ranAt)]);
+    },
+    // Telegram's file_id of the stored attachment (later runs send it without uploading); only while that same file is still attached
+    schedSetFileId: (id, key, fileId) => query(`UPDATE scheduled_messages SET media = jsonb_set(media, '{fileId}', to_jsonb($3::text)) WHERE id = $1 AND media->>'key' = $2`, [id, key, fileId]),
+
     // ---- product texts in three languages ----
     i18nAll: () => query('SELECT product_id, lang, tagline, description, features, src_hash, src_lang, manual FROM product_i18n'),
     async i18nSave(productId, lang, t, srcHash, srcLang, manual = false) {

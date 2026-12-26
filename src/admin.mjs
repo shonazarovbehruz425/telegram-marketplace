@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fmt } from './core.mjs';
 import { esc } from './util.mjs';
 import { tr } from './i18n.mjs';
@@ -11,6 +12,7 @@ import { aspectOf } from './imgsize.mjs';
 import { FORMATS } from './format.mjs';
 import { isSection, SECTION_DELIVERIES, STOCK_MODES, isStockDelivery, cleanItemFields, parseStockText, STOCK_MAX_ENTRIES } from './sections.mjs';
 import { MODELS as TTS_MODEL_IDS } from './tts.mjs';
+import { validateSchedule, nextRun, nextRuns, latestSlot } from './schedule.mjs';
 
 const BASE = '/telegram-plugin';
 const SESSION_TTL = 12 * 3600;
@@ -171,7 +173,7 @@ export function createAdmin({ db, core, tg, env, root }) {
 
   // ---------- broadcast ----------
   const bc = { running: false, total: 0, sent: 0, failed: 0, cancelled: false, seg: 'all', startedAt: 0 };
-  const SEGS = ['all', 'buyers', 'nobuyers', 'lang_uz', 'lang_en', 'lang_ru'];
+  const SEGS = ['all', 'buyers', 'nobuyers', 'lang_uz', 'lang_en', 'lang_ru', 'inactive_3', 'inactive_7', 'inactive_30'];
   const loadHist = () => { try { return JSON.parse(db.getSetting('bc_history') || '[]'); } catch { return []; } };
   // ---- inline keyboard under a message (broadcast + private message) ----
   // rows = [[{ kind: 'url' | 'app' | 'product', text, url?, product? }]]: a link, the Mini App, or one product's page in the Mini App
@@ -247,22 +249,169 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (r && !cap) return sendOne(id, { ...o, media: null }); // long text: separate message (carries the button)
     return r;
   }
+  // o.onDone(result) (optional): awaited after the last message, before the sender is free again (a scheduled run records its result there)
   async function startBroadcast(o) {
-    if (bc.running) return false;
-    const ids = await db.audienceIds(o.seg);
-    Object.assign(bc, { running: true, total: ids.length, sent: 0, failed: 0, cancelled: false, seg: o.seg, startedAt: Date.now() });
+    if (bc.running && !o.reserved) return false;   // o.reserved: the scheduler took the sender itself (see schedTickOne)
+    bc.running = true;   // taken before the first await: a manual broadcast and a scheduled one can never both pass the check
+    let ids;
+    try { ids = await db.audienceIds(o.seg); } catch (e) { bc.running = false; throw e; }
+    Object.assign(bc, { total: ids.length, sent: 0, failed: 0, cancelled: false, seg: o.seg, startedAt: Date.now(), sched: o.sched || null });
     (async () => {
       for (const id of ids) {
         if (bc.cancelled) break;
         if (await sendOne(id, o)) bc.sent++; else bc.failed++;
         await new Promise((ok) => setTimeout(ok, 45));
       }
+      if (o.onDone) await Promise.resolve().then(() => o.onDone({ total: bc.total, sent: bc.sent, failed: bc.failed, ...(bc.cancelled ? { cancelled: true } : {}) })).catch((e) => console.error('[broadcast done]', e.message));
       bc.running = false;
       if (o.media && bcMedia === o.media) bcMedia = null;
-      const h = [{ at: bc.startedAt, seg: o.seg, total: bc.total, sent: bc.sent, failed: bc.failed, cancelled: bc.cancelled, media: o.media?.kind || null, buttons: (o.buttons || []).reduce((a, r) => a + r.length, 0), text: o.text.slice(0, 160) }, ...loadHist()].slice(0, 10);
+      const h = [{ at: bc.startedAt, seg: o.seg, total: bc.total, sent: bc.sent, failed: bc.failed, cancelled: bc.cancelled, media: o.media?.kind || null, buttons: (o.buttons || []).reduce((a, r) => a + r.length, 0), text: o.text.slice(0, 160), ...(o.sched ? { sched: o.sched } : {}) }, ...loadHist()].slice(0, 10);
       await db.setSetting('bc_history', JSON.stringify(h)).catch(() => {});
     })().catch((e) => { console.error('[broadcast]', e); bc.running = false; });
     return true;
+  }
+
+  // one attachment from a raw PUT body (broadcast / automatic broadcast) -> { media } | { status, error }
+  async function readMedia(req, url) {
+    const kind = url.searchParams.get('kind');
+    if (!MEDIA[kind]) return { status: 400, error: 'Tur noto\'g\'ri' };
+    const size = Number(req.headers['content-length']);
+    if (!(size > 0) || size > MEDIA[kind].max) return { status: 413, error: `Fayl hajmi chegaradan oshdi (${MEDIA[kind].max >> 20} MB gacha)` };
+    const chunks = []; let n = 0;
+    for await (const c of req) { n += c.length; if (n > MEDIA[kind].max) return { status: 413, error: 'Fayl juda katta' }; chunks.push(c); }
+    const buffer = Buffer.concat(chunks);
+    if (!mediaOk(kind, buffer)) return { status: 400, error: kind === 'photo' ? 'Rasm JPG, PNG yoki WEBP bo\'lsin' : kind === 'video' ? 'Video MP4 yoki WEBM bo\'lsin' : 'Fayl bo\'sh' };
+    const filename = (url.searchParams.get('name') || 'file').replace(/[^\w.\- ]+/g, '_').slice(-80) || 'file';
+    return { media: { kind, buffer, filename, fileId: null, size: n } };
+  }
+
+  // ---------- automatic broadcasts: stored messages that go out by a schedule (timing rules: src/schedule.mjs, Tashkent time) ----------
+  const SCHED_MAX = 20;
+  const SCHED_TICK_MS = 30e3;
+  const SCHED_LATE_MS = 60 * 60e3;   // more than an hour late (the server was down, or a long broadcast held it): skipped, never sent late
+  const SCHED_BUSY_MS = 5 * 60e3;    // the sender is busy with another broadcast: look again in 5 minutes
+  // storage.remove() deletes only keys of the upload kinds (KEY_RE in src/storage.mjs): an 'up/sched/...' key could never be removed again,
+  // so the attachment is stored under the 'preview' kind, its file name prefixed with "sched-"
+  const SCHED_KEY_KIND = 'preview';
+  let schedMedia = null;   // the attachment waiting for the next save of the editor { kind, buffer, filename, fileId, size }
+  const schedOut = (s) => ({ id: s.id, title: s.title, enabled: s.enabled, text: s.text, buttons: s.buttons, seg: s.seg, silent: s.silent,
+    media: s.media ? { kind: s.media.kind, filename: s.media.filename, size: s.media.size } : null, schedule: s.schedule,
+    nextRunAt: s.nextRunAt, lastRunAt: s.lastRunAt, lastResult: s.lastResult, runs: s.runs, createdAt: s.createdAt });
+  // the editor's body -> { fields, mode } | { error, field }; ex = the stored schedule when editing (its attachment may be kept)
+  function checkSched(b, ex) {
+    const title = String(b.title ?? '').replace(/\s+/g, ' ').trim();
+    if (!title || [...title].length > 60) return { error: 'Nomi 1-60 belgi bo\'lsin', field: 'title' };
+    const body = String(b.text ?? '').replace(/\r/g, '').trim();
+    if (body.length > 4000) return { error: 'Matn 4000 belgidan oshmasin', field: 'text' };
+    const seg = b.seg === undefined || b.seg === null || b.seg === '' ? 'all' : String(b.seg);
+    if (!SEGS.includes(seg)) return { error: 'Auditoriya noto\'g\'ri', field: 'seg' };
+    const kb = parseButtons(b);
+    if (kb.error) return kb;
+    const v = validateSchedule(b.schedule);
+    if (v.error) return v;
+    const mode = b.media === undefined || b.media === null ? (ex ? 'keep' : 'none') : String(b.media);
+    if (!(ex ? ['keep', 'pending', 'none'] : ['pending', 'none']).includes(mode)) return { error: 'Fayl holati noto\'g\'ri', field: 'media' };
+    if (mode === 'pending' && !schedMedia) return { error: 'Biriktirilgan fayl topilmadi - qayta biriktiring', field: 'media' };
+    if (!body && !(mode === 'pending' || (mode === 'keep' && ex?.media))) return { error: 'Matn 1-4000 belgi bo\'lsin (yoki fayl biriktiring)', field: 'text' };
+    const enabled = b.enabled === undefined ? true : !!b.enabled;
+    const nextRunAt = enabled ? nextRun(v.schedule, Date.now()) : null;
+    if (enabled && nextRunAt === null) return { error: 'Bu vaqt o\'tib ketgan - kelajakdagi sana va vaqtni tanlang', field: 'schedule' };
+    return { fields: { title, enabled, text: body, buttons: kb.rows, seg, silent: !!b.silent, schedule: v.schedule, nextRunAt }, mode };
+  }
+  // the pending attachment -> object storage (it must outlive restarts: a monthly message goes out weeks later)
+  async function storeSchedMedia() {
+    const m = schedMedia;
+    const key = core.storage.newKey(SCHED_KEY_KIND, `sched-${m.filename}`);
+    await core.storage.putStream(key, Readable.from([m.buffer]), m.size);
+    return { kind: m.kind, key, filename: m.filename, size: m.size, fileId: m.fileId || null };   // a draft test may already have given a file_id
+  }
+  // a stored attachment ready for sendOne: Telegram's file_id when known (no upload at all), else the bytes. undefined = the file is gone
+  async function schedMediaOf(s) {
+    if (!s.media) return null;
+    const { kind, filename, fileId, key } = s.media;
+    if (fileId) return { kind, filename, fileId, buffer: null };
+    const buffer = await core.storage.getBuffer(key);
+    return buffer ? { kind, filename, fileId: null, buffer } : undefined;
+  }
+  // sendOne writes the file_id into the media object after the first upload: keep it for the next runs
+  const keepFileId = async (s, media) => {
+    if (s.media && media?.fileId && media.fileId !== s.media.fileId) await db.schedSetFileId(s.id, s.media.key, media.fileId).catch((e) => console.error('[schedule] file_id', e.message));
+  };
+  const schedMsg = (s, media) => ({ text: s.text, seg: s.seg, buttons: s.buttons, silent: s.silent, media, sched: s.title });
+  // hands a schedule to the single sender. ranAt = what is recorded as last_run_at. -> { total } | { busy } | { lost } (attachment gone, no text)
+  async function runSched(s, ranAt, { reserved = false, preloaded } = {}) {
+    let media = preloaded;
+    if (preloaded === undefined || preloaded === 'none') {
+      try { media = preloaded === 'none' ? undefined : await schedMediaOf(s); } catch (e) { if (reserved) bc.running = false; throw e; }
+    }
+    if (media === undefined) {
+      console.error('[schedule]', s.id, 'attachment missing in storage', s.media?.key);
+      if (!s.text) { if (reserved) bc.running = false; return { lost: true }; }
+    }
+    const o = { ...schedMsg(s, media || null), reserved,
+      onDone: async (r) => { await db.schedSaveResult(s.id, r, ranAt); await keepFileId(s, o.media); } };
+    try { if (!(await startBroadcast(o))) return { busy: true }; } catch (e) { bc.running = false; throw e; }
+    return { total: bc.total };
+  }
+  const SKIP = (skipped) => ({ total: 0, sent: 0, failed: 0, skipped });
+  // one due schedule (s was read with next_run_at <= now). Every write is a claimDue: whatever another instance did first wins, nothing runs twice.
+  async function schedTickOne(s, now) {
+    const slot = latestSlot(s.schedule, s.slotAt ?? s.nextRunAt, now);   // a newer regular moment may have passed meanwhile: that one counts
+    // "Hozir yuborish" of this very schedule started less than an hour before this moment (or is still sending): the same people
+    // already got it - this regular moment is skipped, not sent twice
+    const manual = manualRuns.get(s.id);
+    if (manual && slot - manual < SCHED_LATE_MS && slot >= manual - SCHED_BUSY_MS) {
+      if (!(await db.claimDue(s.id, s.nextRunAt, nextRun(s.schedule, now)))) return 'lost';
+      manualRuns.delete(s.id);
+      await db.schedSaveResult(s.id, SKIP('manual'));
+      return 'skipped';
+    }
+    if (now - slot > SCHED_LATE_MS) {
+      const next = nextRun(s.schedule, now);
+      if (!(await db.claimDue(s.id, s.nextRunAt, next))) return 'lost';
+      await db.schedSaveResult(s.id, SKIP(s.slotAt !== null && s.nextRunAt > s.slotAt ? 'busy' : 'missed'));
+      return 'skipped';
+    }
+    if (bc.running) return (await db.claimDue(s.id, s.nextRunAt, now + SCHED_BUSY_MS, slot)) ? 'postponed' : 'lost';
+    // the attachment is read BEFORE the claim: a passing storage error (R2 500) means "try again in 5 minutes", never a silently lost run
+    let media;
+    try { media = await schedMediaOf(s); }
+    catch (e) { console.error('[schedule]', s.id, 'attachment read failed, retrying', e.message); return (await db.claimDue(s.id, s.nextRunAt, now + SCHED_BUSY_MS, slot)) ? 'postponed' : 'lost'; }
+    bc.running = true;   // the sender is taken across the claim: a manual broadcast started meanwhile gets "busy", not a second sender
+    let claimed;
+    try { claimed = await db.claimDue(s.id, s.nextRunAt, nextRun(s.schedule, now)); } catch (e) { bc.running = false; throw e; }
+    if (!claimed) { bc.running = false; return 'lost'; }
+    let r;
+    try { r = await runSched(claimed, now, { reserved: true, preloaded: media === undefined ? 'none' : media }); }
+    catch (e) {   // e.g. the audience query failed after the claim: put this moment back, it is retried in 5 minutes
+      bc.running = false;
+      console.error('[schedule]', s.id, 'start failed, retrying', e.message);
+      await db.claimDue(s.id, claimed.nextRunAt, now + SCHED_BUSY_MS, slot).catch(() => {});
+      return 'postponed';
+    }
+    if (r.lost) { await db.schedSaveResult(s.id, SKIP('media')); return 'skipped'; }
+    return 'sent';
+  }
+  // every enabled schedule that is due at `now`; one failing schedule never stops the others. -> [{ id, action }] (for tests / logs)
+  const manualRuns = new Map();   // schedule id -> when its "Hozir yuborish" started (this process)
+  const schedBusy = new Set();   // ids this process is handling right now: an overlapping pass leaves them alone (other instances: claimDue)
+  async function tick({ now = Date.now() } = {}) {
+    const out = [];
+    for (const s of await db.schedDue(now)) {
+      if (schedBusy.has(s.id)) continue;
+      schedBusy.add(s.id);
+      try { out.push({ id: s.id, action: await schedTickOne(s, now) }); }
+      catch (e) { console.error('[schedule]', s.id, e.message); out.push({ id: s.id, action: 'error' }); }
+      finally { schedBusy.delete(s.id); }
+    }
+    return out;
+  }
+  let schedTimer = null; let ticking = false;
+  function startScheduler() {
+    if (schedTimer) return;
+    const run = () => { if (ticking) return; ticking = true; tick().catch((e) => console.error('[schedule]', e.message)).finally(() => { ticking = false; }); };
+    schedTimer = setInterval(run, SCHED_TICK_MS); schedTimer.unref();
+    setTimeout(run, 5000).unref();   // first look shortly after boot (the database is warm by then)
   }
 
   // ---------- private message to ONE customer (user card -> "Xabar") ----------
@@ -331,7 +480,8 @@ export function createAdmin({ db, core, tg, env, root }) {
 
   // ---------- text -> voice (Fish Audio) ----------
   // [body key, setting, min, max, label]: the same bounds the customer side clamps to, so what is saved is what customers get
-  const TTS_NUMS = [['free_daily', 'tts_free_daily', 0, 100000, 'Kunlik bepul belgilar'], ['price', 'tts_price', 0, 1000000, '1000 belgi narxi'], ['max', 'tts_max', 50, 5000, 'Bir so\'rovdagi belgilar']];
+  // only a lower bound: how generous the free allowance / how long a request may be is the owner's call
+  const TTS_NUMS = [['free_daily', 'tts_free_daily', 0, 'Kunlik bepul belgilar'], ['price', 'tts_price', 0, '1000 belgi narxi'], ['max', 'tts_max', 1, 'Bir so\'rovdagi belgilar']];
   const TTS_MODELS = ['auto', ...TTS_MODEL_IDS];
   const TTS_LANGS = ['uz', 'en', 'ru'];
   const TTS_MAX_VOICES = 30;
@@ -818,10 +968,10 @@ export function createAdmin({ db, core, tg, env, root }) {
       const b = await readJson(req);
       const set = [];
       if (b.model !== undefined) { if (!TTS_MODELS.includes(b.model)) return json(res, 400, { error: `Model noto'g'ri (${TTS_MODELS.join(' / ')})`, field: 'model' }); set.push(['tts_model', b.model]); }
-      for (const [k, s, lo, hi, label] of TTS_NUMS) {
+      for (const [k, s, lo, label] of TTS_NUMS) {
         if (b[k] === undefined) continue;
         const v = int(b[k]);
-        if (!(v >= lo && v <= hi)) return json(res, 400, { error: `${label}: ${fmt(lo)} - ${fmt(hi)} oralig'ida butun son kiriting`, field: k });
+        if (!(Number.isSafeInteger(v) && v >= lo)) return json(res, 400, { error: `${label}: ${fmt(lo)} yoki undan katta butun son kiriting`, field: k });
         set.push([s, String(v)]);
       }
       if (b.on !== undefined) {
@@ -963,23 +1113,103 @@ export function createAdmin({ db, core, tg, env, root }) {
       return json(res, 200, { ok: true, channel: await db.updateRefChannel(id, f), ...(warning ? { warning } : {}) });
     }
 
+    // ---------- automatic broadcasts ----------
+    if (route === 'GET /schedules') {
+      const counts = await Promise.all(SEGS.map((sg) => db.audienceIds(sg).then((a) => a.length)));
+      return json(res, 200, { items: (await db.schedList()).map(schedOut), now: Date.now(), audience: Object.fromEntries(SEGS.map((sg, i) => [sg, counts[i]])), broadcastRunning: bc.running, max: SCHED_MAX });
+    }
+    if (route === 'PUT /schedules/media') {
+      const r = await readMedia(req, url);
+      if (r.error) return json(res, r.status, { error: r.error });
+      schedMedia = r.media;
+      return json(res, 200, { ok: true, kind: r.media.kind, size: r.media.size, filename: r.media.filename });
+    }
+    if (route === 'POST /schedules/media/clear') { schedMedia = null; return json(res, 200, { ok: true }); }
+    if (route === 'POST /schedules/next') {
+      const v = validateSchedule((await readJson(req)).schedule);
+      if (v.error) return json(res, 400, v);
+      return json(res, 200, { next: nextRuns(v.schedule, Date.now(), 5) });
+    }
+    // an unsaved draft to the admins (the pending attachment stays for the save; its file_id is kept and reused)
+    if (route === 'POST /schedules/test') {
+      const b = await readJson(req);
+      const body = String(b.text ?? '').replace(/\r/g, '').trim();
+      if (b.media === 'pending' && !schedMedia) return json(res, 400, { error: 'Biriktirilgan fayl topilmadi - qayta biriktiring', field: 'media' });
+      const media = b.media === 'pending' ? schedMedia : null;
+      if ((!body && !media) || body.length > 4000) return json(res, 400, { error: 'Matn 1-4000 belgi bo\'lsin (yoki fayl biriktiring)', field: 'text' });
+      const kb = parseButtons(b);
+      if (kb.error) return json(res, 400, { error: kb.error, field: kb.field });
+      let n = 0;
+      for (const id of core.adminIds()) if (await sendOne(id, { text: body, buttons: kb.rows, silent: !!b.silent, media })) n++;
+      if (!n) return json(res, 502, { error: 'Test yuborilmadi (botni /start qilganmisiz?)' });
+      return json(res, 200, { ok: true, sent: n });
+    }
+    if (route === 'POST /schedules') {
+      const b = await readJson(req);
+      const v = checkSched(b, null);
+      if (v.error) return json(res, 400, { error: v.error, field: v.field });
+      if ((await db.schedCount()) >= SCHED_MAX) return json(res, 409, { error: `Ko'pi bilan ${SCHED_MAX} ta avto xabar` });
+      const media = v.mode === 'pending' ? await storeSchedMedia() : null;
+      if (media) schedMedia = null;
+      return json(res, 200, { item: schedOut(await db.schedCreate({ ...v.fields, media })) });
+    }
+    m = /^POST \/schedules\/(\d+)(?:\/(toggle|delete|run|test))?$/.exec(route);
+    if (m) {
+      const id = Number(m[1]);
+      const ex = await db.schedGet(id);
+      if (!ex) return json(res, 404, { error: 'Avto xabar topilmadi' });
+      const act = m[2];
+      if (act === 'delete') {
+        await db.schedDelete(id);
+        if (ex.media?.key) await core.storage.remove(ex.media.key);
+        return json(res, 200, { ok: true });
+      }
+      if (act === 'toggle') {
+        const on = !!(await readJson(req)).enabled;
+        const next = on ? nextRun(ex.schedule, Date.now()) : null;
+        if (on && next === null) return json(res, 400, { error: 'Bu vaqt o\'tib ketgan - avval sana va vaqtni o\'zgartiring', field: 'schedule' });
+        return json(res, 200, { item: schedOut(await db.schedSetEnabled(id, on, next)) });
+      }
+      if (act === 'run') {
+        if (bc.running) return json(res, 409, { error: 'Boshqa xabar yuborilmoqda - tugashini kuting' });
+        const startedAt = Date.now();
+        const r = await runSched(ex, startedAt);
+        if (r.total !== undefined) manualRuns.set(ex.id, startedAt);
+        if (r.busy) return json(res, 409, { error: 'Boshqa xabar yuborilmoqda - tugashini kuting' });
+        if (r.lost) return json(res, 409, { error: 'Biriktirilgan fayl omborda topilmadi - faylni qayta biriktiring' });
+        return json(res, 200, { ok: true, total: r.total });
+      }
+      if (act === 'test') {
+        const media = await schedMediaOf(ex);
+        if (media === undefined && !ex.text) return json(res, 409, { error: 'Biriktirilgan fayl omborda topilmadi - faylni qayta biriktiring' });
+        const o = schedMsg(ex, media || null);
+        let n = 0;
+        for (const uid of core.adminIds()) if (await sendOne(uid, o)) n++;
+        await keepFileId(ex, o.media);
+        if (!n) return json(res, 502, { error: 'Test yuborilmadi (botni /start qilganmisiz?)' });
+        return json(res, 200, { ok: true, sent: n });
+      }
+      const b = await readJson(req);
+      const v = checkSched(b, ex);
+      if (v.error) return json(res, 400, { error: v.error, field: v.field });
+      const media = v.mode === 'keep' ? ex.media : v.mode === 'pending' ? await storeSchedMedia() : null;
+      if (v.mode === 'pending') schedMedia = null;
+      const item = await db.schedUpdate(id, { ...v.fields, media });
+      if (!item) { if (v.mode === 'pending') await core.storage.remove(media.key); return json(res, 404, { error: 'Avto xabar topilmadi' }); }   // deleted meanwhile
+      if (ex.media?.key && ex.media.key !== media?.key) await core.storage.remove(ex.media.key);   // the replaced / dropped file
+      return json(res, 200, { item: schedOut(item) });
+    }
+
     if (route === 'GET /broadcast') return json(res, 200, { ...bc, history: loadHist() });
     if (route === 'GET /broadcast/audience') {
       const counts = await Promise.all(SEGS.map((s) => db.audienceIds(s).then((a) => a.length)));
       return json(res, 200, Object.fromEntries(SEGS.map((s, i) => [s, counts[i]])));
     }
     if (route === 'PUT /broadcast/media') {
-      const kind = url.searchParams.get('kind');
-      if (!MEDIA[kind]) return json(res, 400, { error: 'Tur noto\'g\'ri' });
-      const size = Number(req.headers['content-length']);
-      if (!(size > 0) || size > MEDIA[kind].max) return json(res, 413, { error: `Fayl hajmi chegaradan oshdi (${MEDIA[kind].max >> 20} MB gacha)` });
-      const chunks = []; let n = 0;
-      for await (const c of req) { n += c.length; if (n > MEDIA[kind].max) return json(res, 413, { error: 'Fayl juda katta' }); chunks.push(c); }
-      const buffer = Buffer.concat(chunks);
-      if (!mediaOk(kind, buffer)) return json(res, 400, { error: kind === 'photo' ? 'Rasm JPG, PNG yoki WEBP bo\'lsin' : kind === 'video' ? 'Video MP4 yoki WEBM bo\'lsin' : 'Fayl bo\'sh' });
-      const filename = (url.searchParams.get('name') || 'file').replace(/[^\w.\- ]+/g, '_').slice(-80) || 'file';
-      bcMedia = { kind, buffer, filename, fileId: null, size: n };
-      return json(res, 200, { ok: true, kind, size: n, filename });
+      const r = await readMedia(req, url);
+      if (r.error) return json(res, r.status, { error: r.error });
+      bcMedia = r.media;
+      return json(res, 200, { ok: true, kind: r.media.kind, size: r.media.size, filename: r.media.filename });
     }
     if (route === 'POST /broadcast/media/clear') { bcMedia = null; return json(res, 200, { ok: true }); }
     if (route === 'POST /broadcast/cancel') { bc.cancelled = true; return json(res, 200, { ok: true }); }
@@ -1022,5 +1252,6 @@ export function createAdmin({ db, core, tg, env, root }) {
     }
   }
 
-  return { handle, enabled, BASE };
+  // startScheduler: called by src/server.mjs (not with NO_BOT=1); tick({ now }): one scheduler pass, for tests
+  return { handle, enabled, BASE, startScheduler, tick };
 }

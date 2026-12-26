@@ -233,7 +233,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       });
     }
     if (req.method !== 'POST') return json(res, 404, { error: 'not found' });
-    const body = await readJson(req);
+    const body = await readJson(req, url.pathname === '/api/tts' ? 8 * 1048576 : 65536);   // a long text to voice (no length limit by the admin's choice)
 
     if (url.pathname === '/api/tts') {
       // a generation costs a Fish Audio call: a few per minute is plenty for a person (the per-customer lock in tts.generate stops double taps)

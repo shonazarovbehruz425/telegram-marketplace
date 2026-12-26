@@ -343,6 +343,29 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_speed REAL NOT NULL DEFAULT 1;   
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_format TEXT;                     -- 'mp3' (default) | 'wav': the file the customer gets
 ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3';
 
+-- automatic broadcasts (admin panel -> "Avto xabarlar"; timing rules in src/schedule.mjs, Tashkent time). media = { kind, key, filename, size, fileId }
+-- (the file lives in object storage, fileId = Telegram's id after the first upload). next_run_at = when it goes out next (NULL = nothing planned);
+-- slot_at = the regular moment that run belongs to (later than it only while a running broadcast keeps it waiting).
+CREATE TABLE IF NOT EXISTS scheduled_messages (
+  id          BIGSERIAL PRIMARY KEY,
+  title       TEXT NOT NULL,
+  enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+  text        TEXT NOT NULL DEFAULT '',
+  buttons     JSONB NOT NULL DEFAULT '[]'::jsonb,
+  seg         TEXT NOT NULL DEFAULT 'all',
+  silent      BOOLEAN NOT NULL DEFAULT FALSE,
+  media       JSONB,
+  schedule    JSONB NOT NULL,
+  next_run_at TIMESTAMPTZ,
+  slot_at     TIMESTAMPTZ,
+  last_run_at TIMESTAMPTZ,
+  last_result JSONB,
+  runs        INTEGER NOT NULL DEFAULT 0,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS scheduled_messages_due_idx ON scheduled_messages (next_run_at) WHERE enabled;
+
 -- ============ SETTINGS / FILE CACHE ============
 CREATE TABLE IF NOT EXISTS settings   (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS file_cache (k TEXT PRIMARY KEY, file_id TEXT NOT NULL);
