@@ -558,7 +558,7 @@ export function createBot({ db, tg, core, env }) {
     const caption = t.tts_sample_caption(v.name || vKey(v));
     const params = { chat_id: chat, caption, parse_mode: 'HTML', title: `${v.name || vKey(v)}`.slice(0, 60), performer: t.tts_sample_performer,
       reply_markup: { inline_keyboard: [[{ text: t.btn_tts_pick(v.name || vKey(v)), callback_data: `tvs:${idx}:${vKey(v)}`, style: 'success' }]] } };
-    const key = `tts-sample:${v.id}`;
+    const key = `tts-sample:${v.id}:${crypto.createHash('sha1').update(String(v.sample)).digest('hex').slice(0, 12)}`;   // a new sample -> a new cached file
     const fidOf = (m) => m?.audio?.file_id || m?.voice?.file_id || m?.document?.file_id || null;
     tgSafe('sendChatAction', { chat_id: chat, action: 'upload_voice' });
     const cached = db.getCache(key);

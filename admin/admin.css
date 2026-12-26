@@ -883,3 +883,10 @@ select.btn{width:auto}
 #sced .ed-f{flex-wrap:wrap}
 @media(max-width:860px){#scform{max-height:100vh;max-height:100dvh}.ed-card.sc-ed{height:100dvh;max-height:100dvh}.sc-prev{position:static}.sc-err{margin:0 14px 10px}#sced .ed-f{padding-bottom:calc(14px + env(safe-area-inset-bottom))}}
 @media(max-width:560px){.sc-row1{grid-template-columns:1fr}.sc-act .btn{flex:1 1 calc(50% - 6px);justify-content:center}.sc-kind button{flex:1 1 30%}#sced .ed-f>[data-scclose]{display:none}#sced .ed-f .row-act{flex:1;justify-content:stretch}#sced .ed-f .row-act .btn{flex:1;justify-content:center}}
+/* voice sample dialog (Ovoz -> 🎙 Namuna) */
+.tt-smp.need{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,transparent);animation:smp-pulse 2.4s ease-in-out infinite}
+@keyframes smp-pulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--warn) 0%,transparent)}50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--warn) 22%,transparent)}}
+.tt-smp-cur{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--elev);margin-bottom:12px;font-size:13px}.tt-smp-cur span{flex:1}
+.tt-smp-cur.none{color:var(--warn)}
+.tt-smp-box{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;margin-bottom:10px}.tt-smp-box b{font-size:13px}.tt-smp-box textarea{min-height:96px;font-size:13.5px;line-height:1.5}
+.tt-smp-box label.btn{justify-self:start}

@@ -328,6 +328,54 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
   ok('GET /tts/jobs/:id: the whole job + raw error for the "xato" dialog (admins only, 404 unknown)');
 }
 
+// ---------- voice samples made here: by Fish from a text, uploaded as a file, removed; served publicly ----------
+{
+  const V1 = 'a1112222b3334444c5556666d7778888', V2 = '99990000aaaabbbbccccddddeeeeffff';
+  let r = await A('/tts/voices', { voices: [{ id: V1, name: 'Uz yangi 1', lang: 'uz', default: true }, { id: V2, name: 'Uz yangi 2', lang: 'uz' }] });
+  assert.equal(r.status, 200);
+  // Fish reads the text in this voice -> stored -> the voice gets a public https sample link
+  const n0 = fish.tts.length;
+  r = await A(`/tts/voices/${V1}/sample`, { text: "[happy] Assalomu alaykum! Men sizning yangi ovozingizman." });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(fish.tts.length, n0 + 1); assert.equal(fish.tts.at(-1).reference_id, V1); assert.match(fish.tts.at(-1).text, /Assalomu alaykum/);
+  let v1 = r.body.config.voices.find((v) => v.id === V1);
+  assert.match(v1.sample, new RegExp(`^https://shop\\.example\\.test/tts-sample/${V1}\\.mp3\\?v=\\d+$`));
+  const path1 = new URL(v1.sample).pathname + new URL(v1.sample).search;
+  let g = await fetch(url + path1);
+  assert.equal(g.status, 200); assert.equal(g.headers.get('content-type'), 'audio/mpeg'); assert.equal((await g.arrayBuffer()).byteLength, 4000);
+  g = await fetch(url + path1, { headers: { range: 'bytes=0-99' } });
+  assert.equal(g.status, 206); assert.equal(g.headers.get('content-range'), 'bytes 0-99/4000'); await g.arrayBuffer();
+  // validation
+  assert.equal((await A(`/tts/voices/${V1}/sample`, { text: '' })).status, 400);
+  assert.equal((await A(`/tts/voices/${V1}/sample`, { text: 'x'.repeat(301) })).status, 400);
+  assert.equal((await A('/tts/voices/zzzzzzzzzzzzzzzz/sample', { text: 'salom' })).status, 404, 'only voices in the list');
+  // an uploaded WAV replaces it (new link, the old file is gone)
+  const wav = Buffer.alloc(44 + 8000); wav.write('RIFF', 0, 'latin1'); wav.write('WAVE', 8, 'latin1');
+  const put = async (id, buf) => { const x = await fetch(url + `/telegram-plugin/api/tts/voices/${id}/sample`, { method: 'PUT', headers: { cookie, 'x-admin': '1' }, body: buf }); return { status: x.status, body: await x.json().catch(() => null) }; };
+  r = await put(V1, wav);
+  assert.equal(r.status, 200); v1 = (await A('/tts')).body.config.voices.find((v) => v.id === V1);
+  assert.match(v1.sample, /\/tts-sample\/a1112222b3334444c5556666d7778888\.wav\?v=/);
+  assert.equal((await fetch(url + path1)).status, 404, 'the old link no longer serves');
+  g = await fetch(url + new URL(v1.sample).pathname); assert.equal(g.headers.get('content-type'), 'audio/wav'); await g.arrayBuffer();
+  assert.equal((await put(V2, Buffer.from('not audio at all, just text....'))).status, 400, 'not audio -> refused');
+  assert.equal((await fetch(url + `/telegram-plugin/api/tts/voices/${V2}/sample`, { method: 'PUT', headers: { cookie }, body: wav })).status, 403, 'csrf header needed');
+  // MP3 upload for the second voice, then removing that voice removes its sample too
+  const mp3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(600, 1)]);
+  assert.equal((await put(V2, mp3)).status, 200);
+  const s2 = JSON.parse(db.getSetting('tts_samples'))[V2]; assert.equal(s2.ext, 'mp3');
+  r = await A('/tts/voices', { voices: [{ id: V1, name: 'Uz yangi 1', lang: 'uz', default: true, sample: v1.sample }] });
+  assert.equal(r.status, 200); assert.equal(JSON.parse(db.getSetting('tts_samples'))[V2], undefined, 'removed voice -> sample dropped');
+  assert.equal((await fetch(url + `/tts-sample/${V2}.mp3`)).status, 404);
+  // clear
+  r = await A(`/tts/voices/${V1}/sample/clear`, {});
+  assert.equal(r.status, 200); assert.equal(r.body.config.voices.find((v) => v.id === V1).sample, '');
+  assert.equal((await fetch(url + new URL(v1.sample).pathname)).status, 404);
+  assert.equal((await fetch(url + `/telegram-plugin/api/tts/voices/${V1}/sample`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin': '1' }, body: '{}' })).status, 401, 'admins only');
+  const js = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.match(js, /data-vsample="\$\{i\}"/); assert.match(js, /function ttSampleDialog\(v, redraw\)/); assert.match(js, /TT_SAMPLE_TXT = \{/);
+}
+ok('voice samples: made by Fish from a text / uploaded (MP3, M4A, OGG, WAV), public https link with ranges, replaced / cleared / dropped with the voice; admins only');
+
 // ---------- Analitika: the "🎙 Ovoz generatsiya" card ----------
 {
   const ids = [8101, 8102, 8103];

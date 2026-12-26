@@ -111,6 +111,7 @@ async function readJson(req, limit = 65536) {
 
 export function createHttp({ db, core, bot, env, root, admin }) {
   const pub = path.join(root, 'public');
+  const sampleMem = new Map();   // stored voice samples (small): key -> bytes
   const buckets = new Map();
   const touchCache = new Map();
   setInterval(() => { const old = Date.now() - 600000; for (const [k, v] of touchCache) if (v.t < old) touchCache.delete(k); }, 60000).unref();
@@ -446,6 +447,28 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         const loc = core.storage.locate(key, { type: 'video/mp4', stable: true });
         if (loc.file) return serveFile(req, res, loc.file, { type: 'video/mp4', cache: IMMUTABLE });
         return res.writeHead(302, { Location: loc.redirect, 'Cache-Control': 'public, max-age=3600' }).end();
+      }
+
+      // a voice sample stored by the admin (Ovoz -> Namuna): public (the bot hands the link to Telegram), cached in memory, byte ranges for iOS
+      m = /^\/tts-sample\/([A-Za-z0-9_-]{8,64})\.(mp3|m4a|ogg|wav)$/.exec(url.pathname);
+      if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+        let all = {}; try { all = JSON.parse(db.getSetting('tts_samples') || '{}') || {}; } catch {}
+        const meta = all[m[1]];
+        if (!meta || meta.ext !== m[2]) return res.writeHead(404, { 'Cache-Control': 'no-store' }).end('Not found');
+        let buf = sampleMem.get(meta.key);
+        if (!buf) { buf = await core.storage.getBuffer(meta.key).catch(() => null); if (!buf) return res.writeHead(404).end('Not found'); sampleMem.set(meta.key, buf); if (sampleMem.size > 40) sampleMem.delete(sampleMem.keys().next().value); }
+        const type = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav' }[meta.ext];
+        const size = buf.length; let start = 0, end = size - 1, status = 200;
+        const h = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };
+        const rg = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+        if (rg && (rg[1] || rg[2])) {
+          if (rg[1]) { start = Number(rg[1]); end = rg[2] ? Math.min(Number(rg[2]), size - 1) : size - 1; } else start = Math.max(0, size - Number(rg[2]));
+          if (start > end || start >= size) return res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end();
+          status = 206; h['Content-Range'] = `bytes ${start}-${end}/${size}`;
+        }
+        h['Content-Length'] = end - start + 1;
+        res.writeHead(status, h);
+        return res.end(req.method === 'HEAD' ? undefined : buf.subarray(start, end + 1));
       }
 
       // a generated voice for the Mini App player: /tts/<jobId>.mp3?u=<userId>&e=<expiry>&s=<sig> (core.tts.audioUrl). <audio src> cannot send the

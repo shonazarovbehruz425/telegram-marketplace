@@ -1804,7 +1804,7 @@ async function ttsPage(el, data) {
           <div class="tt-vm"><input class="tt-name" data-vname="${i}" maxlength="40" value="${esc(v.name)}" aria-label="Nomi"><code class="tt-id" data-copy="${esc(v.id)}" title="Nusxalash">${esc(v.id)}</code></div>
           <div class="tt-vx"><select class="tt-lang" data-vlang="${i}" aria-label="Til"><option value="">Til —</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}"${v.lang === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
           <label class="tt-def" title="Ovoz tanlamagan mijozlarga shu ovoz"><input type="radio" name="ttDef" data-vdef="${i}"${v.default ? ' checked' : ''}><span>Asosiy</span></label>
-          <div class="tt-va">${ttPlayBtn(v.sample)}${ttTestBtn(v.id)}
+          <div class="tt-va">${ttPlayBtn(v.sample)}${ttTestBtn(v.id)}<button type="button" class="icon-btn sm tt-smp${v.sample ? '' : ' need'}" data-vsample="${i}" title="${v.sample ? 'Namunani almashtirish' : "Namuna yo'q - qo'shish"}">${ic('mic')}</button>
             <button type="button" class="icon-btn sm" data-vmove="${i}:-1" title="Yuqoriga"${i ? '' : ' disabled'}>${ic('up')}</button><button type="button" class="icon-btn sm" data-vmove="${i}:1" title="Pastga"${i < vs.length - 1 ? '' : ' disabled'}>${ic('down')}</button>
             <button type="button" class="icon-btn sm tt-del" data-vdel="${i}" title="Olib tashlash">${ic('trash')}</button></div></div></div>`).join('')
       : emptyState("Hali ovoz yo'q", "\"Ovoz qo'shish\" → o'zingizning ovozlaringiz yoki Fish Audio kutubxonasidan tanlang")}</div>
@@ -1852,12 +1852,63 @@ async function ttsPage(el, data) {
     const t = e.target; let x;
     if ((x = t.closest('[data-ttsample]'))) return x.classList.contains('playing') ? ttStop() : ttStart(x.dataset.ttsample, x);
     if ((x = t.closest('[data-tttest]'))) return ttTest(x.dataset.tttest, x);
+    if ((x = t.closest('[data-vsample]'))) return ttSampleDialog(vs[Number(x.dataset.vsample)], redraw);
     if ((x = t.closest('[data-vmove]'))) { const [i, dir] = x.dataset.vmove.split(':').map(Number); const next = list(); const j = i + dir; if (j < 0 || j >= next.length) return; [next[i], next[j]] = [next[j], next[i]]; return void save(next); }
     if ((x = t.closest('[data-vdel]'))) {
       const v = vs[Number(x.dataset.vdel)];
       if (!(await confirmDlg('Ovozni olib tashlash', `"${v.name}" ro'yxatdan olib tashlanadi. Uni tanlagan mijozlarga asosiy ovoz ishlatiladi.`, 'Olib tashlash', true))) return;
       return void save(list().filter((y) => y.id !== v.id), 'Olib tashlandi');
     }
+  });
+}
+// ---------- a voice's sample: made by Fish from a short text (ready texts per language) or an uploaded audio file ----------
+// customers hear it before choosing a voice (bot ▶️, Mini App ▶); voices added by ID have none until it is made here
+const TT_SAMPLE_TXT = {
+  uz: "[happy] Assalomu alaykum! Men sizning yangi ovozingizman. Har qanday matnni tabiiy va jonli o'qib beraman: quvnoq, sokin yoki hatto pichirlab. Qani, o'z matningizni yozib, sinab ko'ring!",
+  ru: '[happy] Здравствуйте! Я ваш новый голос. Прочитаю любой текст живо и естественно: радостно, спокойно или даже шёпотом. Напишите свой текст и попробуйте!',
+  en: "[happy] Hi there! I'm your new voice. I can read any text naturally and with feeling: cheerful, calm, or even in a whisper. Type your own text and give it a try!",
+};
+function ttSampleDialog(v, redraw) {
+  if (!v) return;
+  const txt = TT_SAMPLE_TXT[v.lang] || TT_SAMPLE_TXT.uz;
+  $('#pmcard').innerHTML = `<div class="card-h" style="margin-bottom:10px"><h3>🎧 Namuna: ${esc(v.name)}</h3><button type="button" class="icon-btn sm" data-pm-close>${ic('x')}</button></div>
+    <p class="muted" style="font-size:13px;margin:0 0 12px">Mijozlar ovozni tanlashdan oldin shu namunani eshitadi (botda ▶️, Mini App'da ▶). ID bilan qo'shilgan ovozlarda namuna bo'lmaydi - shu yerda yarating yoki fayl yuklang.</p>
+    ${v.sample ? `<div class="tt-smp-cur">${ttPlayBtn(v.sample)}<span>Hozirgi namuna</span><button type="button" class="btn sm ghost danger" id="smpDel">${ic('trash')}O'chirish</button></div>` : `<div class="tt-smp-cur none">${ic('alert')}<span>Bu ovozda hali namuna yo'q</span></div>`}
+    <div class="tt-smp-box"><b>🎙 Matndan yaratish <em class="muted">(Fish Audio shu ovozda o'qiydi)</em></b>
+      <textarea id="smpText" maxlength="300" rows="4">${esc(txt)}</textarea>
+      <div class="row-act" style="justify-content:space-between;align-items:center"><span class="muted" id="smpCnt" style="font-size:12px"></span>
+        <span class="row-act"><button type="button" class="btn sm ghost" id="smpReset" title="Ovoz tiliga mos tayyor matn">Tayyor matn</button><button type="button" class="btn primary sm" id="smpGen">${ic('mic')}Yaratish</button></span></div>
+      <small class="muted">Maslahat: 10-20 soniyalik, ovozning xarakterini ko'rsatadigan matn yaxshi. <code>[happy]</code>, <code>[whispering]</code> kabi teglar ham ishlaydi.</small></div>
+    <div class="tt-smp-box"><b>📁 Fayl yuklash <em class="muted">(MP3, M4A, OGG yoki WAV · 10 MB gacha)</em></b>
+      <label class="btn sm"><input type="file" id="smpFile" accept="audio/mpeg,audio/mp3,audio/mp4,audio/x-m4a,audio/ogg,audio/wav,audio/x-wav,.mp3,.m4a,.ogg,.wav" hidden>${ic('plus')}Faylni tanlash</label>
+      <div class="prog hidden" id="smpProg"><i></i></div></div>
+    <p class="pm-err bad" id="smpErr" hidden></p>`;
+  $('#pmodal').hidden = false;
+  const ta = $('#smpText'), err = $('#smpErr');
+  const cnt = () => { $('#smpCnt').textContent = `${[...ta.value].length} / 300`; };
+  cnt(); ta.addEventListener('input', cnt);
+  const fail = (e) => { if (e.message !== 'Sessiya tugadi') { err.textContent = e.message; err.hidden = false; } };
+  const done = (d, msg) => { ttStop(); $('#pmodal').hidden = true; toast(msg); redraw(d); };
+  $('#smpReset').addEventListener('click', () => { ta.value = txt; cnt(); });
+  $('#smpGen').addEventListener('click', async (e) => {
+    const b = e.currentTarget; err.hidden = true;
+    if (!ta.value.trim()) return fail(new Error('Matn yozing'));
+    b.disabled = true; const label = b.innerHTML; b.innerHTML = `${ic('mic')}Yaratilmoqda…`;
+    try { done(await api(`/tts/voices/${encodeURIComponent(v.id)}/sample?days=${ttsSt.days}`, { text: ta.value }), 'Namuna yaratildi'); }
+    catch (e2) { fail(e2); b.disabled = false; b.innerHTML = label; }
+  });
+  $('#smpFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return; err.hidden = true;
+    if (f.size > 10 * 1048576) { e.target.value = ''; return fail(new Error('Fayl 10 MB gacha bo\'lsin')); }
+    const pg = $('#smpProg'); pg.classList.remove('hidden'); const bar = pg.querySelector('i'); bar.style.width = '0';
+    try {
+      await xhrPut(`${BASE}/api/tts/voices/${encodeURIComponent(v.id)}/sample`, f, (r) => { bar.style.width = Math.round(r * 100) + '%'; }, { 'x-admin': '1' });
+      done(await api(`/tts?days=${ttsSt.days}`), 'Namuna yuklandi');
+    } catch (e2) { fail(e2); pg.classList.add('hidden'); e.target.value = ''; }
+  });
+  $('#smpDel')?.addEventListener('click', async () => {
+    if (!(await confirmDlg('Namunani o\'chirish', `"${v.name}" ovozining namunasi o'chiriladi.`, "O'chirish", true))) return;
+    try { done(await api(`/tts/voices/${encodeURIComponent(v.id)}/sample/clear?days=${ttsSt.days}`, {}), "Namuna o'chirildi"); } catch (e2) { fail(e2); }
   });
 }
 // add a voice: own voices (self=1), the Fish Audio library (search + language), or a model ID pasted from fish.audio

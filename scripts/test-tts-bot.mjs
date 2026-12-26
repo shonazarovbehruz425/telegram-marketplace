@@ -3,6 +3,7 @@
 // pickers and /voice. Real bot + core + db (PGlite), fake Telegram and fake Fish Audio.
 // Usage: node scripts/test-tts-bot.mjs
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connect } from '../src/pgconn.mjs';
@@ -657,7 +658,8 @@ ok('blocked customers are ignored');
   let a1 = lastOf('sendAudio', 9101);
   assert.equal(a1.params.audio, 'https://cdn.fish.example/a.mp3'); assert.equal(a1.params.caption, ts.tts_sample_caption('Samplo'));
   assert.equal(btns(a1)[0].callback_data, 'tvs:0:aaaaaaaa'); assert.equal(btns(a1)[0].text, ts.btn_tts_pick('Samplo'));
-  assert.equal(db.getCache('tts-sample:aaaaaaaa11111111aaaaaaaa11111111'), a1.ret.audio.file_id, 'file_id cached');
+  const sKey = `tts-sample:aaaaaaaa11111111aaaaaaaa11111111:${crypto.createHash('sha1').update('https://cdn.fish.example/a.mp3').digest('hex').slice(0, 12)}`;
+  assert.equal(db.getCache(sKey), a1.ret.audio.file_id, 'file_id cached for this very sample link (a new sample = a new file)');
   // the next listener gets the cached file at once
   clear(); await cbq(U(9102, 'Tom'), 'tvp:0:aaaaaaaa');
   assert.equal(lastOf('sendAudio', 9102).params.audio, a1.ret.audio.file_id);

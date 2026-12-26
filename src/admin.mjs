@@ -489,6 +489,43 @@ export function createAdmin({ db, core, tg, env, root }) {
   // sample / cover links end up in <img> / <audio> of this panel and the Mini App: only plain https links are kept
   const httpsLink = (v) => { const s = String(v ?? '').trim(); if (!s || s.length > 500 || !/^https:\/\/[^\s"'<>\\]+$/i.test(s)) return ''; try { return new URL(s).protocol === 'https:' ? s : ''; } catch { return ''; } };
   let ttsTesting = false;
+  // ---- voice samples made here (Fish "listen" text or an uploaded file), for voices without a Fish sample (added by ID) ----
+  // stored in object storage; settings tts_samples = { voiceId: { key, ext, size, v } }; served publicly as /tts-sample/<id>.<ext>?v=
+  // so the bot (Telegram fetches the link) and the Mini App can play it
+  const SAMPLE_TYPES = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav' };
+  const SAMPLE_MAX = 10 * 1048576;
+  const samplesAll = () => { try { return JSON.parse(db.getSetting('tts_samples') || '{}') || {}; } catch { return {}; } };
+  // what kind of audio the bytes are (the name / header the browser sends is not trusted)
+  function audioKind(b) {
+    if (b.length < 12) return null;
+    if (b.toString('latin1', 0, 3) === 'ID3' || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0)) return 'mp3';
+    if (b.toString('latin1', 0, 4) === 'OggS') return 'ogg';
+    if (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WAVE') return 'wav';
+    if (b.toString('latin1', 4, 8) === 'ftyp') return 'm4a';
+    return null;
+  }
+  async function setVoiceSample(voiceId, sample) {
+    const vs = core.tts.voices().map((v) => (v.id === voiceId ? { ...v, sample } : v));
+    await db.setSetting('tts_voices', JSON.stringify(vs));
+  }
+  async function storeSample(voiceId, buf, ext) {
+    const base = core.httpsUrl();
+    if (!base) return { status: 400, error: "PUBLIC_URL (https) sozlanmagan - namuna havolasi bo'lmaydi" };
+    const all = samplesAll(); const old = all[voiceId];
+    const key = core.storage.newKey('preview', `sample-${voiceId}.${ext}`);   // 'preview' kind: storage.remove() can delete it later
+    await core.storage.putStream(key, Readable.from([buf]), buf.length);
+    const v = Date.now();
+    all[voiceId] = { key, ext, size: buf.length, v };
+    await db.setSetting('tts_samples', JSON.stringify(all));
+    await setVoiceSample(voiceId, `${base}/tts-sample/${voiceId}.${ext}?v=${v}`);
+    if (old?.key && old.key !== key) await core.storage.remove(old.key);
+    return { ok: true };
+  }
+  async function dropSample(voiceId) {
+    const all = samplesAll(); const old = all[voiceId];
+    if (old) { delete all[voiceId]; await db.setSetting('tts_samples', JSON.stringify(all)); if (old.key) await core.storage.remove(old.key); }
+    if (core.tts.voices().some((v) => v.id === voiceId && /\/tts-sample\//.test(v.sample || ''))) await setVoiceSample(voiceId, '');
+  }
   async function ttsOverview(days) {
     const d = [1, 7, 30].includes(Number(days)) ? Number(days) : 7;
     const config = core.tts.config();
@@ -993,6 +1030,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       const r = checkVoices((await readJson(req)).voices);
       if (r.error) return json(res, 400, r);
       await db.setSetting('tts_voices', JSON.stringify(r.voices));
+      for (const id of Object.keys(samplesAll())) if (!r.voices.some((v) => v.id === id)) await dropSample(id);   // a removed voice: its stored sample goes too
       return json(res, 200, await ttsOverview(url.searchParams.get('days')));
     }
     if (route === 'GET /tts/search') {
@@ -1004,6 +1042,37 @@ export function createAdmin({ db, core, tg, env, root }) {
       } catch (e) { console.error('[tts] search', e.message); return json(res, 502, { error: `Fish Audio javob bermadi: ${e.message}` }); }
     }
     // the admin listens to a voice before offering it: a short sample, not billed to anybody; one at a time (a double click is not two Fish requests)
+    // ---- one voice's sample: made by Fish from a text, uploaded as a file, or removed ----
+    m = /^(POST|PUT) \/tts\/voices\/([A-Za-z0-9_-]{8,64})\/sample(\/clear)?$/.exec(route);
+    if (m) {
+      const voiceId = m[2];
+      if (!core.tts.voices().some((v) => v.id === voiceId)) return json(res, 404, { error: 'Ovoz ro\'yxatda topilmadi' });
+      if (m[3]) { await dropSample(voiceId); return json(res, 200, await ttsOverview(url.searchParams.get('days'))); }
+      let out;
+      if (m[1] === 'PUT') {   // an uploaded file (MP3 / M4A / OGG / WAV, up to 10 MB)
+        const size = Number(req.headers['content-length']);
+        if (!(size > 0) || size > SAMPLE_MAX) return json(res, 413, { error: 'Fayl 10 MB gacha bo\'lsin' });
+        const chunks = []; let n = 0;
+        for await (const c of req) { n += c.length; if (n > SAMPLE_MAX) return json(res, 413, { error: 'Fayl juda katta' }); chunks.push(c); }
+        const buf = Buffer.concat(chunks); const ext = audioKind(buf);
+        if (!ext) return json(res, 400, { error: 'Audio fayl MP3, M4A, OGG yoki WAV bo\'lsin' });
+        out = await storeSample(voiceId, buf, ext);
+      } else {   // Fish reads the given text in this voice
+        const b = await readJson(req);
+        const text = String(b.text ?? '').replace(/\s+/g, ' ').trim();
+        if (!text || [...text].length > 300) return json(res, 400, { error: 'Namuna matni 1-300 belgi bo\'lsin', field: 'text' });
+        if (!core.tts.config().keySet) return json(res, 400, { error: "FISH_API_KEY sozlanmagan - Render'da kalitni qo'shing" });
+        if (ttsTesting) return json(res, 429, { error: 'Oldingi sinov hali tayyorlanmoqda - biroz kuting' });
+        ttsTesting = true;
+        let gen;
+        try { gen = await core.tts.test(voiceId, text, b.speed); }
+        catch (e) { console.error('[tts] sample', e.message); return json(res, 502, { error: e.status === 400 || e.status === 404 ? `Fish Audio: ${e.message}` : `Fish Audio: ${e.message}` }); }
+        finally { ttsTesting = false; }
+        out = await storeSample(voiceId, gen.audio, 'mp3');
+      }
+      if (out.error) return json(res, out.status || 400, { error: out.error });
+      return json(res, 200, await ttsOverview(url.searchParams.get('days')));
+    }
     if (route === 'POST /tts/test') {
       const b = await readJson(req);
       const voice = String(b.voice ?? '').trim();
