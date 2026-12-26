@@ -734,10 +734,23 @@ const cueAll = () => (T.tags || []).flatMap((g) => g.tags || []);
 // platform's own font. File name = the code points without FE0F; anything not in the set falls back to the system emoji.
 const EMO = new Set(['1f324', '1f39a', '1f3ad', '1f44f', '1f4a1', '1f4aa', '1f4e2', '1f50a', '1f525', '1f54a', '1f570', '1f5e3', '1f602', '1f60a', '1f60c', '1f60e', '1f60f', '1f61e', '1f61f', '1f620', '1f622', '1f628', '1f62c', '1f62d', '1f62e', '1f62e-200d-1f4a8', '1f631', '1f632', '1f64f', '1f917', '1f929', '1f92b', '1f92d', '1f971', '1f972', '1f975', '1f979', '1f9d0', '23ef', '23f8', '26a1', '2757']);
 const EMO_V = 1;   // bump when the images change (they are cached)
+// Apple's own emoji images (the owner's choice: the real iOS look), linked from the emoji-datasource-apple package on jsDelivr -
+// not copied into this repo (Apple's artwork, no open licence). If the CDN does not answer, the Fluent image above is used,
+// then the plain emoji character (see the 'error' listener below).
+const APPLE_EMO = (hex) => `https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/64/${hex}.png`;
 function emo(ch, cls = '') {
-  const hex = [...String(ch || '')].map((c) => c.codePointAt(0).toString(16)).filter((h) => h !== 'fe0f').join('-');
-  return EMO.has(hex) ? `<img class="emo${cls ? ' ' + cls : ''}" src="/emoji/${hex}.png?v=${EMO_V}" alt="${esc(ch)}" draggable="false" decoding="async">` : esc(ch);
+  const cps = [...String(ch || '')].map((c) => c.codePointAt(0).toString(16));
+  const hex = cps.filter((h) => h !== 'fe0f').join('-');   // our Fluent files: without FE0F
+  if (!EMO.has(hex)) return esc(ch);
+  return `<img class="emo${cls ? ' ' + cls : ''}" src="${APPLE_EMO(cps.join('-'))}" data-fb="/emoji/${hex}.png?v=${EMO_V}" alt="${esc(ch)}" draggable="false" decoding="async" referrerpolicy="no-referrer">`;
 }
+// an emoji image that fails: Apple CDN -> our Fluent copy -> the character itself (no broken-image icons, ever)
+document.addEventListener('error', (e) => {
+  const im = e.target;
+  if (!(im instanceof HTMLImageElement) || !im.classList.contains('emo')) return;
+  if (im.dataset.fb) { const fb = im.dataset.fb; delete im.dataset.fb; im.src = fb; return; }
+  im.replaceWith(document.createTextNode(im.alt || ''));
+}, true);
 const cueChip = (t, cls = 'cue-c', i = 0) => `<button class="${cls}" data-cue="${esc(t.tag)}" style="--i:${Math.min(i, 14)}" title="[${esc(t.tag)}]"><i aria-hidden="true">${emo(t.emoji)}</i><span>${esc(t.label)}</span>${cls === 'cue-g' ? `<code>[${esc(t.tag)}]</code>` : ''}</button>`;
 function cueStrip() {
   const all = cueAll(); if (!all.length) return '';
