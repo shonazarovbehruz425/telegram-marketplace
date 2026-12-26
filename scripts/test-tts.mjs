@@ -207,6 +207,30 @@ ok('FISH_MODEL env: picks the Fish model (any documented one), overrides the adm
 }
 ok('result is a file: MP3 via sendAudio (title, performer, 192 kbps), WAV via sendDocument; saved / requested format; safe file names');
 
+// ---------- free models refuse prosody.speed: it is left out (and a 400 about prosody is retried without it) ----------
+{
+  const seen = [];
+  const f2 = async (url, opts = {}) => {
+    const b = JSON.parse(opts.body); seen.push({ model: opts.headers.model, prosody: b.prosody });
+    if (b.prosody?.speed !== undefined && /-free$/.test(opts.headers.model)) return new Response(JSON.stringify({ status: 400, message: 'Model s3-pro-free does not support custom prosody speed control (prosody.speed).' }), { status: 400 });
+    if (b.prosody && opts.headers.model === 's2-pro' && fish.s2Refuses) return new Response(JSON.stringify({ status: 400, message: 'prosody not supported' }), { status: 400 });
+    return new Response(Buffer.alloc(24000, 3), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+  };
+  const mk = (FISH_MODEL) => createTts({ env: { ...env, FISH_MODEL }, db, core, tg, fetchImpl: f2 });
+  let t2 = mk('s3-pro-free');
+  assert.equal(t2.config().speedOk, false);
+  let r = await t2.generate(ADMIN, { text: 'bepul model', speed: 1.3 });
+  assert.equal(r.ok, true, 'generated'); assert.equal(seen.at(-1).prosody, undefined, 'no prosody sent to a free model');
+  assert.equal(seen.filter((x) => x.model === 's3-pro-free').length, 1, 'one call, no error');
+  t2 = mk('s3-pro'); assert.equal(t2.config().speedOk, true);
+  r = await t2.generate(ADMIN, { text: 'pullik model', speed: 1.3 }); assert.equal(seen.at(-1).prosody.speed, 1.3);
+  fish.s2Refuses = true; seen.length = 0;
+  t2 = mk('s2-pro'); r = await t2.generate(ADMIN, { text: 'eski model', speed: 1.15 });
+  assert.equal(r.ok, true); assert.deepEqual(seen.map((x) => !!x.prosody), [true, false], 'a 400 about prosody -> once more without it');
+  fish.s2Refuses = false;
+}
+ok('free Fish models: speed left out (they read at 1x), a prosody 400 is retried without it; paid models keep the speed');
+
 // CORE_TESTS_END
 
 console.log(`\nALL ${n} TTS CHECKS PASSED`);

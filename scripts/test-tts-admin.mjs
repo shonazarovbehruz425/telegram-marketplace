@@ -90,8 +90,8 @@ const { db, core, server, url, cookie, A } = await boot(ENV);
   assert.equal(r.status, 200);
   const d = r.body;
   assert.equal(d.keySet, true); assert.equal(d.enabled, false);
-  assert.deepEqual(Object.keys(d.config).sort(), ['freeDaily', 'keySet', 'max', 'model', 'modelEnv', 'modelEnvBad', 'on', 'price', 'voices'].sort());
-  assert.deepEqual(d.config, { on: false, keySet: true, model: 'auto', modelEnv: null, modelEnvBad: null, freeDaily: 500, price: 1000, max: 1500, voices: [] }, 'defaults');
+  assert.deepEqual(Object.keys(d.config).sort(), ['freeDaily', 'keySet', 'max', 'model', 'modelEnv', 'modelEnvBad', 'on', 'price', 'speedOk', 'voices'].sort());
+  assert.deepEqual(d.config, { on: false, keySet: true, model: 'auto', modelEnv: null, modelEnvBad: null, freeDaily: 500, price: 1000, max: 1500, voices: [], speedOk: true }, 'defaults');
   assert.deepEqual(d.speeds, [0.75, 0.9, 1, 1.15, 1.3, 1.5]);
   for (const k of ['days', 'ok', 'failed', 'chars', 'bytes', 'revenue', 'users']) assert.equal(typeof d.stats[k], 'number', `stats.${k}`);
   assert.ok(Array.isArray(d.stats.recent));
@@ -306,6 +306,26 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
     for (const m of line.matchAll(/\$\{(r|v|m)\.(text|name|title|description|error|voice_name|id|sample|cover)\}/g)) assert.fail(`unescaped ${m[0]} in the Ovoz page`);
   }
   ok('admin UI: "Ovoz" in the sidebar, title, show() map, icons present, no inline handlers, customer / Fish texts escaped');
+}
+
+// ---------- one job in full: the "xato" tag opens the provider's error, explained ----------
+{
+  await db.touchUser({ id: 8201, first_name: 'Murod', username: 'murod', language_code: 'uz' });
+  const { tashkentDayStart } = await import('../src/tts.mjs');
+  const r0 = await db.ttsReserve(8201, { text: 'Bu eshik qishloqlar jannatiga olib boradi', chars: 41, voiceId: 'v-x', voiceName: 'Announcer', format: 'mp3', source: 'app', freeDaily: 1000, price: 0, dayStart: tashkentDayStart() });
+  await db.ttsFail(r0.job.id, 'The operation was aborted due to timeout');
+  let r = await A(`/tts/jobs/${r0.job.id}`);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.job.status, 'failed'); assert.equal(r.body.job.error, 'The operation was aborted due to timeout');
+  assert.equal(r.body.job.text, 'Bu eshik qishloqlar jannatiga olib boradi'); assert.equal(r.body.job.name, 'Murod'); assert.equal(r.body.job.voice, 'Announcer'); assert.equal(r.body.job.source, 'app');
+  assert.equal((await A('/tts/jobs/999999999')).status, 404);
+  assert.equal((await fetch(url + `/telegram-plugin/api/tts/jobs/${r0.job.id}`)).status, 401, 'admins only');
+  const js = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.match(js, /data-ttjob="\$\{Number\(r\.id\)\}"/); assert.match(js, /async function ttJobDialog\(id\)/);
+  const dlg = js.slice(js.indexOf('function ttExplain('), js.indexOf('// ---------- analytics: text -> voice'));
+  assert.ok(/\$\{esc\(j\.error\)\}/.test(dlg) && /\$\{esc\(j\.text\)\}/.test(dlg), 'raw error and text escaped');
+  assert.ok(!/\$\{j\.(error|text|name|voice|username)\}/.test(dlg), 'nothing unescaped');
+  ok('GET /tts/jobs/:id: the whole job + raw error for the "xato" dialog (admins only, 404 unknown)');
 }
 
 // ---------- Analitika: the "🎙 Ovoz generatsiya" card ----------

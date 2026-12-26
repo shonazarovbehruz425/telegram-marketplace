@@ -522,7 +522,7 @@ export function createBot({ db, tg, core, env }) {
     const name = pf.voice?.name || '-';
     const rows = [
       [{ text: t.btn_tts_voice(name), callback_data: `tv:${voicePage(pf.voice)}` }],
-      [{ text: t.btn_tts_speed(pf.speed), callback_data: 'tsp' }, { text: t.btn_tts_format(pf.format), callback_data: 'tfm' }],
+      [...(c.speedOk ? [{ text: t.btn_tts_speed(pf.speed), callback_data: 'tsp' }] : []), { text: t.btn_tts_format(pf.format), callback_data: 'tfm' }],
       ...ttsAppRow(t),
       backRow('home', t),
     ];

@@ -1410,6 +1410,8 @@ export async function createDb(conn, opts = {}) {
       return ids.length;
     },
     ttsGet: async (id) => (await query('SELECT * FROM tts_jobs WHERE id = $1', [id]))[0] || null,
+    ttsJobAdmin: async (id) => (await query(`SELECT j.*, extract(epoch from j.created_at)::bigint AS created, extract(epoch from j.done_at)::bigint AS done,
+      u.first_name, u.last_name, u.username FROM tts_jobs j LEFT JOIN users u ON u.telegram_id = j.user_id WHERE j.id = $1`, [id]))[0] || null,
     async ttsFreeUsed(userId, dayStart) {
       return Number((await query(`SELECT COALESCE(sum(free_chars), 0) AS n FROM tts_jobs WHERE user_id = $1 AND status <> 'failed' AND created_at >= $2`, [userId, dayStart]))[0].n);
     },

@@ -59,7 +59,7 @@ await core.reseller.init();   // which products are reseller products, before th
 await core.texts.load().catch(() => {});   // product texts in uz / en / ru
 // voices cut off by a restart / crash: failed + refunded. Also every few minutes: a job younger than the threshold at boot is caught later
 // (a generation takes at most ~2.5 min: Fish timeout 120 s + upload, so 6 minutes is safely "dead")
-const ttsSweep = () => core.tts.sweep(6).then((n) => n && console.log(`[tts] ${n} interrupted generation(s) refunded`)).catch(() => {});
+const ttsSweep = () => core.tts.sweep(35).then((n) => n && console.log(`[tts] ${n} interrupted generation(s) refunded`)).catch(() => {});
 await ttsSweep();
 setInterval(ttsSweep, 3 * 60e3).unref();
 const bot = createBot({ db, tg, core, env });

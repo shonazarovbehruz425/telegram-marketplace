@@ -62,6 +62,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       price: Math.round(num('tts_price', TTS_DEFAULTS.price, 0, Number.MAX_SAFE_INTEGER)),
       max: Math.round(num('tts_max', TTS_DEFAULTS.max, 1, Number.MAX_SAFE_INTEGER)),   // no upper limit (admin's choice)
       voices: vs,
+      speedOk: speedOk(modelOk(envModel) ? envModel : db.getSetting('tts_model') || 'auto'),   // free models read at 1x only: the speed choice is hidden
     };
   }
   // usable by customers: switched on, a key on the server and at least one voice
@@ -71,7 +72,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   async function prefs(userId) {
     const p = await db.getTtsPrefs(userId).catch(() => null);
     const v = voiceOf(p?.tts_voice);
-    const speed = SPEEDS.includes(Number(p?.tts_speed)) ? Number(p.tts_speed) : 1;
+    const speed = config().speedOk && SPEEDS.includes(Number(p?.tts_speed)) ? Number(p.tts_speed) : 1;   // free models: always 1x
     const format = FORMATS.includes(p?.tts_format) ? p.tts_format : 'mp3';
     return { voice: v, speed, format };
   }
@@ -93,14 +94,19 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const release = () => { const n = queue.shift(); if (n) n(); else active--; };
   const busy = () => active >= MAX_PARALLEL && queue.length >= 20;
 
-  async function fishOnce(text, voiceId, speed, model, format = 'mp3') {
+  // 2 minutes + ~90 ms per character (4 000 characters ~ 8 min), at most 30 minutes: long texts are minutes of audio to generate
+  const fishTimeout = (text) => Math.min(30 * 60e3, 120e3 + [...String(text)].length * 90);
+  // Fish's free models refuse prosody.speed ("does not support custom prosody speed control ... use a paid model"): they read at 1x
+  const speedOk = (model) => !/-free$/.test(String(model));
+  async function fishOnce(text, voiceId, speed, model, format = 'mp3', { noProsody = false } = {}) {
+    const prosody = noProsody ? null : speedOk(model) ? { speed, normalize_loudness: true } : null;
     const r = await fetchImpl('https://api.fish.audio/v1/tts', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', model },
       // WAV at 24 kHz mono (plenty for speech): ~48 KB/s, so even the longest allowed text stays under Telegram's 20 MB download limit
       // (the Mini App plays older results back through getFile)
-      body: JSON.stringify({ text, reference_id: voiceId, format, ...(format === 'mp3' ? { mp3_bitrate: MP3_KBPS } : { sample_rate: 24000 }), normalize: true, latency: 'normal', prosody: { speed, normalize_loudness: true } }),
-      signal: AbortSignal.timeout(120000),
+      body: JSON.stringify({ text, reference_id: voiceId, format, ...(format === 'mp3' ? { mp3_bitrate: MP3_KBPS } : { sample_rate: 24000 }), normalize: true, latency: 'normal', ...(prosody ? { prosody } : {}) }),
+      signal: AbortSignal.timeout(fishTimeout(text)),
     });
     if (!r.ok) {
       const j = await r.json().catch(() => null);
@@ -116,7 +122,15 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     const order = m === 'auto' ? ['s3-pro', 's3-pro-free'] : [m];
     let last;
     for (const model of order) {
-      try { return { audio: await fishOnce(text, voiceId, speed, model, format), model }; } catch (e) { last = e; if (e.status !== 402) break; }
+      try { return { audio: await fishOnce(text, voiceId, speed, model, format), model }; }
+      catch (e) {
+        last = e;
+        // a model that turns out not to take prosody (Fish may change which ones do): the same request once more without it, at 1x
+        if (e.status === 400 && /prosody/i.test(e.message)) {
+          try { return { audio: await fishOnce(text, voiceId, speed, model, format, { noProsody: true }), model }; } catch (e2) { last = e2; }
+        }
+        if (last.status !== 402) break;
+      }
     }
     throw last;
   }
@@ -156,7 +170,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // the per-customer lock: one generation at a time (a double tap / two devices cannot spend the free allowance twice)
   const running = new Set();
   const inFlight = new Set();   // job ids between reserve and done / fail: never swept as "interrupted"
-  const sweep = (minutes = 6) => db.ttsFailStale(minutes, [...inFlight]);
+  const sweep = (minutes = 35) => db.ttsFailStale(minutes, [...inFlight]);   // longer than the longest Fish wait (30 min)
 
   // Make one voice. -> { ok, job, audio, cost, freeChars, balance, quote } | { error: code, ... }
   // codes: off | empty | too_long | busy | running | insufficient | no_voice | failed

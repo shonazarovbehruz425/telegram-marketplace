@@ -650,7 +650,7 @@ function viewVoice() {
         <textarea id="ttsText" class="tts-ta" rows="5" maxlength="${(Number(q.max) || 1500) * 2}" placeholder="${esc(_t('tts_ph'))}" aria-label="${esc(_t('tts_text_h'))}" spellcheck="false">${esc(T.text)}</textarea>
         <div class="tts-meter"><span class="tts-mb"><i id="ttsBar"></i></span><span class="tts-cnt tnum" id="ttsCnt">0 / ${fmt(q.max)}</span></div>
         <p class="tts-cost" id="ttsCost" role="status"></p>
-        <div class="tts-sp"><span>${esc(_t('tts_speed_h'))}</span><div class="tts-spc">${(T.speeds || []).map((s) => `<button class="tts-sb${s === T.speed ? ' on' : ''}" data-tspeed="${s}">${s}×</button>`).join('')}</div></div>
+        <div class="tts-sp"${(T.speeds || []).length > 1 ? '' : ' hidden'}><span>${esc(_t('tts_speed_h'))}</span><div class="tts-spc">${(T.speeds || []).map((s) => `<button class="tts-sb${s === T.speed ? ' on' : ''}" data-tspeed="${s}">${s}×</button>`).join('')}</div></div>
         <div class="tts-sp"><span>${esc(_t('tts_format_h'))}</span><div class="tts-fmc">${(T.formats || ['mp3']).map((f) => `<button class="tts-fb${f === T.format ? ' on' : ''}" data-tformat="${f}"><b>${f.toUpperCase()}</b><small>${esc(_t('tts_fmt_' + f))}</small></button>`).join('')}</div></div>
       </article>
       <button class="btn-ink btn-block tts-go" id="ttsGo" data-ttsgo><span class="tg-l">${ic('mic')}<b>${esc(_t('tts_go'))}</b></span><span class="tg-b"><span class="tg-w" aria-hidden="true">${eqBars(9)}</span><b>${esc(_t('tts_going'))}</b></span></button>

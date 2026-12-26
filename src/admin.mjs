@@ -964,6 +964,14 @@ export function createAdmin({ db, core, tg, env, root }) {
 
     // ---------- text -> voice (Fish Audio): switch, model, prices, the voice list, a listen button, statistics ----------
     if (route === 'GET /tts') return json(res, 200, await ttsOverview(url.searchParams.get('days')));
+    m = /^GET \/tts\/jobs\/(\d{1,15})$/.exec(route);
+    if (m) {   // one generation in full: the whole text, the provider's error, model / format / timing (the "xato" tag opens it)
+      const j = await db.ttsJobAdmin(Number(m[1]));
+      if (!j) return json(res, 404, { error: 'Topilmadi' });
+      return json(res, 200, { job: { id: j.id, userId: j.user_id, name: [j.first_name, j.last_name].filter(Boolean).join(' '), username: j.username || '', source: j.source, text: j.text,
+        chars: j.chars, freeChars: j.free_chars, cost: Number(j.cost_uzs) || 0, voice: j.voice_name, voiceId: j.voice_id, speed: Number(j.speed) || 1, model: j.model, format: j.format,
+        status: j.status, error: j.error || '', duration: Number(j.duration) || 0, size: Number(j.size_bytes) || 0, created: Number(j.created) || 0, done: Number(j.done) || 0 } });
+    }
     if (route === 'POST /tts/settings') {   // { on, model, free_daily, price, max }: every key optional; all are checked before anything is stored
       const b = await readJson(req);
       const set = [];

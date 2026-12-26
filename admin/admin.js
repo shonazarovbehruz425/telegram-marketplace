@@ -594,6 +594,50 @@ async function analytics(el) {
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>Kunlik sessiyalar</h3><span class="muted">bazada ${fmt(d.storage.rows)} yozuv · ${(d.storage.bytes / 1048576).toFixed(1).replace('.', ',')} MB · oxirgi ${d.storage.keepDays} kun saqlanadi</span></div><div class="an-days">${d.daily.map((x) => `<div title="${x.d}: ${x.sessions} sessiya, ${x.users} mijoz"><i style="height:${Math.max(3, (x.sessions / dmax) * 100)}%"></i><span>${x.d.slice(5)}</span></div>`).join('') || '<span class="muted">Ma\'lumot yo\'q</span>'}</div></div>`;
 }
 
+// ---------- one generation in full: what went wrong in plain words + the raw provider error ----------
+function ttExplain(err) {
+  const e = String(err || '');
+  const R = [
+    [/abort|timed? ?out|timeout/i, ['⏱ Vaqt tugadi', "Fish Audio ovozni belgilangan vaqtda tayyorlab bera olmadi. Odatda juda uzun matnlarda bo'ladi (minglab belgi = bir necha daqiqalik ovoz). Endi kutish vaqti matn uzunligiga moslangan; xato takrorlansa, matnni qismlarga bo'lib yuborish yoki «Bir so'rovda ko'pi bilan» limitini kamaytirish mumkin."]],
+    [/prosody|speed control/i, ['⚡ Bepul model tezlikni qo\'llamaydi', "Tanlangan bepul model (s3-pro-free) o'qish tezligini o'zgartirishga ruxsat bermaydi. Tuzatildi: bepul modelda ovoz endi 1x tezlikda generatsiya qilinadi va tezlik tanlash yashirildi. Tezlik kerak bo'lsa, Render'da FISH_MODEL=s3-pro (pullik) qiling."]],
+    [/fish 402|payment required|credit/i, ['💳 Fish Audio krediti tugagan', "Fish Audio hisobingizda pul (API credit) qolmagan. fish.audio → Billing'da hisobni to'ldiring yoki Render'da FISH_MODEL=s3-pro-free qiling (bepul model)."]],
+    [/fish 401|fish 403|unauthor|forbidden|invalid.*(key|token)/i, ['🔑 Kalit noto\'g\'ri', "FISH_API_KEY noto'g'ri yoki bekor qilingan. Render → Environment'da kalitni tekshiring."]],
+    [/fish 400|reference not found|reference/i, ['🗣 Ovoz bilan muammo', "Fish Audio bu ovozni topmadi yoki u bilan ishlamadi (ovoz o'chirilgan / yopiq bo'lishi mumkin). Ovozni «🔊» bilan sinab ko'ring; ishlamasa, ro'yxatdan olib tashlang va boshqasini qo'shing."]],
+    [/fish 429|rate|too many|fair use|quota|limit/i, ['🚦 Fish Audio cheklovi', "Juda ko'p so'rov yoki bepul modelning (s3-pro-free) adolatli foydalanish chegarasi. Birozdan keyin o'tadi; doimiy bo'lsa, pullik modelga (s3-pro) o'ting."]],
+    [/fish 5\d\d|overload|unavailable|bad gateway/i, ['🛠 Fish Audio serveri band', "Fish Audio tomonida vaqtinchalik nosozlik. Odatda bir necha daqiqada o'tadi."]],
+    [/empty audio/i, ['🔇 Bo\'sh ovoz', "Fish Audio bo'sh fayl qaytardi. Matnda o'qiladigan so'z bormi, tekshiring yoki boshqa ovozni sinang."]],
+    [/interrupted/i, ['🔄 Server qayta ishga tushdi', "Generatsiya paytida server qayta ishga tushdi (masalan, yangi deploy). Mijozning puli avtomatik qaytarildi."]],
+    [/telegram refused/i, ['📵 Telegram faylni qabul qilmadi', "Ovoz tayyor bo'ldi, lekin Telegram uni mijozga yetkazmadi (botni bloklagan yoki fayl juda katta - 50 MB dan ortiq). Pul qaytarildi."]],
+    [/fetch failed|ECONN|ENOTFOUND|EAI_AGAIN|network/i, ['🌐 Tarmoq xatosi', "Server Fish Audio'ga ulana olmadi. Odatda vaqtinchalik."]],
+  ];
+  const hit = R.find(([re]) => re.test(e));
+  return hit ? hit[1] : ['❓ Noma\'lum xato', "Quyidagi asl xato matnini ko'ring."];
+}
+async function ttJobDialog(id) {
+  const { job: j } = await api(`/tts/jobs/${id}`);
+  const failed = j.status === 'failed';
+  const [title, why] = failed ? ttExplain(j.error) : j.status === 'ok' ? ['✅ Tayyor', 'Ovoz muvaffaqiyatli generatsiya qilindi va yuborildi.'] : ['⏳ Jarayonda', 'Ovoz hozir generatsiya qilinmoqda.'];
+  const secs = j.done && j.created ? j.done - j.created : 0;
+  const row = (k, v) => `<div class="tj-r"><span>${k}</span><b>${v}</b></div>`;
+  $('#pmcard').innerHTML = `<div class="card-h" style="margin-bottom:10px"><h3>Ovoz #${fmt(j.id)}</h3><button type="button" class="icon-btn sm" data-pm-close>${ic('x')}</button></div>
+    <div class="tj-why ${failed ? 'bad' : j.status === 'ok' ? 'ok' : 'warn'}"><b>${esc(title)}</b><p>${esc(why)}</p></div>
+    ${failed && j.error ? `<div class="tj-raw"><span class="muted">Asl xato matni (Fish Audio / server):</span><code>${esc(j.error)}</code></div>` : ''}
+    <div class="tj-grid">
+      ${row('Mijoz', `<a href="#" data-open-user="${Number(j.userId)}">${esc(j.name || String(j.userId))}</a>${j.username ? ` <span class="muted">@${esc(j.username)}</span>` : ''}`)}
+      ${row('Qayerdan', esc((TT_SRC[j.source] || [j.source])[0]))}
+      ${row('Ovoz', `${esc(j.voice || '-')} <span class="muted">· ${esc(j.voiceId || '')}</span>`)}
+      ${row('Model · format · tezlik', `${esc(j.model || '-')} · ${esc(String(j.format || 'mp3').toUpperCase())} · ${esc(String(j.speed))}x`)}
+      ${row('Belgilar', `${fmt(j.chars)}${j.freeChars ? ` <span class="muted">(${fmt(j.freeChars)} bepul)</span>` : ''}`)}
+      ${row('Narx', j.cost ? `${fmt(j.cost)} so'm${failed ? ' <span class="ok">· qaytarilgan</span>' : ''}` : '<span class="ok">bepul</span>')}
+      ${row('Boshlandi', esc(dt(j.created)))}
+      ${row(failed ? 'Xato vaqti' : 'Tugadi', j.done ? `${esc(dt(j.done))}${secs ? ` <span class="muted">(${secs >= 60 ? `${Math.floor(secs / 60)} daq ${secs % 60} s` : `${secs} s`})</span>` : ''}` : '-')}
+      ${j.status === 'ok' && j.duration ? row('Ovoz uzunligi', `${Math.floor(j.duration / 60)}:${String(Math.round(j.duration % 60)).padStart(2, '0')}`) : ''}
+    </div>
+    <div class="tj-text"><span class="muted">Matn (${fmt(j.chars)} belgi):</span><div>${esc(j.text)}</div></div>
+    <div class="dlg-act" style="margin-top:14px;display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn" data-pm-close>Yopish</button></div>`;
+  $('#pmodal').hidden = false;
+}
+
 // ---------- analytics: text -> voice (what was generated, how customers got there in the Mini App and in the bot) ----------
 function ttsAnCard(tt, S) {
   if (!tt) return '';
@@ -1772,10 +1816,11 @@ async function ttsPage(el, data) {
           <td class="tt-txt" title="${esc(r.text)}">${esc(r.text)}</td><td class="num tnum">${fmt(r.chars)}</td>
           <td class="num tnum">${Number(r.cost_uzs) ? `${fmt(r.cost_uzs)} so'm` : '<span class="ok">bepul</span>'}</td>
           <td>${esc(r.voice_name || '-')} <span class="tag ${src[1]}">${esc(src[0])}</span></td>
-          <td>${r.status === 'ok' ? '<span class="tag ok">tayyor</span>' : r.status === 'failed' ? `<span class="tag bad" title="${esc(r.error || '')}">xato</span>` : '<span class="tag warn">jarayonda</span>'}</td>
+          <td><button type="button" class="tag-btn" data-ttjob="${Number(r.id)}" title="Batafsil">${r.status === 'ok' ? '<span class="tag ok">tayyor</span>' : r.status === 'failed' ? `<span class="tag bad">xato ${ic('alert')}</span>` : '<span class="tag warn">jarayonda</span>'}</button></td>
           <td class="muted" title="${esc(dt(r.created_at))}">${ago(r.created_at)}</td></tr>`; }).join('')}
       </tbody></table></div></div>` : emptyState("Hali ovoz yaratilmagan", "Mijozlar matn yuborganda shu yerda ko'rinadi")}
     </div>`;
+  el.querySelectorAll('[data-ttjob]').forEach((b) => b.addEventListener('click', () => ttJobDialog(Number(b.dataset.ttjob)).catch((e2) => toast(e2.message, true))));
   const redraw = (x) => ttsPage(el, x);
   const save = async (voices, msg) => { const r = await act(() => api(`/tts/voices?days=${ttsSt.days}`, { voices }), msg); redraw(r || d); return r; };
   const list = () => vs.map((v) => ({ ...v }));

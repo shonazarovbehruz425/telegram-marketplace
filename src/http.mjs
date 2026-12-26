@@ -228,7 +228,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       return jsonZ(req, res, 200, {
         on: tts.enabled(),
         voices: c.voices.map((v) => ({ id: v.id, name: v.name || '', lang: v.lang || '', sample: /^https:\/\//i.test(v.sample || '') ? v.sample : '', cover: /^https:\/\//i.test(v.cover || '') ? v.cover : '', default: !!v.default })),
-        voice: pf.voice?.id || null, speed: pf.speed, speeds: tts.SPEEDS, format: pf.format, formats: tts.FORMATS, quote, balance,
+        voice: pf.voice?.id || null, speed: c.speedOk ? pf.speed : 1, speeds: c.speedOk ? tts.SPEEDS : [], speedOk: c.speedOk, format: pf.format, formats: tts.FORMATS, quote, balance,
         history: hist.map((j) => ttsItem(j, user.id)),
       });
     }
