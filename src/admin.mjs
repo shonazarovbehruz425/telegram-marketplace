@@ -526,6 +526,40 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (old) { delete all[voiceId]; await db.setSetting('tts_samples', JSON.stringify(all)); if (old.key) await core.storage.remove(old.key); }
     if (core.tts.voices().some((v) => v.id === voiceId && /\/tts-sample\//.test(v.sample || ''))) await setVoiceSample(voiceId, '');
   }
+  // ---- a voice's logo (cover) uploaded here: voices added by ID come without Fish's picture ----
+  // same design as the samples: settings tts_covers = { voiceId: { key, ext, size, v } }, 'preview' kind, public /tts-cover/<id>.<ext>?v=
+  const COVER_MAX = 2 * 1048576;
+  const coversAll = () => { try { return JSON.parse(db.getSetting('tts_covers') || '{}') || {}; } catch { return {}; } };
+  // the picture's kind from its first bytes (an SVG or HTML renamed to .png never gets an image/* type from this server)
+  function imageKind(b) {
+    if (b.length < 12) return null;
+    if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+    if (b.toString('latin1', 0, 8) === '\x89PNG\r\n\x1a\n') return 'png';
+    if (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+    return null;
+  }
+  async function setVoiceCover(voiceId, cover) {
+    const vs = core.tts.voices().map((v) => (v.id === voiceId ? { ...v, cover } : v));
+    await db.setSetting('tts_voices', JSON.stringify(vs));
+  }
+  async function storeCover(voiceId, buf, ext) {
+    const base = core.httpsUrl();
+    if (!base) return { status: 400, error: "PUBLIC_URL (https) sozlanmagan - logo havolasi bo'lmaydi" };
+    const all = coversAll(); const old = all[voiceId];
+    const key = core.storage.newKey('preview', `cover-${voiceId}.${ext}`);
+    await core.storage.putStream(key, Readable.from([buf]), buf.length);
+    const v = Date.now();
+    all[voiceId] = { key, ext, size: buf.length, v };
+    await db.setSetting('tts_covers', JSON.stringify(all));
+    await setVoiceCover(voiceId, `${base}/tts-cover/${voiceId}.${ext}?v=${v}`);
+    if (old?.key && old.key !== key) await core.storage.remove(old.key);
+    return { ok: true };
+  }
+  async function dropCover(voiceId) {
+    const all = coversAll(); const old = all[voiceId];
+    if (old) { delete all[voiceId]; await db.setSetting('tts_covers', JSON.stringify(all)); if (old.key) await core.storage.remove(old.key); }
+    if (core.tts.voices().some((v) => v.id === voiceId && /\/tts-cover\//.test(v.cover || ''))) await setVoiceCover(voiceId, '');
+  }
   async function ttsOverview(days) {
     const d = [1, 7, 30].includes(Number(days)) ? Number(days) : 7;
     const config = core.tts.config();
@@ -1031,6 +1065,7 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (r.error) return json(res, 400, r);
       await db.setSetting('tts_voices', JSON.stringify(r.voices));
       for (const id of Object.keys(samplesAll())) if (!r.voices.some((v) => v.id === id)) await dropSample(id);   // a removed voice: its stored sample goes too
+      for (const id of Object.keys(coversAll())) if (!r.voices.some((v) => v.id === id)) await dropCover(id);   // ...and its uploaded logo
       return json(res, 200, await ttsOverview(url.searchParams.get('days')));
     }
     if (route === 'GET /tts/search') {
@@ -1070,6 +1105,22 @@ export function createAdmin({ db, core, tg, env, root }) {
         finally { ttsTesting = false; }
         out = await storeSample(voiceId, gen.audio, 'mp3');
       }
+      if (out.error) return json(res, out.status || 400, { error: out.error });
+      return json(res, 200, await ttsOverview(url.searchParams.get('days')));
+    }
+    // ---- one voice's logo: an uploaded JPG / PNG / WEBP (up to 2 MB), or removed ----
+    m = /^(POST|PUT) \/tts\/voices\/([A-Za-z0-9_-]{8,64})\/cover(\/clear)?$/.exec(route);
+    if (m && (m[1] === 'PUT') !== Boolean(m[3])) {   // PUT = upload, POST …/clear = remove
+      const voiceId = m[2];
+      if (!core.tts.voices().some((v) => v.id === voiceId)) return json(res, 404, { error: 'Ovoz ro\'yxatda topilmadi' });
+      if (m[3]) { await dropCover(voiceId); return json(res, 200, await ttsOverview(url.searchParams.get('days'))); }
+      const size = Number(req.headers['content-length']);
+      if (!(size > 0) || size > COVER_MAX) return json(res, 413, { error: 'Rasm 2 MB gacha bo\'lsin' });
+      const chunks = []; let n = 0;
+      for await (const c of req) { n += c.length; if (n > COVER_MAX) return json(res, 413, { error: 'Rasm juda katta' }); chunks.push(c); }
+      const buf = Buffer.concat(chunks); const ext = imageKind(buf);
+      if (!ext) return json(res, 400, { error: 'Rasm JPG, PNG yoki WEBP bo\'lsin' });
+      const out = await storeCover(voiceId, buf, ext);
       if (out.error) return json(res, out.status || 400, { error: out.error });
       return json(res, 200, await ttsOverview(url.searchParams.get('days')));
     }

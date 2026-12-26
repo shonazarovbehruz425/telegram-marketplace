@@ -231,6 +231,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         on: tts.enabled(),
         voices: c.voices.map((v) => ({ id: v.id, name: v.name || '', lang: v.lang || '', sample: /^https:\/\//i.test(v.sample || '') ? v.sample : '', cover: /^https:\/\//i.test(v.cover || '') ? v.cover : '', default: !!v.default })),
         tags: tagCatalog(row.lang || 'uz'),   // [emotion] cues for the composer, in the customer's language
+        vlang: pf.vlang, vlangs: tts.voiceLangs(),   // voices of one language at a time (no "all"), default English
         voice: pf.voice?.id || null, speed: c.speedOk ? pf.speed : 1, speeds: c.speedOk ? tts.SPEEDS : [], speedOk: c.speedOk, format: pf.format, formats: tts.FORMATS, quote, balance,
         history: hist.map((j) => ttsItem(j, user.id)),
       });
@@ -251,7 +252,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       let sent = false;
       try { sent = !!(await core.tts.sendToChat(user.id, r, { caption: t.tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration, r.format) })); }
       catch (e) { console.error('[tts send]', r.job.id, e.message); }
-      await db.setTtsPrefs(user.id, { voice: r.voice.id, speed: Number(r.job.speed) || null, format: r.format }).catch(() => {});   // the choice is kept for the next visit (and for the bot)
+      await db.setTtsPrefs(user.id, { voice: r.voice.id, speed: Number(r.job.speed) || null, format: r.format, vlang: core.tts.vLangOf(r.voice) }).catch(() => {});   // the choice is kept for the next visit (and for the bot)
       return json(res, 200, {
         ok: true, sent,
         job: { id: r.job.id, chars: r.job.chars, cost: r.cost, freeChars: r.freeChars, duration: Number(r.job.duration) || 0, voice: r.voice.name || '', speed: Number(r.job.speed) || 1, format: r.format,
@@ -264,10 +265,17 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       const speed = body.speed === undefined || body.speed === null ? null : Number(body.speed);
       const format = body.format === undefined || body.format === null ? null : String(body.format);
       if (format !== null && !core.tts.FORMATS.includes(format)) return json(res, 400, { error: 'format', code: 'format' });
+      if (body.vlang !== undefined && body.vlang !== null) {   // the voice language: the voice follows when it is not in it
+        const pf = await core.tts.setVLang(user.id, String(body.vlang));
+        if (!pf) return json(res, 400, { error: 'vlang', code: 'vlang' });
+        return json(res, 200, { ok: true, vlang: pf.vlang, voice: pf.voice?.id || null, speed: pf.speed, format: pf.format });
+      }
       if (voice !== null && !core.tts.voices().some((v) => v.id === voice)) return json(res, 400, { error: t.e_tts_voice, code: 'no_voice' });
       if (speed !== null && !core.tts.SPEEDS.includes(speed)) return json(res, 400, { error: 'speed', code: 'speed' });
       if (voice === null && speed === null && format === null) return json(res, 400, { error: 'empty', code: 'empty' });
-      await db.setTtsPrefs(user.id, { voice, speed, format });
+      // a chosen voice brings its language along: the list the customer sees always contains their voice
+      const vlang = voice !== null ? core.tts.vLangOf(core.tts.voices().find((v) => v.id === voice)) : null;
+      await db.setTtsPrefs(user.id, { voice, speed, format, vlang });
       const pf = await core.tts.prefs(user.id);
       return json(res, 200, { ok: true, voice: pf.voice?.id || null, speed: pf.speed, format: pf.format });
     }
@@ -450,14 +458,16 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       }
 
       // a voice sample stored by the admin (Ovoz -> Namuna): public (the bot hands the link to Telegram), cached in memory, byte ranges for iOS
-      m = /^\/tts-sample\/([A-Za-z0-9_-]{8,64})\.(mp3|m4a|ogg|wav)$/.exec(url.pathname);
+      // (and a voice's logo uploaded by the admin: /tts-cover/<id>.<jpg|png|webp>, same storage, same rules)
+      m = /^\/(tts-sample|tts-cover)\/([A-Za-z0-9_-]{8,64})\.(mp3|m4a|ogg|wav|jpg|png|webp)$/.exec(url.pathname);
       if (m && (req.method === 'GET' || req.method === 'HEAD')) {
-        let all = {}; try { all = JSON.parse(db.getSetting('tts_samples') || '{}') || {}; } catch {}
+        m = [m[0], m[2], m[3], m[1]];   // -> [, id, ext, kind]
+        let all = {}; try { all = JSON.parse(db.getSetting(m[3] === 'tts-cover' ? 'tts_covers' : 'tts_samples') || '{}') || {}; } catch {}
         const meta = all[m[1]];
         if (!meta || meta.ext !== m[2]) return res.writeHead(404, { 'Cache-Control': 'no-store' }).end('Not found');
         let buf = sampleMem.get(meta.key);
         if (!buf) { buf = await core.storage.getBuffer(meta.key).catch(() => null); if (!buf) return res.writeHead(404).end('Not found'); sampleMem.set(meta.key, buf); if (sampleMem.size > 40) sampleMem.delete(sampleMem.keys().next().value); }
-        const type = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav' }[meta.ext];
+        const type = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[meta.ext];
         const size = buf.length; let start = 0, end = size - 1, status = 200;
         const h = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };
         const rg = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');

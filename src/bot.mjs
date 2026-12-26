@@ -498,7 +498,10 @@ export function createBot({ db, tg, core, env }) {
   // voice ids are 32 hex chars: a button holds its list index plus a short id prefix (a list edited by the admin meanwhile is detected)
   const vKey = (v) => String(v.id).replace(/[^\w-]/g, '').slice(0, 8);
   const voiceAt = (i, key) => { const vs = core.tts.voices(); return vs[Number(i)] && vKey(vs[Number(i)]) === key ? vs[Number(i)] : vs.find((x) => vKey(x) === key) || null; };
-  const voicePage = (v) => Math.floor(Math.max(0, core.tts.voices().findIndex((x) => x.id === v?.id)) / TTS_PAGE);
+  // the customer sees the voices of ONE language (owner: no "all", English by default). Buttons still carry the GLOBAL index into
+  // core.tts.voices() (voiceAt), so a filtered page, a sample message and the buttons under a file all resolve the same way.
+  const vlName = (t, code) => `${flagOf(code)} ${t.tts_vlang_name(code)}`;
+  const voicePage = (v, lang) => Math.floor(Math.max(0, core.tts.voicesIn(lang).findIndex((x) => x.id === v?.id)) / TTS_PAGE);
   const ttsAppRow = (t) => { const base = core.httpsUrl(); return base ? [[{ text: t.btn_tts_app, web_app: { url: `${base}/?tts=1` } }]] : []; };
   const balanceOf = async (uid) => Number((await db.getUser(uid))?.balance_uzs) || 0;
   const replyTo = (id) => (id ? { reply_parameters: { message_id: id, allow_sending_without_reply: true } } : {});
@@ -522,25 +525,39 @@ export function createBot({ db, tg, core, env }) {
     const [pf, q, bal] = await Promise.all([core.tts.prefs(userId), core.tts.quote(userId, 0), balanceOf(userId)]);
     const name = pf.voice?.name || '-';
     const rows = [
-      [{ text: t.btn_tts_voice(name), callback_data: `tv:${voicePage(pf.voice)}` }],
+      ...(core.tts.voiceLangs().length ? [[{ text: t.btn_tts_vlang(vlName(t, pf.vlang)), callback_data: 'tl', style: 'success' }]] : []),
+      [{ text: t.btn_tts_voice(name), callback_data: `tv:${voicePage(pf.voice, pf.vlang)}` }],
       [...(c.speedOk ? [{ text: t.btn_tts_speed(pf.speed), callback_data: 'tsp' }] : []), { text: t.btn_tts_format(pf.format), callback_data: 'tfm' }],
       [{ text: t.btn_tts_emo, callback_data: 'tem:0' }],
       ...ttsAppRow(t),
       backRow('home', t),
     ];
-    return { text: t.tts_home(name, pf.speed, pf.format, q.freeLeft, c.price, c.max, bal), markup: { inline_keyboard: rows } };
+    return { text: t.tts_home(name, pf.speed, pf.format, q.freeLeft, c.price, c.max, bal, vlName(t, pf.vlang)), markup: { inline_keyboard: rows } };
+  }
+
+  // "🌐 Til": one button per language that has voices (with its count); the current one is green ✓
+  async function ttsLangView(userId) {
+    const t = await tOf(userId);
+    const cur = (await core.tts.prefs(userId)).vlang;
+    const rows = core.tts.voiceLangs().map(({ code, count }) => [{
+      text: `${t.btn_tts_vlang_pick(vlName(t, code), count)}${code === cur ? ' ✓' : ''}`, callback_data: `tls:${code}`, ...(code === cur ? { style: 'success' } : {}),
+    }]);
+    rows.push(backRow('tt', t));
+    return { text: t.tts_vlang_head(vlName(t, cur)), markup: { inline_keyboard: rows } };
   }
 
   async function ttsVoicesView(userId, page) {
     const t = await tOf(userId);
-    const vs = core.tts.voices();
-    const cur = (await core.tts.prefs(userId)).voice?.id;
+    const pf = await core.tts.prefs(userId);
+    const vs = core.tts.voicesIn(pf.vlang);
+    const gi = new Map(core.tts.voices().map((v, i) => [v.id, i]));   // global index for the buttons
+    const cur = pf.voice?.id;
     const pages = Math.max(1, Math.ceil(vs.length / TTS_PAGE));
     page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
     // [name -> choose] [▶ -> listen to its sample first]: a voice is picked by ear, not by its name
-    const rows = vs.slice(page * TTS_PAGE, (page + 1) * TTS_PAGE).map((v, i) => [{
-      text: `${flagOf(v.lang)} ${v.name || vKey(v)}${v.id === cur ? ' ✓' : ''}`, callback_data: `tvs:${page * TTS_PAGE + i}:${vKey(v)}`, ...(v.id === cur ? { style: 'success' } : {}),
-    }, ...(/^https:\/\//i.test(v.sample || '') ? [{ text: '▶️', callback_data: `tvp:${page * TTS_PAGE + i}:${vKey(v)}` }] : [])]);
+    const rows = vs.slice(page * TTS_PAGE, (page + 1) * TTS_PAGE).map((v) => [{
+      text: `${flagOf(v.lang)} ${v.name || vKey(v)}${v.id === cur ? ' ✓' : ''}`, callback_data: `tvs:${gi.get(v.id)}:${vKey(v)}`, ...(v.id === cur ? { style: 'success' } : {}),
+    }, ...(/^https:\/\//i.test(v.sample || '') ? [{ text: '▶️', callback_data: `tvp:${gi.get(v.id)}:${vKey(v)}` }] : [])]);
     if (pages > 1) {
       const nav = [];
       if (page > 0) nav.push({ text: '⬅️', callback_data: `tv:${page - 1}`, style: 'danger' });
@@ -549,7 +566,7 @@ export function createBot({ db, tg, core, env }) {
       rows.push(nav);
     }
     rows.push(backRow('tt', t));
-    return { text: t.tts_voices_head(page, pages, vs.length) + (vs.some((v) => /^https:\/\//i.test(v.sample || '')) ? `\n${t.tts_voices_listen}` : ''), markup: { inline_keyboard: rows } };
+    return { text: t.tts_voices_head(page, pages, vs.length, vlName(t, pf.vlang)) + (vs.some((v) => /^https:\/\//i.test(v.sample || '')) ? `\n${t.tts_voices_listen}` : ''), markup: { inline_keyboard: rows } };
   }
 
   // ▶ next to a voice: its sample (from Fish Audio) as an audio message with "✅ choose this voice" under it. Sent by URL (Telegram
@@ -602,7 +619,9 @@ export function createBot({ db, tg, core, env }) {
   // the buttons under a generated file: again / up to 3 other voices / the other format / settings / Mini App
   function ttsResultMarkup(t, job, voice) {
     const vs = core.tts.voices();
-    const others = vs.map((v, i) => ({ v, i })).filter(({ v }) => v.id !== voice?.id).slice(0, 3);
+    // same language first (the customer listens in one language), then the rest; stable sort keeps the admin's order
+    const same = (v) => (voice && core.tts.vLangOf(v) === core.tts.vLangOf(voice) ? 1 : 0);
+    const others = vs.map((v, i) => ({ v, i })).filter(({ v }) => v.id !== voice?.id).sort((a, b) => same(b.v) - same(a.v)).slice(0, 3);
     const fmt2 = otherFormat(job.format);
     return { inline_keyboard: [
       [{ text: t.btn_tts_again, callback_data: `tra:${job.id}`, style: 'success' }, { text: t.btn_tts_as(fmt2), callback_data: `trf:${job.id}` }],
@@ -719,7 +738,7 @@ export function createBot({ db, tg, core, env }) {
       const v = voiceAt(i, key);
       if (!v) return answer(cb.id, t.tts_voice_gone, true);
       over.voiceId = v.id;
-      await db.setTtsPrefs(uid, { voice: v.id });
+      await db.setTtsPrefs(uid, { voice: v.id, vlang: core.tts.vLangOf(v) });   // the list then shows this voice's language
       await answer(cb.id, t.tts_voice_set(v.name || vKey(v)));
     } else if (kind === 'trf') {
       over.format = otherFormat(over.format);
@@ -1104,7 +1123,7 @@ export function createBot({ db, tg, core, env }) {
       if (!core.tts.enabled()) return answer(cb.id, t.e_tts_off, true);
       return onTtsAgain(cb, t, kind, arg);
     }
-    if (['tt', 'tv', 'tvs', 'tvp', 'tsp', 'tss', 'tfm', 'tem'].includes(kind)) {
+    if (['tt', 'tl', 'tls', 'tv', 'tvs', 'tvp', 'tsp', 'tss', 'tfm', 'tem'].includes(kind)) {
       if (!core.tts.enabled()) return answer(cb.id, t.e_tts_off, true);
       if (kind === 'tfm') {   // MP3 <-> WAV
         const f = otherFormat((await core.tts.prefs(uid)).format);
@@ -1113,6 +1132,13 @@ export function createBot({ db, tg, core, env }) {
         return editOrSend(cb, await ttsView(uid));
       }
       if (kind === 'tt') { await answer(cb.id); return editOrSend(cb, await ttsView(uid)); }
+      if (kind === 'tl') { await answer(cb.id); return editOrSend(cb, await ttsLangView(uid)); }
+      if (kind === 'tls') {   // tls:<en|uz|ru|other>; the voice follows when it is not in that language (core.tts.setVLang)
+        const p = await core.tts.setVLang(uid, arg);
+        if (!p) { await answer(cb.id); return editOrSend(cb, await ttsLangView(uid)); }   // a language the admin emptied meanwhile
+        await answer(cb.id, t.tts_vlang_set(vlName(t, p.vlang)));
+        return editOrSend(cb, await ttsView(uid));
+      }
       if (kind === 'tem') { await answer(cb.id); return editOrSend(cb, await ttsEmoView(uid, arg)); }
       if (kind === 'tv') { await answer(cb.id); return editOrSend(cb, await ttsVoicesView(uid, Number(arg) || 0)); }
       if (kind === 'tsp') { await answer(cb.id); return editOrSend(cb, await ttsSpeedView(uid)); }
@@ -1130,7 +1156,7 @@ export function createBot({ db, tg, core, env }) {
         const [i, key] = arg.split(':');
         const v = voiceAt(i, key);
         if (!v) { await answer(cb.id, t.tts_voice_gone, true); return editOrSend(cb, await ttsVoicesView(uid, 0)); }
-        await db.setTtsPrefs(uid, { voice: v.id });
+        await db.setTtsPrefs(uid, { voice: v.id, vlang: core.tts.vLangOf(v) });   // chosen under a sample: its language becomes the shown one
         await answer(cb.id, t.tts_voice_set(v.name || vKey(v)));
         return editOrSend(cb, await ttsView(uid));
       }

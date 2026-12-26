@@ -341,6 +341,7 @@ CREATE INDEX IF NOT EXISTS tts_jobs_created_idx ON tts_jobs (created_at);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_voice TEXT;                      -- the customer's chosen voice (Fish Audio model id)
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_speed REAL NOT NULL DEFAULT 1;   -- 0.75 .. 1.5
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_format TEXT;                     -- 'mp3' (default) | 'wav': the file the customer gets
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_vlang TEXT;                      -- voice language shown: uz | en | ru | other (default en)
 ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3';
 
 -- automatic broadcasts (admin panel -> "Avto xabarlar"; timing rules in src/schedule.mjs, Tashkent time). media = { kind, key, filename, size, fileId }

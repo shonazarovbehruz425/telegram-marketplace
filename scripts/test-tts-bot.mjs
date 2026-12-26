@@ -129,8 +129,11 @@ assert.ok(!commandsOf().includes('voice'), '/voice is not in the command list wh
 ok('switched off: a plain text gets the /catalog hint, no file, no /voice command, old buttons answer "off"');
 
 // ---------- switch on: 10 voices (32-hex ids, like Fish Audio), 20 free chars a day, 1000 so'm / 1000 chars, at most 200 chars ----------
+// The admin's default "Ovoz 1" is English: a customer without a saved choice gets an English voice (owner's default language), so
+// "Ovoz 1" stays everybody's starting voice here. Languages: en = Ovoz 1, 5, 9 · ru = 2, 6, 10 · uz = 3, 7 · other (xx) = 4, 8.
+// The "admin default in another language -> still English" case has its own block below ("🌐 voice language").
 const hex = (i) => i.toString(16).padStart(2, '0').repeat(16);
-const VOICES = Array.from({ length: 10 }, (_, i) => ({ id: hex(i + 1), name: `Ovoz ${i + 1}`, lang: ['uz', 'ru', 'en', 'xx'][i % 4], ...(i === 0 ? { default: true } : {}) }));
+const VOICES = Array.from({ length: 10 }, (_, i) => ({ id: hex(i + 1), name: `Ovoz ${i + 1}`, lang: ['en', 'ru', 'uz', 'xx'][i % 4], ...(i === 0 ? { default: true } : {}) }));
 await db.setSetting('tts_on', '1');
 await db.setSetting('tts_voices', JSON.stringify(VOICES));
 await db.setSetting('tts_free_daily', '20'); await db.setSetting('tts_price', '1000'); await db.setSetting('tts_max', '200');
@@ -167,8 +170,9 @@ assert.equal((await db.ttsGet(job1.id)).file_id, a1.ret.audio.file_id, 'the Tele
 const rk = a1.params.reply_markup.inline_keyboard;
 assert.deepEqual(rk[0].map((b) => b.callback_data), [`tra:${job1.id}`, `trf:${job1.id}`]);
 assert.deepEqual(rk[0].map((b) => b.text), [tu.btn_tts_again, tu.btn_tts_as('wav')]);
-assert.deepEqual(rk[1].map((b) => b.callback_data), [2, 3, 4].map((i) => `trv:${job1.id}:${i - 1}:${hex(i).slice(0, 8)}`), 'three OTHER voices');
-assert.deepEqual(rk[1].map((b) => b.text), [2, 3, 4].map((i) => tu.btn_tts_other(`Ovoz ${i}`)));
+// three OTHER voices, the same language (English: Ovoz 5, 9) first, then the admin's order (Ovoz 2); global indexes in the data
+assert.deepEqual(rk[1].map((b) => b.callback_data), [5, 9, 2].map((i) => `trv:${job1.id}:${i - 1}:${hex(i).slice(0, 8)}`), 'three OTHER voices, same language first');
+assert.deepEqual(rk[1].map((b) => b.text), [5, 9, 2].map((i) => tu.btn_tts_other(`Ovoz ${i}`)));
 assert.equal(rk[2][0].callback_data, 'tt'); assert.equal(rk[2][0].text, tu.btn_tts_settings);
 assert.equal(rk[2][1].web_app?.url, 'https://shop.example.test/?tts=1', 'Mini App voice screen button');
 for (const b of btns(a1)) if (b.callback_data) assert.ok(Buffer.byteLength(b.callback_data) < 64, `callback_data too long: ${b.callback_data}`);
@@ -347,6 +351,7 @@ clear();
 await cbq(dave, trv.callback_data, fileMsg(fD));
 assert.ok(alerts().includes(tu.tts_voice_set('Ovoz 2')));
 assert.equal((await db.getTtsPrefs(5005)).tts_voice, hex(2), 'saved as the customer\'s voice');
+assert.equal((await db.getTtsPrefs(5005)).tts_vlang, 'ru', '...and its language becomes the shown one (the list keeps the ✓ voice)');
 const qD = lastOf('sendMessage', 5005);
 assert.equal(qD.params.text, tu.tts_quote(8, 4, 4, 1000, 1000, 'Ovoz 2', 1, 'mp3'));
 clear();
@@ -410,7 +415,9 @@ clear();
 await cbq(alice, 'tt', { message_id: 90, chat: { id: 1001 }, text: 'home' });
 let scr = lastOf('editMessageText', 1001);
 const balNow = await bal(1001);
-assert.equal(scr.params.text, tu.tts_home('Ovoz 1', 1, 'mp3', 0, 1000, 200, balNow));
+assert.equal(scr.params.text, tu.tts_home('Ovoz 1', 1, 'mp3', 0, 1000, 200, balNow, '🇬🇧 English'));
+assert.ok(scr.params.text.includes('🌐 Til: <b>🇬🇧 English</b>'), 'the language line');
+assert.deepEqual(scr.params.reply_markup.inline_keyboard[0], [{ text: tu.btn_tts_vlang('🇬🇧 English'), callback_data: 'tl', style: 'success' }], 'first row: the green language button');
 assert.match(scr.params.text, /Matndan ovoz generatsiya qilish/); assert.match(scr.params.text, /MP3 fayl/);
 assert.ok(btns(scr).some((b) => b.callback_data === 'tv:0') && btns(scr).some((b) => b.callback_data === 'tsp'));
 assert.ok(btns(scr).some((b) => b.callback_data === 'tfm' && b.text === tu.btn_tts_format('mp3')), 'format toggle');
@@ -434,20 +441,27 @@ clear();
 await cbq(alice, 'tv:0', { message_id: 90, chat: { id: 1001 }, text: 'tts' });
 scr = lastOf('editMessageText', 1001);
 const vb = btns(scr).filter((b) => /^tvs:/.test(b.callback_data));
-assert.equal(vb.length, 8, '8 voices per page');
-assert.match(vb[0].text, /^🇺🇿 Ovoz 1 ✓$/); assert.match(vb[1].text, /^🇷🇺 Ovoz 2$/); assert.match(vb[3].text, /^🌐 Ovoz 4$/);
-assert.ok(btns(scr).some((b) => b.callback_data === 'tv:1') && btns(scr).some((b) => b.text === '1/2'));
+// only the shown language (English, the default): Ovoz 1, 5, 9 - the buttons keep their GLOBAL index
+assert.deepEqual(vb.map((b) => b.text), ['🇬🇧 Ovoz 1 ✓', '🇬🇧 Ovoz 5', '🇬🇧 Ovoz 9'], 'only English voices');
+assert.deepEqual(vb.map((b) => b.callback_data), [1, 5, 9].map((i) => `tvs:${i - 1}:${hex(i).slice(0, 8)}`));
+assert.ok(!btns(scr).some((b) => b.text === '1/2'), 'one page');
+assert.equal(scr.params.text, tu.tts_voices_head(0, 1, 3, '🇬🇧 English'));
+// switch to Russian: the voice follows (Ovoz 2, the first Russian voice)
 clear();
-await cbq(alice, 'tv:1', { message_id: 90, chat: { id: 1001 }, text: 'voices' });
-scr = lastOf('editMessageText', 1001);
-const vb2 = btns(scr).filter((b) => /^tvs:/.test(b.callback_data));
-assert.equal(vb2.length, 2);
+await cbq(alice, 'tls:ru', { message_id: 90, chat: { id: 1001 }, text: 'langs' });
+assert.ok(alerts().includes(tu.tts_vlang_set('🇷🇺 Русский')));
+assert.equal((await db.getTtsPrefs(1001)).tts_voice, hex(2));
 clear();
-await cbq(alice, vb2[1].callback_data, { message_id: 90, chat: { id: 1001 }, text: 'voices' });   // Ovoz 10
+await cbq(alice, 'tv:0', { message_id: 90, chat: { id: 1001 }, text: 'tts' });
+const vb2 = btns(lastOf('editMessageText', 1001)).filter((b) => /^tvs:/.test(b.callback_data));
+assert.deepEqual(vb2.map((b) => b.text), ['🇷🇺 Ovoz 2 ✓', '🇷🇺 Ovoz 6', '🇷🇺 Ovoz 10']);
+clear();
+await cbq(alice, vb2[2].callback_data, { message_id: 90, chat: { id: 1001 }, text: 'voices' });   // Ovoz 10
+assert.equal(vb2[2].callback_data, `tvs:9:${hex(10).slice(0, 8)}`);
 assert.equal((await db.getTtsPrefs(1001)).tts_voice, hex(10));
 assert.ok(alerts().includes(tu.tts_voice_set('Ovoz 10')));
 assert.match(lastOf('editMessageText', 1001).params.text, /Ovoz 10/);
-assert.ok(btns(lastOf('editMessageText', 1001)).some((b) => b.callback_data === 'tv:1'), 'the voice button opens the page of the current voice');
+assert.ok(btns(lastOf('editMessageText', 1001)).some((b) => b.callback_data === 'tv:0'), 'the voice button opens the page of the current voice (within its language)');
 clear();
 await cbq(alice, 'tsp', { message_id: 90, chat: { id: 1001 }, text: 'tts' });
 scr = lastOf('editMessageText', 1001);
@@ -479,7 +493,7 @@ await cbq(alice, 'tt', { message_id: 91, chat: { id: 1001 }, text: 'x' });
 assert.match(lastOf('editMessageText', 1001).params.text, /Bugun bepul: <b>cheksiz/);
 await db.setAdmin(1001, false);
 await db.setTtsPrefs(1001, { format: 'mp3' });
-ok('voice picker (8 per page, ✓, flags) + speed picker + format save the preferences; a WAV choice is sent as a document');
+ok('voice picker (the shown language only, ✓, flags, global indexes) + speed picker + format save the preferences; a WAV choice is sent as a document');
 
 // ---------- sendAudio refused -> the same bytes as a document ----------
 tg.fail = { sendAudio: 400 };
@@ -612,9 +626,108 @@ ok('/voice opens the screen; English customers get English texts');
   ok('cues: a cue-only text is empty, cues are sent to Fish but not counted / billed, the caption shows "🎭 N"');
 }
 
+// ---------- 🌐 voice language: green first row, language screen with counts, switching (the voice follows), filtered list ----------
+{
+  const saved = db.getSetting('tts_voices');
+  // the admin's default ("Asosiy") is Uzbek, yet a new customer starts in English; mixed order so global != filtered indexes
+  const vid = (c, i) => `${c}${String(i).padStart(2, '0')}`.padEnd(32, '0');
+  const E = Array.from({ length: 10 }, (_, i) => ({ id: vid('e', i + 1), name: `E${i + 1}`, lang: 'en' }));
+  const LV = [{ id: vid('a', 1), name: 'U1', lang: 'uz', default: true }, { id: vid('b', 1), name: 'R1', lang: 'ru' }, ...E.slice(0, 5),
+    { id: vid('a', 2), name: 'U2', lang: 'uz' }, ...E.slice(5), { id: vid('c', 1), name: 'X1', lang: 'tr' }];
+  await db.setSetting('tts_voices', JSON.stringify(LV));
+  const gIx = (name) => LV.findIndex((v) => v.name === name);
+  const tvsOf = (name) => `tvs:${gIx(name)}:${LV[gIx(name)].id.slice(0, 8)}`;
+  const nora = U(9201, 'Nora'); const NM = { message_id: 95, chat: { id: 9201 }, text: 'tts' };
+  const screen = () => lastOf('editMessageText', 9201);
+  const vNames = (l) => btns(l).filter((b) => /^tvs:/.test(b.callback_data)).map((b) => b.text);
+  const pf = async () => db.getTtsPrefs(9201);
+  // the default: English (E1), not the admin's Uzbek "Asosiy"
+  assert.equal((await core.tts.prefs(9201)).voice.name, 'E1');
+  clear(); await cbq(nora, 'tt', NM);
+  let s0 = screen();
+  assert.equal(s0.params.text, tu.tts_home('E1', 1, 'mp3', 20, 1000, 200, 0, '🇬🇧 English'));
+  assert.deepEqual(s0.params.reply_markup.inline_keyboard[0], [{ text: tu.btn_tts_vlang('🇬🇧 English'), callback_data: 'tl', style: 'success' }], 'green language row on top');
+  assert.equal(tu.btn_tts_vlang('🇬🇧 English'), '🌐 Til: 🇬🇧 English');
+  assert.equal(s0.params.reply_markup.inline_keyboard[1][0].callback_data, 'tv:0');
+  clear(); const mN = await msg(nora, 'salom');
+  assert.equal(fish.calls.at(-1).reference_id, vid('e', 1), 'generated in the English default voice');
+  progressChecked(9201, tu, 'E1', 1, 'mp3', 5, mN);
+  // under the file: other voices of the same language first (E2-E4), although U1 / R1 come first in the admin's list
+  const fN = lastOf('sendAudio', 9201);
+  assert.deepEqual(btns(fN).filter((b) => /^trv:/.test(b.callback_data)).map((b) => b.text), ['E2', 'E3', 'E4'].map((x) => tu.btn_tts_other(x)));
+  assert.equal(btn(fN, /^trv:/).callback_data, `trv:${(await lastJob(9201)).id}:${gIx('E2')}:${vid('e', 2).slice(0, 8)}`, 'global index');
+  // the language screen: every language that has voices with its count, the current one green ✓, back to tt
+  clear(); await cbq(nora, 'tl', NM);
+  let L = screen();
+  assert.equal(L.params.text, tu.tts_vlang_head('🇬🇧 English'));
+  const kb = L.params.reply_markup.inline_keyboard;
+  assert.deepEqual(kb.map((r) => r.map((b) => b.callback_data)), [['tls:en'], ['tls:uz'], ['tls:ru'], ['tls:other'], ['tt']]);
+  assert.deepEqual(kb.slice(0, 4).map((r) => r[0].text), [`${tu.btn_tts_vlang_pick('🇬🇧 English', 10)} ✓`, tu.btn_tts_vlang_pick("🇺🇿 O'zbekcha", 2), tu.btn_tts_vlang_pick('🇷🇺 Русский', 1), tu.btn_tts_vlang_pick('🌐 Boshqa', 1)]);
+  assert.equal(kb[0][0].text, '🇬🇧 English · 10 ta ovoz ✓'); assert.equal(kb[1][0].text, "🇺🇿 O'zbekcha · 2 ta ovoz");
+  assert.deepEqual(kb.flat().map((b) => b.style || null), ['success', null, null, null, null], 'only the current language is green');
+  // the list: only English, 8 per page within the 10 English voices, global indexes, the language in the header
+  clear(); await cbq(nora, 'tv:0', NM);
+  L = screen();
+  assert.deepEqual(vNames(L), ['🇬🇧 E1 ✓', ...[2, 3, 4, 5, 6, 7, 8].map((i) => `🇬🇧 E${i}`)]);
+  assert.deepEqual(btns(L).filter((b) => /^tvs:/.test(b.callback_data)).map((b) => b.callback_data), [1, 2, 3, 4, 5, 6, 7, 8].map((i) => tvsOf(`E${i}`)));
+  assert.ok(btns(L).some((b) => b.callback_data === 'tv:1') && btns(L).some((b) => b.text === '1/2'));
+  assert.equal(L.params.text, tu.tts_voices_head(0, 2, 10, '🇬🇧 English')); assert.match(L.params.text, /🗣 <b>Ovozni tanlang<\/b> · 🇬🇧 English/);
+  clear(); await cbq(nora, 'tv:1', NM);
+  assert.deepEqual(vNames(screen()), ['🇬🇧 E9', '🇬🇧 E10']);
+  assert.ok(!btns(screen()).some((b) => /U\d|R1|X1/.test(b.text)), 'no voices of other languages');
+  clear(); await cbq(nora, tvsOf('E10'), NM);
+  assert.equal((await pf()).tts_voice, vid('e', 10));
+  assert.equal(screen().params.reply_markup.inline_keyboard[1][0].callback_data, 'tv:1', 'the voice button opens E10\'s page of the English list');
+  // switch to Uzbek: the voice follows to the language's default (U1); the screen and the list follow
+  clear(); await cbq(nora, 'tls:uz', NM);
+  assert.ok(alerts().includes(tu.tts_vlang_set("🇺🇿 O'zbekcha")));
+  assert.deepEqual([(await pf()).tts_vlang, (await pf()).tts_voice], ['uz', vid('a', 1)]);
+  s0 = screen();
+  assert.equal(s0.params.text, tu.tts_home('U1', 1, 'mp3', 15, 1000, 200, 0, "🇺🇿 O'zbekcha"));
+  assert.equal(s0.params.reply_markup.inline_keyboard[0][0].text, tu.btn_tts_vlang("🇺🇿 O'zbekcha"));
+  clear(); await cbq(nora, 'tv:0', NM);
+  assert.deepEqual(vNames(screen()), ['🇺🇿 U1 ✓', '🇺🇿 U2']); assert.equal(screen().params.text, tu.tts_voices_head(0, 1, 2, "🇺🇿 O'zbekcha"));
+  assert.equal(btns(screen()).find((b) => b.text === '🇺🇿 U2').callback_data, tvsOf('U2'), 'U2 keeps its global index (7)');
+  // a voice already in the language stays: U2 -> tls:uz keeps U2; another language -> its first voice (no default there)
+  await cbq(nora, tvsOf('U2'), NM);
+  await cbq(nora, 'tls:uz', NM); assert.equal((await pf()).tts_voice, vid('a', 2));
+  await cbq(nora, 'tls:ru', NM); assert.deepEqual([(await pf()).tts_vlang, (await pf()).tts_voice], ['ru', vid('b', 1)]);
+  await cbq(nora, 'tls:other', NM); assert.deepEqual([(await pf()).tts_vlang, (await pf()).tts_voice], ['other', vid('c', 1)]);
+  clear(); await cbq(nora, 'tv:0', NM); assert.deepEqual(vNames(screen()), ['🇹🇷 X1 ✓']);
+  await cbq(nora, 'tls:en', NM); assert.deepEqual([(await pf()).tts_vlang, (await pf()).tts_voice], ['en', vid('e', 1)], 'English again: its first voice');
+  // an unknown / junk language: nothing changes, the language screen again
+  clear(); await cbq(nora, 'tls:xx', NM);
+  assert.equal((await pf()).tts_vlang, 'en'); assert.equal(screen().params.text, tu.tts_vlang_head('🇬🇧 English'));
+  // English and Russian customers: their texts
+  clear(); await cbq(eve, 'tl', { message_id: 96, chat: { id: 3003 }, text: 'tts' });
+  let le = lastOf('editMessageText', 3003);
+  assert.equal(le.params.text, te.tts_vlang_head('🇬🇧 English'));
+  assert.deepEqual(btns(le).slice(0, 4).map((b) => b.text), ['🇬🇧 English · 10 voices ✓', "🇺🇿 O'zbekcha · 2 voices", '🇷🇺 Русский · 1 voice', '🌐 Other · 1 voice']);
+  clear(); await cbq(eve, 'tls:ru', { message_id: 96, chat: { id: 3003 }, text: 'tts' });
+  assert.ok(alerts().includes(te.tts_vlang_set('🇷🇺 Русский')));
+  le = lastOf('editMessageText', 3003);
+  assert.equal(le.params.reply_markup.inline_keyboard[0][0].text, '🌐 Language: 🇷🇺 Русский'); assert.match(le.params.text, /🌐 Language: <b>🇷🇺 Русский<\/b>/);
+  const olga = U(9202, 'Olga', 'ru'); const tR = tr('ru');
+  clear(); await cbq(olga, 'tl', { message_id: 97, chat: { id: 9202 }, text: 'tts' });
+  const lr = lastOf('editMessageText', 9202);
+  assert.equal(lr.params.text, tR.tts_vlang_head('🇬🇧 English')); assert.match(lr.params.text, /Язык голоса/);
+  assert.deepEqual(btns(lr).slice(0, 4).map((b) => b.text), ['🇬🇧 English · голосов: 10 ✓', "🇺🇿 O'zbekcha · голосов: 2", '🇷🇺 Русский · голосов: 1', '🌐 Другие · голосов: 1']);
+  clear(); await cbq(olga, 'tv:0', { message_id: 97, chat: { id: 9202 }, text: 'tts' });
+  assert.match(lastOf('editMessageText', 9202).params.text, /Выберите голос<\/b> · 🇬🇧 English/);
+  // a single language: the green row is still there and offers the one option
+  await db.setSetting('tts_voices', JSON.stringify(E.slice(0, 2)));
+  clear(); await cbq(nora, 'tt', NM);
+  assert.equal(screen().params.reply_markup.inline_keyboard[0][0].callback_data, 'tl');
+  clear(); await cbq(nora, 'tl', NM);
+  assert.deepEqual(screen().params.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['tls:en', 'tt']);
+  for (const mk of markups) for (const b of mk.inline_keyboard.flat()) if (b.callback_data) assert.ok(Buffer.byteLength(b.callback_data) < 64, b.callback_data);
+  await db.setSetting('tts_voices', saved);
+}
+ok('🌐 voice language: green "Til" row on top, English default (not the admin\'s Uzbek default), screen with counts + ✓, switching (voice follows / stays), list filtered + paginated with global indexes, same-language "other voices", uz/en/ru texts');
+
 // ---------- every callback_data the bot produced fits Telegram's 64-byte limit ----------
 const datas = markups.flatMap((mk) => mk.inline_keyboard.flat()).map((b) => b.callback_data).filter(Boolean);
-for (const p of ['tvs:', 'ty:', 'tc:', 'tra:', 'trf:', 'trv:']) assert.ok(datas.some((d) => d.startsWith(p)), `${p} seen`);
+for (const p of ['tvs:', 'tls:', 'ty:', 'tc:', 'tra:', 'trf:', 'trv:']) assert.ok(datas.some((d) => d.startsWith(p)), `${p} seen`);
 for (const d of datas) assert.ok(Buffer.byteLength(d) < 64, `callback_data too long: ${d}`);
 ok(`all ${datas.length} callback_data values are < 64 bytes`);
 
@@ -643,7 +756,7 @@ ok('blocked customers are ignored');
   const saved = db.getSetting('tts_voices');
   await db.setSetting('tts_voices', JSON.stringify([
     { id: 'aaaaaaaa11111111aaaaaaaa11111111', name: 'Samplo', lang: 'uz', default: true, sample: 'https://cdn.fish.example/a.mp3' },
-    { id: 'bbbbbbbb22222222bbbbbbbb22222222', name: 'Jim', lang: 'en' },
+    { id: 'bbbbbbbb22222222bbbbbbbb22222222', name: 'Jim', lang: 'uz' },   // same language: both are in the (only) list
   ]));
   const sam = U(9101, 'Sam');
   clear(); await cbq(sam, 'tv:0');

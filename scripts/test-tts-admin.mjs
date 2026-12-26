@@ -267,7 +267,8 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
   assert.equal(s.recent.length, 2);
   const [last, first] = s.recent;
   assert.equal(last.status, 'failed'); assert.equal(last.source, 'app'); assert.ok(last.error);
-  assert.equal(first.status, 'ok'); assert.equal(first.text, 'Salom dunyo'); assert.equal(Number(first.user_id), U); assert.equal(first.first_name, 'Dilnoza'); assert.equal(first.voice_name, 'Aziz');
+  assert.equal(first.status, 'ok'); assert.equal(first.text, 'Salom dunyo'); assert.equal(Number(first.user_id), U); assert.equal(first.first_name, 'Dilnoza'); assert.equal(first.voice_name, 'Anna', 'no saved choice -> the owner\'s default voice language (English) when one exists, not the "Asosiy" Uzbek voice');
+  assert.equal((await db.getTtsPrefs(U))?.tts_vlang ?? null, null, 'generating does not save a language for the customer');
   assert.equal(typeof Number(first.created_at), 'number'); assert.ok(Number(first.created_at) > 1.7e9, 'epoch seconds');
   ok('stats: generations / failures / characters / bytes / users + recent jobs with customer, text, voice, status, time');
 }
@@ -375,6 +376,77 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
   assert.match(js, /data-vsample="\$\{i\}"/); assert.match(js, /function ttSampleDialog\(v, redraw\)/); assert.match(js, /TT_SAMPLE_TXT = \{/);
 }
 ok('voice samples: made by Fish from a text / uploaded (MP3, M4A, OGG, WAV), public https link with ranges, replaced / cleared / dropped with the voice; admins only');
+
+// ---------- voice logos (covers) uploaded here: JPG / PNG / WEBP checked by bytes, 2 MB, served publicly, replaced / cleared / dropped ----------
+{
+  const V1 = 'c0c0c0c0d1d1d1d1e2e2e2e2f3f3f3f3', V2 = 'logo-voice-0002';
+  let r = await A('/tts/voices', { voices: [{ id: V1, name: 'Logo 1', lang: 'uz', default: true }, { id: V2, name: 'Logo 2', lang: 'en', cover: 'https://public-platform.r2.fish.audio/coverimage/y' }] });
+  assert.equal(r.status, 200);
+  const put = async (id, buf, h = { 'x-admin': '1' }) => { const x = await fetch(url + `/telegram-plugin/api/tts/voices/${id}/cover?days=30`, { method: 'PUT', headers: { cookie, ...h }, body: buf }); return { status: x.status, body: await x.json().catch(() => null) }; };
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(3000, 2)]);
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(2000, 3)]);
+  const webp = Buffer.alloc(1500, 4); webp.write('RIFF', 0, 'latin1'); webp.write('WEBP', 8, 'latin1');
+  const coverOf = async (id) => (await A('/tts')).body.config.voices.find((v) => v.id === id).cover;
+  // JPG -> public https link on this server, served with the image type
+  r = await put(V1, jpg);
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.stats.days, 30, 'answers with the overview like the sample routes');
+  let c1 = r.body.config.voices.find((v) => v.id === V1).cover;
+  assert.match(c1, new RegExp(`^https://shop\\.example\\.test/tts-cover/${V1}\\.jpg\\?v=\\d+$`));
+  assert.equal(core.tts.voices().find((v) => v.id === V1).cover, c1, 'customers see the same link');
+  let g = await fetch(url + new URL(c1).pathname + new URL(c1).search);
+  assert.equal(g.status, 200); assert.equal(g.headers.get('content-type'), 'image/jpeg'); assert.equal(g.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(Buffer.from(await g.arrayBuffer()).equals(jpg), true, 'the uploaded bytes');
+  const k1 = JSON.parse(db.getSetting('tts_covers'))[V1].key;
+  assert.equal(await core.storage.getBuffer(k1).then(() => true, () => false), true, 'stored');
+  // PNG replaces it: new link, old link 404, old file removed
+  r = await put(V1, png);
+  assert.equal(r.status, 200); const c2 = await coverOf(V1);
+  assert.match(c2, /\/tts-cover\/c0c0c0c0d1d1d1d1e2e2e2e2f3f3f3f3\.png\?v=/);
+  assert.equal((await fetch(url + new URL(c1).pathname)).status, 404, 'the old link no longer serves');
+  assert.equal(await core.storage.getBuffer(k1).then((b) => Boolean(b), () => false), false, 'the old file is removed');
+  g = await fetch(url + new URL(c2).pathname); assert.equal(g.headers.get('content-type'), 'image/png'); await g.arrayBuffer();
+  // WEBP on the second voice replaces Fish's picture
+  r = await put(V2, webp);
+  assert.equal(r.status, 200); const c3 = await coverOf(V2);
+  assert.match(c3, /\/tts-cover\/logo-voice-0002\.webp\?v=/);
+  g = await fetch(url + new URL(c3).pathname); assert.equal(g.headers.get('content-type'), 'image/webp'); await g.arrayBuffer();
+  // refused: not an image by its bytes (an SVG / HTML / audio renamed), too big, unknown voice, empty body
+  for (const bad of [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>'), Buffer.from('<html><script>x</script></html>'), Buffer.concat([Buffer.from('ID3'), Buffer.alloc(600)])]) {
+    r = await put(V1, bad); assert.equal(r.status, 400, 'not jpg/png/webp -> 400'); assert.match(r.body.error, /JPG, PNG yoki WEBP/);
+  }
+  r = await put(V1, Buffer.concat([jpg, Buffer.alloc(2 * 1048576)]));
+  assert.equal(r.status, 413, 'over 2 MB -> 413');
+  assert.equal(await coverOf(V1), c2, 'refused uploads change nothing');
+  assert.equal((await put('zzzzzzzzzzzzzzzz', jpg)).status, 404, 'only voices in the list');
+  // admins only + csrf
+  assert.equal((await put(V1, jpg, {})).status, 403, 'csrf header needed');
+  assert.equal((await fetch(url + `/telegram-plugin/api/tts/voices/${V1}/cover`, { method: 'PUT', headers: { 'x-admin': '1' }, body: jpg })).status, 401, 'no session -> 401');
+  assert.equal((await fetch(url + `/telegram-plugin/api/tts/voices/${V1}/cover/clear`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin': '1' }, body: '{}' })).status, 401);
+  assert.equal((await fetch(url + `/telegram-plugin/api/tts/voices/${V1}/cover/clear`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}' })).status, 403);
+  assert.equal(await coverOf(V1), c2, 'still there');
+  // the voice list saved again from the panel keeps the uploaded link (it is plain https)
+  r = await A('/tts/voices', { voices: (await A('/tts')).body.config.voices.map((v) => ({ ...v, name: v.name + '!' })) });
+  assert.equal(r.status, 200); assert.equal(r.body.config.voices.find((v) => v.id === V1).cover, c2);
+  // removing the second voice drops its logo
+  const k3 = JSON.parse(db.getSetting('tts_covers'))[V2].key;
+  r = await A('/tts/voices', { voices: r.body.config.voices.filter((v) => v.id === V1) });
+  assert.equal(r.status, 200); assert.equal(JSON.parse(db.getSetting('tts_covers'))[V2], undefined, 'removed voice -> logo dropped');
+  assert.equal((await fetch(url + `/tts-cover/${V2}.webp`)).status, 404);
+  assert.equal(await core.storage.getBuffer(k3).then((b) => Boolean(b), () => false), false, 'its file is removed');
+  // clear
+  r = await A(`/tts/voices/${V1}/cover/clear`, {});
+  assert.equal(r.status, 200); assert.equal(r.body.config.voices.find((v) => v.id === V1).cover, '');
+  assert.equal(JSON.parse(db.getSetting('tts_covers'))[V1], undefined);
+  assert.equal((await fetch(url + new URL(c2).pathname)).status, 404);
+  assert.equal((await fetch(url + `/tts-cover/${V1}.png`, { method: 'HEAD' })).status, 404);
+  // the panel: logo in the add-by-ID form + every card's cover opens the logo dialog
+  const js = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.match(js, /function ttCoverDialog\(v, redraw\)/); assert.match(js, /data-vcover="\$\{i\}"/);
+  assert.match(js, /\/tts\/voices\/\$\{encodeURIComponent\(v\.id\)\}\/cover`/); assert.match(js, /\/tts\/voices\/\$\{encodeURIComponent\(v\.id\)\}\/cover\/clear/);
+  const byid = js.slice(js.indexOf('<form class="tt-byid" id="ttById">'), js.indexOf('</form>', js.indexOf('<form class="tt-byid" id="ttById">')));
+  assert.match(byid, /type="file" name="logo"[^>]*accept="image\/jpeg,image\/png,image\/webp/);
+}
+ok('voice logos: JPG / PNG / WEBP by bytes (2 MB), public /tts-cover link with the image type, replaced (old file gone) / cleared / dropped with the voice; admins only + csrf; panel wired');
 
 // ---------- Analitika: the "🎙 Ovoz generatsiya" card ----------
 {

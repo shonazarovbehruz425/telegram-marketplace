@@ -890,3 +890,11 @@ select.btn{width:auto}
 .tt-smp-cur.none{color:var(--warn)}
 .tt-smp-box{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;margin-bottom:10px}.tt-smp-box b{font-size:13px}.tt-smp-box textarea{min-height:96px;font-size:13.5px;line-height:1.5}
 .tt-smp-box label.btn{justify-self:start}
+/* voice logo (Ovoz -> the cover on each card / "Logo (rasm)" in the add-by-ID form) */
+.tt-v>.tt-cvb{grid-area:c}
+.tt-cvb{position:relative;width:46px;height:46px;padding:0;border:0;background:none;border-radius:11px;cursor:pointer;color:inherit}.tt-cvb .tt-cv{width:46px;height:46px;transition:filter .15s}
+.tt-cvb>i{position:absolute;right:-5px;bottom:-5px;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:11px;background:var(--surface);border:1px solid var(--line2);opacity:0;transition:opacity .15s}
+.tt-cvb:hover .tt-cv,.tt-cvb:focus-visible .tt-cv{filter:brightness(.82)}.tt-cvb:hover>i,.tt-cvb:focus-visible>i,.tt-cvb.need>i{opacity:1}.tt-cvb:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.tt-cv-cur .tt-cv{width:56px;height:56px;font-size:20px;flex:none}   /* a square logo, not stretched by the row's span{flex:1} */
+.tt-logo{display:flex;align-items:center;gap:10px;margin-top:8px;padding:6px 8px;border:1px solid var(--line);border-radius:11px;background:var(--elev);cursor:pointer;font-size:13px}.tt-logo:hover{border-color:var(--line2)}.tt-logo>span:nth-of-type(2){flex:1}.tt-logo em{font-size:11.5px}
+.tt-logo-pv{position:relative;width:38px;height:38px;border-radius:10px;overflow:hidden;display:grid;place-items:center;flex:none;border:1px dashed var(--line2);font-size:17px}.tt-logo-pv.on{border-style:solid}.tt-logo-pv img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}

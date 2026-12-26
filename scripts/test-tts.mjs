@@ -262,6 +262,23 @@ ok('emotion cues: free and passed through; at most 60 per text and a bounded raw
 }
 ok('Fluent 3D emoji: an image for every cue / group / tab emoji, listed in the Mini App, licence included');
 
+// ---------- the customer's voice always belongs to the language they see (admin re-tags a voice afterwards) ----------
+{
+  const saved = db.getSetting('tts_voices');
+  await db.setSetting('tts_voices', JSON.stringify([{ id: 'v-en1', name: 'Emma', lang: 'en', default: true }, { id: 'v-en2', name: 'Adam', lang: 'en' }, { id: 'v-uz1', name: 'Aziz', lang: 'uz' }]));
+  const UL = 7051; await db.touchUser({ id: UL, first_name: 'L', username: 'l7051', language_code: 'uz' });
+  let pf = await tts.prefs(UL); assert.equal(pf.vlang, 'en'); assert.equal(pf.voice.id, 'v-en1', 'English by default');
+  await db.setTtsPrefs(UL, { voice: 'v-en2', vlang: 'en' });
+  assert.equal((await tts.prefs(UL)).voice.id, 'v-en2');
+  // the admin moves Adam to Uzbek: the customer still sees English, so their voice becomes the English default
+  await db.setSetting('tts_voices', JSON.stringify([{ id: 'v-en1', name: 'Emma', lang: 'en', default: true }, { id: 'v-en2', name: 'Adam', lang: 'uz' }, { id: 'v-uz1', name: 'Aziz', lang: 'uz' }]));
+  pf = await tts.prefs(UL); assert.equal(pf.vlang, 'en'); assert.equal(pf.voice.id, 'v-en1', 'never a voice from another language');
+  pf = await tts.setVLang(UL, 'uz'); assert.equal(pf.vlang, 'uz'); assert.ok(['v-en2', 'v-uz1'].includes(pf.voice.id));
+  assert.equal(await tts.setVLang(UL, 'ru'), null, 'a language without voices');
+  await db.setSetting('tts_voices', saved);
+}
+ok('voice language: English default, the voice always belongs to the shown language (also after the admin re-tags a voice), unknown language refused');
+
 // CORE_TESTS_END
 
 console.log(`\nALL ${n} TTS CHECKS PASSED`);

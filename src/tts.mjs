@@ -72,12 +72,43 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const enabled = () => { const c = config(); return c.on && c.keySet && c.voices.length > 0; };
   const voiceOf = (id) => { const vs = voices(); return vs.find((v) => v.id === id) || vs.find((v) => v.default) || vs[0] || null; };
 
+  // ---- voice languages: the customer sees the voices of ONE language (no "all"); default English ----
+  // a voice without a known language (uz / en / ru) is "other"; only languages that have voices are offered (in VL_ORDER)
+  const VL_ORDER = ['en', 'uz', 'ru', 'other'];
+  const vLangOf = (v) => (['uz', 'en', 'ru'].includes(v?.lang) ? v.lang : 'other');
+  function voiceLangs() {
+    const n = {}; for (const v of voices()) n[vLangOf(v)] = (n[vLangOf(v)] || 0) + 1;
+    return VL_ORDER.filter((l) => n[l]).map((code) => ({ code, count: n[code] }));
+  }
+  const voicesIn = (lang) => voices().filter((v) => vLangOf(v) === lang);
+  // the saved language; else English (the owner's default); else the language of the admin's "Asosiy" voice; else the first one
+  const pickLang = (saved) => {
+    const ls = voiceLangs().map((x) => x.code);
+    if (ls.includes(saved)) return saved;
+    if (ls.includes('en')) return 'en';
+    const d = voiceOf(null); return d ? vLangOf(d) : ls[0] || 'en';
+  };
   async function prefs(userId) {
     const p = await db.getTtsPrefs(userId).catch(() => null);
-    const v = voiceOf(p?.tts_voice);
+    const vlang = pickLang(p?.tts_vlang);
+    // the saved voice; else the default voice of the shown language, else its first voice, else the global default
+    // only when it belongs to the shown language: the admin may re-tag a voice, or the saved language may have run out of voices -
+    // the customer must never generate with a voice they cannot see in the list
+    const saved = voices().find((v) => v.id === p?.tts_voice && vLangOf(v) === vlang);
+    const inLang = voicesIn(vlang);
+    const v = saved || inLang.find((x) => x.default) || inLang[0] || voiceOf(null);
     const speed = config().speedOk && SPEEDS.includes(Number(p?.tts_speed)) ? Number(p.tts_speed) : 1;   // free models: always 1x
     const format = FORMATS.includes(p?.tts_format) ? p.tts_format : 'mp3';
-    return { voice: v, speed, format };
+    return { voice: v, speed, format, vlang };
+  }
+  // switch the shown language; the chosen voice follows when it is not in that language (default of the language, else its first)
+  async function setVLang(userId, lang) {
+    if (!voiceLangs().some((x) => x.code === lang)) return null;
+    const cur = await prefs(userId);
+    const inLang = voicesIn(lang);
+    const voice = cur.voice && vLangOf(cur.voice) === lang ? cur.voice : inLang.find((x) => x.default) || inLang[0];
+    await db.setTtsPrefs(userId, { vlang: lang, voice: voice?.id || null });
+    return prefs(userId);
   }
   // what a text of `chars` characters would cost this customer right now (the real charge happens atomically in db.ttsReserve)
   async function quote(userId, chars) {
@@ -298,5 +329,5 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       default: return t.e_tts_failed(r.refunded || 0);
     }
   }
-  return { FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+  return { voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
 }

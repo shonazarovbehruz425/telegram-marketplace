@@ -104,6 +104,8 @@ assert.deepEqual(Object.keys(r.body.voices[0]).sort(), ['cover', 'default', 'id'
 assert.equal(r.body.voices[0].sample, 'https://cdn.example.test/aziz.mp3'); assert.equal(r.body.voices[1].sample, '', 'only https sample links reach the page');
 assert.equal(r.body.voices[1].default, true);
 assert.equal(r.body.voice, 'v-ru', 'no preference yet -> the default voice'); assert.equal(r.body.speed, 1);
+assert.equal(r.body.vlang, 'ru', 'no English voice: the shown language is the default voice\'s');
+assert.deepEqual(r.body.vlangs, [{ code: 'uz', count: 1 }, { code: 'ru', count: 1 }], 'only languages that have voices, in order en, uz, ru, other');
 assert.deepEqual(r.body.speeds, [0.75, 0.9, 1, 1.15, 1.3, 1.5]);
 assert.equal(r.body.format, 'mp3', 'no preference yet -> MP3'); assert.deepEqual(r.body.formats, ['mp3', 'wav']);
 assert.deepEqual(r.body.quote, { freeLeft: 20, freeDaily: 20, price: 1000, max: 200, exempt: false });
@@ -322,6 +324,64 @@ let limitedHit = false;
 for (let i = 0; i < 14 && !limitedHit; i++) { const x = await U(U2, '/api/tts', { text: '' }); if (x.status === 429) limitedHit = true; }
 assert.ok(limitedHit, 'POST /api/tts is rate-limited per customer');
 ok('history per customer, newest first; POST /api/tts rate-limited');
+
+// ---------- voice language: one at a time from the server, default English, the voice follows a switch ----------
+{
+  await db.setSetting('tts_voices', JSON.stringify([
+    { id: 'v-uz-1', name: 'Aziz', lang: 'uz', default: true }, { id: 'v-uz-2', name: 'Dilnoza', lang: 'uz' },
+    { id: 'v-en-1', name: 'Anna', lang: 'en' }, { id: 'v-en-2', name: 'Mark', lang: 'en' },
+    { id: 'v-ru-1', name: 'Olga', lang: 'ru' }, { id: 'v-xx-1', name: 'Hans', lang: '' },
+  ]));
+  const U5 = 7105, U6 = 7106;
+  for (const id of [U5, U6]) await db.touchUser({ id, first_name: 'T' + id, username: 'u' + id, language_code: 'uz' });
+  r = await U(U5, '/api/tts');
+  assert.equal(r.body.vlang, 'en', 'no saved choice -> English (the owner\'s default), even though the "Asosiy" voice is Uzbek');
+  assert.deepEqual(r.body.vlangs, [{ code: 'en', count: 2 }, { code: 'uz', count: 2 }, { code: 'ru', count: 1 }, { code: 'other', count: 1 }]);
+  assert.equal(r.body.voice, 'v-en-1', '...and an English voice (its first one: none of them is "Asosiy")');
+  assert.ok(!('all' in Object.fromEntries(r.body.vlangs.map((x) => [x.code, 1]))), 'no "all" language');
+  // switching: the voice follows to the language's "Asosiy" voice, else its first one
+  r = await U(U5, '/api/tts/prefs', { vlang: 'uz' });
+  assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, vlang: 'uz', voice: 'v-uz-1', speed: 1, format: 'mp3' });
+  r = await U(U5, '/api/tts'); assert.equal(r.body.vlang, 'uz', 'persisted'); assert.equal(r.body.voice, 'v-uz-1');
+  assert.deepEqual([(await db.getTtsPrefs(U5)).tts_vlang, (await db.getTtsPrefs(U5)).tts_voice], ['uz', 'v-uz-1']);
+  // a voice of the shown language picked, then the same language again -> the voice stays
+  r = await U(U5, '/api/tts/prefs', { voice: 'v-uz-2', speed: 1.15 }); assert.equal(r.body.voice, 'v-uz-2');
+  r = await U(U5, '/api/tts/prefs', { vlang: 'uz' }); assert.deepEqual(r.body, { ok: true, vlang: 'uz', voice: 'v-uz-2', speed: 1.15, format: 'mp3' }, 'already in the language: kept (speed kept too)');
+  r = await U(U5, '/api/tts/prefs', { vlang: 'ru' }); assert.equal(r.body.voice, 'v-ru-1');
+  r = await U(U5, '/api/tts/prefs', { vlang: 'other' }); assert.deepEqual([r.body.vlang, r.body.voice], ['other', 'v-xx-1'], '"Boshqa" = voices without a language');
+  r = await U(U5, '/api/tts/prefs', { vlang: 'en' }); assert.deepEqual([r.body.vlang, r.body.voice], ['en', 'v-en-1']);
+  // unknown languages refused, nothing changes
+  for (const bad of ['all', 'de', '', 'EN', 'en ', 5, { x: 1 }]) {
+    r = await U(U5, '/api/tts/prefs', { vlang: bad }); assert.equal(r.status, 400, `vlang ${JSON.stringify(bad)} -> 400`); assert.equal(r.body.code, 'vlang');
+  }
+  r = await U(U5, '/api/tts'); assert.deepEqual([r.body.vlang, r.body.voice], ['en', 'v-en-1'], 'nothing saved by refused switches');
+  // one customer's language is not another's
+  assert.equal((await U(U6, '/api/tts')).body.vlang, 'en');
+  await U(U6, '/api/tts/prefs', { vlang: 'ru' });
+  assert.deepEqual([(await U(U5, '/api/tts')).body.vlang, (await U(U6, '/api/tts')).body.vlang], ['en', 'ru']);
+  // the admin removes the Russian voices: that customer falls back to English (its voice too); a language with no voices cannot be chosen
+  await db.setSetting('tts_voices', JSON.stringify([{ id: 'v-uz-1', name: 'Aziz', lang: 'uz', default: true }, { id: 'v-en-1', name: 'Anna', lang: 'en' }]));
+  r = await U(U6, '/api/tts'); assert.deepEqual([r.body.vlang, r.body.voice], ['en', 'v-en-1']);
+  assert.deepEqual(r.body.vlangs, [{ code: 'en', count: 1 }, { code: 'uz', count: 1 }]);
+  assert.equal((await U(U6, '/api/tts/prefs', { vlang: 'ru' })).status, 400);
+  // one language only: one entry (the Mini App shows no chips)
+  await db.setSetting('tts_voices', JSON.stringify([{ id: 'v-uz-1', name: 'Aziz', lang: 'uz', default: true }]));
+  r = await U(U6, '/api/tts'); assert.deepEqual([r.body.vlang, r.body.vlangs, r.body.voice], ['uz', [{ code: 'uz', count: 1 }], 'v-uz-1']);
+  // the Mini App: the language comes from the server, no "all" chip, no device-only choice; a tap POSTs it and applies the returned voice
+  const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+  const i18n = fs.readFileSync(path.join(root, 'public', 'i18n.js'), 'utf8');
+  const sec = app.slice(app.indexOf('// ---- voices by language'), app.indexOf('function voiceCard('));
+  assert.ok(sec.length > 500, 'voice-language section found');
+  assert.ok(!/'all'|tts_vl_all|localStorage|vLangSel/.test(sec), 'no "all" chip, no localStorage choice');
+  assert.ok(!/tts_vl_all/.test(app + i18n), 'the "Hammasi" label is gone');
+  assert.match(sec, /api\('\/api\/tts\/prefs', \{ vlang: l \}\)/, 'a tap saves the language on the server');
+  assert.match(sec, /T\.voice = r\.voice/, 'the voice the server picked is applied');
+  assert.match(sec, /if \(list\.length < 2\) return ''/, 'chips hidden with one language');
+  assert.match(sec, /restart\(row, 'tv-swap'\)/, 'cards slide in');
+  assert.match(app, /T\.vlangs = Array\.isArray\(d\.vlangs\)/); assert.match(app, /T\.vlang = d\.vlang/);
+  assert.match(sec, /data-tvlang="\$\{esc\(l\)\}"/);
+  ok('voice language: GET /api/tts vlang + vlangs (default English, only languages with voices, no "all"), POST prefs { vlang } switches + the voice follows, unknown -> 400, per customer, falls back when emptied; Mini App uses it');
+}
 
 // ---------- switched off again ----------
 await db.setSetting('tts_on', '0');

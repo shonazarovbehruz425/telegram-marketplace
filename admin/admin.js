@@ -1800,7 +1800,7 @@ async function ttsPage(el, data) {
       <div class="tt-testbar"><label class="field"><span>Sinov matni <em class="muted">(${ic('volume')} shu matnni o'qiydi)</em></span><input id="ttText" maxlength="300" value="${esc(ttsSt.text)}"></label>
         <label class="field"><span>Tezlik</span><select id="ttSpeed">${(d.speeds || [1]).map((x) => `<option value="${x}"${x === ttsSt.speed ? ' selected' : ''}>${x}×</option>`).join('')}</select></label></div>
       <div class="tt-voices" id="ttVoices">${vs.length ? vs.map((v, i) => `<div class="tt-v${v.default ? ' def' : ''}">
-          ${ttCover(v)}
+          <button type="button" class="tt-cvb${v.cover ? '' : ' need'}" data-vcover="${i}" title="${v.cover ? 'Logoni almashtirish / o\'chirish' : "Logo yo'q - yuklash"}">${ttCover(v)}<i aria-hidden="true">🖼</i></button>
           <div class="tt-vm"><input class="tt-name" data-vname="${i}" maxlength="40" value="${esc(v.name)}" aria-label="Nomi"><code class="tt-id" data-copy="${esc(v.id)}" title="Nusxalash">${esc(v.id)}</code></div>
           <div class="tt-vx"><select class="tt-lang" data-vlang="${i}" aria-label="Til"><option value="">Til —</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}"${v.lang === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
           <label class="tt-def" title="Ovoz tanlamagan mijozlarga shu ovoz"><input type="radio" name="ttDef" data-vdef="${i}"${v.default ? ' checked' : ''}><span>Asosiy</span></label>
@@ -1853,6 +1853,7 @@ async function ttsPage(el, data) {
     if ((x = t.closest('[data-ttsample]'))) return x.classList.contains('playing') ? ttStop() : ttStart(x.dataset.ttsample, x);
     if ((x = t.closest('[data-tttest]'))) return ttTest(x.dataset.tttest, x);
     if ((x = t.closest('[data-vsample]'))) return ttSampleDialog(vs[Number(x.dataset.vsample)], redraw);
+    if ((x = t.closest('[data-vcover]'))) return ttCoverDialog(vs[Number(x.dataset.vcover)], redraw);
     if ((x = t.closest('[data-vmove]'))) { const [i, dir] = x.dataset.vmove.split(':').map(Number); const next = list(); const j = i + dir; if (j < 0 || j >= next.length) return; [next[i], next[j]] = [next[j], next[i]]; return void save(next); }
     if ((x = t.closest('[data-vdel]'))) {
       const v = vs[Number(x.dataset.vdel)];
@@ -1911,6 +1912,37 @@ function ttSampleDialog(v, redraw) {
     try { done(await api(`/tts/voices/${encodeURIComponent(v.id)}/sample/clear?days=${ttsSt.days}`, {}), "Namuna o'chirildi"); } catch (e2) { fail(e2); }
   });
 }
+// ---------- a voice's logo: voices added by ID come without Fish's picture; an uploaded JPG / PNG / WEBP is what customers see ----------
+// the server checks the bytes (an SVG / HTML renamed to .png is refused); here only the type + size, so a wrong file fails before the upload
+const TT_COVER_MAX = 2 * 1048576;
+const ttCoverBad = (f) => (!/^image\/(jpeg|png|webp)$/.test(f.type) ? 'Rasm JPG, PNG yoki WEBP bo\'lsin' : f.size > TT_COVER_MAX ? 'Rasm 2 MB gacha bo\'lsin' : '');
+const ttCoverPut = (v, file, onp) => xhrPut(`${BASE}/api/tts/voices/${encodeURIComponent(v.id)}/cover`, file, onp, { 'x-admin': '1' });
+function ttCoverDialog(v, redraw) {
+  if (!v) return;
+  const own = /\/tts-cover\//.test(v.cover || '');   // only an uploaded logo can be removed here; Fish's picture comes back with the voice
+  $('#pmcard').innerHTML = `<div class="card-h" style="margin-bottom:10px"><h3>🖼 Logo: ${esc(v.name)}</h3><button type="button" class="icon-btn sm" data-pm-close>${ic('x')}</button></div>
+    <p class="muted" style="font-size:13px;margin:0 0 12px">Mijozlar ovozni shu rasm bilan ko'radi (Mini App kartalari). ID bilan qo'shilgan ovozlarda rasm bo'lmaydi - shu yerda yuklang.</p>
+    <div class="tt-smp-cur tt-cv-cur">${ttCover(v)}<span>${v.cover ? (own ? 'Yuklangan logo' : 'Fish Audio rasmi') : "Logo yo'q - nomning birinchi harfi ko'rinadi"}</span>${own ? `<button type="button" class="btn sm ghost danger" id="cvDel">${ic('trash')}O'chirish</button>` : ''}</div>
+    <div class="tt-smp-box"><b>📁 Rasm yuklash <em class="muted">(JPG, PNG yoki WEBP · 2 MB gacha · kvadrat rasm yaxshi)</em></b>
+      <label class="btn sm"><input type="file" id="cvFile" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden>${ic('plus')}${v.cover ? 'Almashtirish' : 'Rasmni tanlash'}</label>
+      <div class="prog hidden" id="cvProg"><i></i></div></div>
+    <p class="pm-err bad" id="cvErr" hidden></p>`;
+  $('#pmodal').hidden = false;
+  const err = $('#cvErr');
+  const fail = (e) => { if (e.message !== 'Sessiya tugadi') { err.textContent = e.message; err.hidden = false; } };
+  const done = (d, msg) => { $('#pmodal').hidden = true; toast(msg); redraw(d); };
+  $('#cvFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return; err.hidden = true;
+    const bad = ttCoverBad(f); if (bad) { e.target.value = ''; return fail(new Error(bad)); }
+    const pg = $('#cvProg'); pg.classList.remove('hidden'); const bar = pg.querySelector('i'); bar.style.width = '0';
+    try { await ttCoverPut(v, f, (r) => { bar.style.width = Math.round(r * 100) + '%'; }); done(await api(`/tts?days=${ttsSt.days}`), 'Logo yuklandi'); }
+    catch (e2) { fail(e2); pg.classList.add('hidden'); e.target.value = ''; }
+  });
+  $('#cvDel')?.addEventListener('click', async () => {
+    if (!(await confirmDlg('Logoni o\'chirish', `"${v.name}" ovozining logosi o'chiriladi.`, "O'chirish", true))) return;
+    try { done(await api(`/tts/voices/${encodeURIComponent(v.id)}/cover/clear?days=${ttsSt.days}`, {}), "Logo o'chirildi"); } catch (e2) { fail(e2); }
+  });
+}
 // add a voice: own voices (self=1), the Fish Audio library (search + language), or a model ID pasted from fish.audio
 function ttAddDialog(d0, onSaved) {
   let cur = d0;
@@ -1924,7 +1956,8 @@ function ttAddDialog(d0, onSaved) {
     <div class="tt-res" id="ttRes"></div>
     <div class="tt-pg" id="ttPg"></div>
     <form class="tt-byid" id="ttById"><b>ID bo'yicha qo'shish</b><span class="muted">fish.audio'da ovoz sahifasi manzilidagi ID (masalan …/m/<code>7f92f8afb8ec43bf81429cc1c9199cb1</code>)</span>
-      <div class="tt-byid-r"><input name="id" placeholder="Ovoz ID" maxlength="64" autocomplete="off"><input name="name" placeholder="Nomi (mijozga ko'rinadi)" maxlength="40"><select name="lang" aria-label="Til"><option value="">Til —</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><button class="btn primary">${ic('plus')}Qo'shish</button></div></form>
+      <div class="tt-byid-r"><input name="id" placeholder="Ovoz ID" maxlength="64" autocomplete="off"><input name="name" placeholder="Nomi (mijozga ko'rinadi)" maxlength="40"><select name="lang" aria-label="Til"><option value="">Til —</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><button class="btn primary">${ic('plus')}Qo'shish</button></div>
+      <label class="tt-logo"><input type="file" name="logo" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden><span class="tt-logo-pv" id="ttLogoPv">🖼</span><span>Logo (rasm) <em class="muted">ixtiyoriy · JPG, PNG yoki WEBP · 2 MB gacha</em></span><button type="button" class="icon-btn sm" id="ttLogoX" title="Rasmni olib tashlash" hidden>${ic('x')}</button></label></form>
     <div class="dlg-act" style="margin-top:12px;display:flex;justify-content:flex-end"><button type="button" class="btn" data-pm-close>Yopish</button></div></div>`;
   $('#pmcard').classList.add('tt-wide');
   $('#pmodal').hidden = false;
@@ -1972,13 +2005,30 @@ function ttAddDialog(d0, onSaved) {
   sf.addEventListener('submit', (e) => { e.preventDefault(); e.stopPropagation(); st.q = sf.q.value.trim(); st.lang = sf.language.value; st.page = 1; load(); });
   sf.language.addEventListener('change', () => { st.lang = sf.language.value; st.page = 1; load(); });
   const bf = $('#ttById');
+  const pv = $('#ttLogoPv'), lx = $('#ttLogoX'); let logoUrl = null;
+  const logoReset = () => { if (logoUrl) URL.revokeObjectURL(logoUrl); logoUrl = null; bf.logo.value = ''; pv.textContent = '🖼'; pv.classList.remove('on'); lx.hidden = true; };
+  bf.logo.addEventListener('change', () => {
+    const f = bf.logo.files[0]; if (!f) return logoReset();
+    const bad = ttCoverBad(f); if (bad) { logoReset(); return toast(bad, true); }
+    if (logoUrl) URL.revokeObjectURL(logoUrl);
+    logoUrl = URL.createObjectURL(f);
+    const img = document.createElement('img'); img.alt = ''; img.src = logoUrl;
+    pv.replaceChildren(img); pv.classList.add('on'); lx.hidden = false;
+  });
+  lx.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); logoReset(); });
   bf.addEventListener('submit', async (e) => {
     e.preventDefault(); e.stopPropagation();
     const id = bf.id.value.trim().replace(/^.*\/m\//, '').replace(/[/?#].*$/, ''); const name = bf.name.value.trim();
     if (!/^[a-zA-Z0-9_-]{8,64}$/.test(id)) { bf.id.classList.add('invalid'); return toast("ID noto'g'ri (8-64 ta harf / raqam)", true); }
     if (!name) { bf.name.classList.add('invalid'); bf.name.focus(); return toast('Nomini kiriting', true); }
     bf.id.classList.remove('invalid'); bf.name.classList.remove('invalid');
-    if (await add({ id, name, lang: bf.lang.value, default: false }, null)) bf.reset();
+    const logo = bf.logo.files[0];
+    if (!(await add({ id, name, lang: bf.lang.value, default: false }, null))) return;
+    if (logo) {   // the voice exists now: its logo goes to the voice's own route (a failed upload leaves the voice, just without a picture)
+      try { await ttCoverPut({ id }, logo, () => {}); cur = await api(`/tts?days=${ttsSt.days}`); onSaved(cur); toast('Logo yuklandi'); }
+      catch (e2) { if (e2.message !== 'Sessiya tugadi') toast(`Ovoz qo'shildi, lekin logo yuklanmadi: ${e2.message}`, true); }
+    }
+    logoReset(); bf.reset();
   });
   load();
 }

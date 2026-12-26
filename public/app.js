@@ -531,7 +531,7 @@ function faqHtml() {
 // The composer prices the text on the device from the quote (db.ttsReserve charges atomically, so the server stays the authority).
 // ONE <audio> plays everything on the page (the result, history rows, voice samples): two voices never talk at once, and every
 // element with data-ap="<key>" mirrors that player (playing / waiting / --p progress) - re-rendered HTML picks the state up again.
-const T = { loaded: false, loading: null, err: '', on: false, voices: [], voice: null, speed: 1, speeds: [1], quote: { freeLeft: 0, freeDaily: 0, price: 0, max: 1500, exempt: false },
+const T = { loaded: false, loading: null, err: '', on: false, voices: [], vlang: 'en', vlangs: [], voice: null, speed: 1, speeds: [1], quote: { freeLeft: 0, freeDaily: 0, price: 0, max: 1500, exempt: false },
   history: [], last: null, busy: false, fail: '', text: (() => { try { return sessionStorage.getItem('ttsDraft') || ''; } catch { return ''; } })() };
 const ttsOn = () => !!state.tts?.on;
 // the same cleanup as the server (src/tts.mjs cleanText): what is counted here is what will be charged
@@ -546,7 +546,9 @@ const durTxt = (s) => { s = Math.max(0, Math.round(Number(s) || 0)); return `${M
 function loadTts({ soft = false } = {}) {
   T.loading ||= api('/api/tts').then((d) => {
     Object.assign(T, { loaded: true, err: '', on: !!d.on, voices: d.voices || [], speeds: d.speeds || [1], formats: d.formats || ['mp3'], tags: Array.isArray(d.tags) ? d.tags : [], quote: d.quote || T.quote, history: d.history || [] });
+    T.vlangs = Array.isArray(d.vlangs) ? d.vlangs : [];
     if (!soft || !T.voices.some((v) => v.id === T.voice)) { T.voice = d.voice; T.speed = d.speed; T.format = d.format || 'mp3'; }
+    if (!soft || !T.vlangs.some((x) => x.code === T.vlang)) T.vlang = d.vlang || T.vlangs[0]?.code || 'en';
     if (typeof d.balance === 'number') state.me.balance = d.balance;
     return d;
   }).finally(() => { T.loading = null; });
@@ -607,32 +609,49 @@ function apSeek(key, src, frac) {
 }
 const apStop = () => { if (AP.el && !AP.el.paused) AP.el.pause(); };
 
-// ---- voices by language: chips above the cards (only languages that have voices; "Boshqa" = no / another language) ----
+// ---- voices by language: one language at a time, chosen on the server (GET /api/tts vlang + vlangs, default English; the bot shows the same one) ----
+// no "all": a customer sees only the voices that read their language. "Boshqa" = voices with no / another language
 const vLangOf = (v) => (LANGS.includes(v.lang) ? v.lang : 'other');
-let vLangSel = (() => { try { return localStorage.getItem('ttsVLang') || 'all'; } catch { return 'all'; } })();
-function vLangs() {
-  const n = { all: T.voices.length }; for (const v of T.voices) n[vLangOf(v)] = (n[vLangOf(v)] || 0) + 1;
-  const list = ['all', ...LANGS.filter((l) => n[l]), ...(n.other ? ['other'] : [])];
-  if (!list.includes(vLangSel)) vLangSel = 'all';   // the chosen language has no voices any more
-  return { list, n };
-}
-const shownVoices = () => (vLangSel === 'all' ? T.voices : T.voices.filter((v) => vLangOf(v) === vLangSel));
+const shownVoices = () => { const l = T.voices.filter((v) => vLangOf(v) === T.vlang); return l.length ? l : T.voices; };   // an old answer without vlang: all rather than none
 function vLangChips() {
-  const { list, n } = vLangs();
-  if (list.length <= 2) return '';   // one language only: nothing to choose
-  const lab = (l) => (l === 'all' ? `<b>${esc(_t('tts_vl_all'))}</b>` : l === 'other' ? `${EM('globe', 'flag')}<b>${esc(_t('tts_vl_other'))}</b>` : `${EM('flag-' + l, 'flag')}<b>${esc(I18N[l].name)}</b>`);
-  return `<div class="tv-langs" role="tablist" aria-label="${esc(_t('tts_vl_aria'))}">${list.map((l) => `<button role="tab" class="tvl${l === vLangSel ? ' on' : ''}" data-tvlang="${l}" aria-selected="${l === vLangSel}">${lab(l)}<em class="tnum">${fmt(n[l] || 0)}</em></button>`).join('')}</div>`;
+  const list = T.vlangs || [];
+  if (list.length < 2) return '';   // one language only: nothing to choose
+  const lab = (l) => (l === 'other' ? `${EM('globe', 'flag')}<b>${esc(_t('tts_vl_other'))}</b>` : `${EM('flag-' + l, 'flag')}<b>${esc(I18N[l].name)}</b>`);
+  return `<div class="tv-langs" role="tablist" aria-label="${esc(_t('tts_vl_aria'))}">${list.map(({ code: l, count }) => `<button role="tab" class="tvl${l === T.vlang ? ' on' : ''}" data-tvlang="${esc(l)}" aria-selected="${l === T.vlang}">${lab(l)}<em class="tnum">${fmt(count || 0)}</em></button>`).join('')}</div>`;
 }
-// a tap on a language: the cards of that language slide in (the selected voice stays selected even when it is filtered out)
-function ttsVLang(l) {
-  if (l === vLangSel) return;
-  vLangSel = l; try { localStorage.setItem('ttsVLang', l); } catch {}
-  track('tts_vlang', l);
+function vLangPaint(anim) {
   const box = $('#ttsVLangs'); if (box) box.innerHTML = vLangChips();
   const row = $('#ttsVoices');
-  if (row) { row.classList.remove('noanim'); row.innerHTML = shownVoices().map(voiceCard).join(''); row.scrollLeft = 0; restart(row, 'tv-swap'); }
+  if (row) {
+    const x = row.scrollLeft; row.innerHTML = shownVoices().map(voiceCard).join('');
+    if (anim) { row.classList.remove('noanim'); row.scrollLeft = 0; restart(row, 'tv-swap'); } else { row.scrollLeft = x; row.classList.add('noanim'); }
+  }
   const c = $('#ttsVCount'); if (c) c.textContent = fmt(shownVoices().length);
-  $('#main').dataset.h = ''; apSync(); tg?.HapticFeedback?.selectionChanged();
+  $('#main').dataset.h = ''; apSync();
+}
+// a tap on a language: the cards of that language slide in at once (the voice follows the way the server will pick it: the language's
+// "Asosiy" voice, else its first one), then POST /api/tts/prefs { vlang } is the authority - its voice is applied; a failure puts it back
+let vLangSeq = 0;
+async function ttsVLang(l) {
+  if (l === T.vlang || !(T.vlangs || []).some((x) => x.code === l)) return;
+  const prev = { vlang: T.vlang, voice: T.voice }; const my = ++vLangSeq;
+  const inL = T.voices.filter((v) => vLangOf(v) === l);
+  T.vlang = l;
+  if (!inL.some((v) => v.id === T.voice)) T.voice = (inL.find((v) => v.default) || inL[0])?.id || T.voice;
+  const optimistic = T.voice;
+  track('tts_vlang', l); vLangPaint(true); tg?.HapticFeedback?.selectionChanged();
+  try {
+    const r = await api('/api/tts/prefs', { vlang: l });
+    if (my !== vLangSeq) return;   // another language was tapped meanwhile: its answer decides
+    // a voice tapped while this request was on its way is the customer's choice: the server's suggestion must not replace it
+    const picked = T.voice !== optimistic;
+    const moved = !picked && r.voice && r.voice !== T.voice && T.voices.some((v) => v.id === r.voice);
+    if (r.vlang && r.vlang !== T.vlang) { T.vlang = r.vlang; if (moved) T.voice = r.voice; return vLangPaint(true); }
+    if (moved) { T.voice = r.voice; vLangPaint(false); }
+  } catch (e) {
+    if (my !== vLangSeq) return;
+    Object.assign(T, prev); vLangPaint(true); toast(e.message, true);
+  }
 }
 function voiceCard(v, i = 0) {
   const on = v.id === T.voice; const key = `s:${v.id}`;

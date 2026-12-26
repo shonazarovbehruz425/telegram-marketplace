@@ -371,6 +371,7 @@ export async function createDb(conn, opts = {}) {
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_voice TEXT');
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_speed REAL NOT NULL DEFAULT 1');
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_format TEXT');
+    await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_vlang TEXT');
     await query(`ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3'`);
     // automatic broadcasts (same as db/schema.sql)
     await query(`CREATE TABLE IF NOT EXISTS scheduled_messages (
@@ -1417,11 +1418,13 @@ export async function createDb(conn, opts = {}) {
     },
     ttsHistory: (userId, n = 12) => query(`SELECT id, source, text, chars, free_chars, cost_uzs, voice_id, voice_name, speed, format, status, duration, extract(epoch from created_at)::bigint AS created_at
       FROM tts_jobs WHERE user_id = $1 AND status = 'ok' ORDER BY id DESC LIMIT $2`, [userId, n]),
-    async setTtsPrefs(userId, { voice, speed, format } = {}) {
+    async setTtsPrefs(userId, { voice, speed, format, vlang } = {}) {
       const f = format === 'wav' || format === 'mp3' ? format : null;
-      await query('UPDATE users SET tts_voice = COALESCE($2, tts_voice), tts_speed = COALESCE($3, tts_speed), tts_format = COALESCE($4, tts_format) WHERE telegram_id = $1', [userId, voice ?? null, speed ?? null, f]);
+      const l = ['uz', 'en', 'ru', 'other'].includes(vlang) ? vlang : null;
+      await query('UPDATE users SET tts_voice = COALESCE($2, tts_voice), tts_speed = COALESCE($3, tts_speed), tts_format = COALESCE($4, tts_format), tts_vlang = COALESCE($5, tts_vlang) WHERE telegram_id = $1',
+        [userId, voice ?? null, speed ?? null, f, l]);
     },
-    getTtsPrefs: async (userId) => (await query('SELECT tts_voice, tts_speed, tts_format FROM users WHERE telegram_id = $1', [userId]))[0] || null,
+    getTtsPrefs: async (userId) => (await query('SELECT tts_voice, tts_speed, tts_format, tts_vlang FROM users WHERE telegram_id = $1', [userId]))[0] || null,
     // admin: totals for a period + the latest jobs
     async ttsStats(days = 7) {
       const since = new Date(Date.now() - days * 86400e3).toISOString();
