@@ -8,6 +8,8 @@
 // Settings (admin panel -> Ovoz): tts_on, tts_model, tts_free_daily, tts_price, tts_max, tts_voices (JSON).
 // env FISH_MODEL (Render -> Environment) picks the model and overrides the admin panel: auto | s3-pro | s3-pro-free | s2.1-pro | s2.1-pro-free | s2-pro | drama-3 | s1
 import crypto from 'node:crypto';
+import { speakableChars, cueCount } from './tts-tags.mjs';
+const CUE_MAX = 60;   // [emotion] cues per request
 
 export const TTS_DEFAULTS = { on: false, model: 'auto', freeDaily: 500, price: 1000, max: 1500 };
 export const SPEEDS = [0.75, 0.9, 1, 1.15, 1.3, 1.5];
@@ -28,7 +30,8 @@ export function tashkentDayStart(now = Date.now()) {
 export function cleanText(s) {
   return String(s ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
 }
-export const charCount = (s) => [...String(s)].length;   // what the customer sees (emoji = 1)
+// what the customer pays for / what counts against the limits: the characters read aloud - [emotion] cues are not (src/tts-tags.mjs)
+export const charCount = (s) => speakableChars(s);
 // an approximate duration from the MP3 size at a constant bitrate (128 kbps): good enough for "0:12" in a list
 export const mp3Seconds = (bytes, kbps = MP3_KBPS) => Math.round((bytes * 8) / (kbps * 1000) * 10) / 10;
 // WAV: bytes per second from the header (Fish streams it, so the data-size field may be a placeholder: the real size is used)
@@ -179,9 +182,15 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     if (!enabled()) return { error: 'off' };
     const c = config();
     const clean = cleanText(text);
-    const chars = charCount(clean);
+    // speakable characters only: [emotion] cues are free on the S2 / S3 models that read them; the old S1 model takes (parentheses)
+    // and would read [brackets] aloud, so there everything counts
+    const chars = c.model === 's1' ? [...clean].length : charCount(clean);
     if (!chars) return { error: 'empty' };
     if (chars > c.max) return { error: 'too_long', max: c.max, chars };
+    // free cues must not carry an unlimited payload to Fish (paid by the shop): at most CUE_MAX cues and a raw text at most
+    // twice the limit + 500 characters (every cue is <= 50 characters, so honest texts never hit it)
+    const cues = cueCount(clean);
+    if (cues > CUE_MAX || [...clean].length > c.max * 2 + 500) return { error: 'cues', max: CUE_MAX, cues };
     if (running.has(userId)) return { error: 'running' };
     if (busy()) return { error: 'busy' };
     running.add(userId);   // taken before the first await: two taps arriving together cannot both pass
@@ -280,6 +289,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       case 'off': return t.e_tts_off;
       case 'empty': return t.e_tts_empty;
       case 'too_long': return t.e_tts_long(r.max);
+      case 'cues': return t.e_tts_cues(r.max);
       case 'running': return t.e_tts_running;
       case 'busy': return t.e_tts_busy;
       case 'insufficient': return t.e_tts_low(r.cost ?? 0, r.balance ?? 0);

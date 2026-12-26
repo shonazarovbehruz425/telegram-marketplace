@@ -59,8 +59,12 @@ input[type=checkbox]{width:auto}
 
 /* ---------- app shell ---------- */
 .app{display:grid;grid-template-columns:240px 1fr;min-height:100vh}
-.sidebar{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:22px;padding:18px 14px;background:var(--surface);border-right:1px solid var(--line)}
-#nav{display:flex;flex-direction:column;gap:3px;flex:1}
+/* brand + footer stay put, the page list between them scrolls when the window is short (14+ pages do not fit a laptop screen) */
+.sidebar{position:sticky;top:0;height:100vh;height:100dvh;display:flex;flex-direction:column;gap:22px;padding:18px 14px;background:var(--surface);border-right:1px solid var(--line);overflow:hidden}
+#nav{display:flex;flex-direction:column;gap:3px;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;margin:0 -14px;padding:0 14px;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+#nav::-webkit-scrollbar{width:6px}#nav::-webkit-scrollbar-thumb{background:var(--line2);border-radius:6px}
+.sidebar>.side-foot,.sidebar>:first-child{flex-shrink:0}
+@media(max-height:860px){.sidebar{gap:14px}#nav{gap:1px}#nav button{padding:8px 12px}}
 #nav button{position:relative;display:flex;align-items:center;gap:12px;padding:10px 12px;border:0;border-radius:11px;background:none;color:var(--mut);font-weight:600;text-align:left;transition:.15s}
 #nav button:hover{background:var(--elev);color:var(--txt)}
 #nav button.on{background:var(--acc-bg);color:var(--txt)}

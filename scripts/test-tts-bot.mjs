@@ -11,6 +11,7 @@ import { createCore } from '../src/core.mjs';
 import { createBot } from '../src/bot.mjs';
 import { tr } from '../src/i18n.mjs';
 import { esc } from '../src/util.mjs';
+import { tagCatalog } from '../src/tts-tags.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
@@ -531,6 +532,84 @@ assert.match(aE.params.caption, /free/); assert.match(aE.params.caption, /MP3/);
 assert.ok(btns(aE).some((b) => b.text === te.btn_tts_again) && btns(aE).some((b) => b.text === te.btn_tts_settings));
 progressChecked(3003, te, 'Ovoz 1', 1, 'mp3', 11);
 ok('/voice opens the screen; English customers get English texts');
+
+// ---------- "🎭 Emotsiyalar": the cue guide (tem:<group>), /emotions, cues in texts (sent to Fish, not billed) ----------
+{
+  const ivan = U(9101, 'Ivan', 'ru'); const kate = U(9103, 'Kate'); const liam = U(9104, 'Liam');
+  const groups = (l) => tagCatalog(l);
+  // the TTS screen has the button and one line about emotions
+  clear();
+  await cbq(kate, 'tt', { message_id: 91, chat: { id: 9103 }, text: 'home' });
+  const s0 = lastOf('editMessageText', 9103);
+  const emoBtn = btns(s0).find((b) => b.callback_data === 'tem:0');
+  assert.ok(emoBtn, 'the TTS screen has the emotions button'); assert.equal(emoBtn.text, tu.btn_tts_emo);
+  assert.match(s0.params.text, /🎭 <b>Emotsiya:<\/b>/); assert.match(s0.params.text, /<code>\[happy\]<\/code>/);
+  // every group in every language: <code>[tag]</code> lines, the group row with the current one marked, Mini App, back to tt
+  for (const [who, lang, chat] of [[kate, 'uz', 9103], [eve, 'en', 3003], [ivan, 'ru', 9101]]) {
+    const T = tr(lang); const G = groups(lang);
+    assert.equal(G.length, 4);
+    for (let i = 0; i < G.length; i++) {
+      clear();
+      await cbq(who, `tem:${i}`, { message_id: 92, chat: { id: chat }, text: 'tts' });
+      const s = lastOf('editMessageText', chat);
+      assert.ok(s, `${lang} group ${i} shown`);
+      assert.equal(s.params.text, T.tts_emo(G[i], i, G.length));
+      assert.equal(s.params.parse_mode, 'HTML');
+      assert.ok([...s.params.text].length < 4096, `${lang} group ${i}: ${[...s.params.text].length} chars`);
+      for (const x of G[i].tags) assert.ok(s.params.text.includes(`${x.emoji} ${esc(x.label)} — <code>[${esc(x.tag)}]</code>`), `${lang} ${x.tag} line`);
+      assert.match(s.params.text, /<code>\[whispering nervously\]<\/code>/);
+      const kb = s.params.reply_markup.inline_keyboard;
+      assert.deepEqual(kb[0].map((b) => b.callback_data), ['tem:0', 'tem:1', 'tem:2', 'tem:3']);
+      assert.ok(kb[0][i].text.endsWith('✓') && kb[0][i].style === 'success' && kb[0].filter((b) => b.style === 'success').length === 1, 'the current group is marked');
+      assert.equal(kb[1][0].text, T.btn_tts_emo_app); assert.equal(kb[1][0].web_app?.url, 'https://shop.example.test/?tts=1');
+      assert.deepEqual(kb.at(-1).map((b) => b.callback_data), ['tt']);
+      for (const b of kb.flat()) if (b.callback_data) assert.ok(Buffer.byteLength(b.callback_data) < 64);
+    }
+  }
+  assert.match(tu.tts_emo(groups('uz')[0], 0, 4), /<code>\[happy\] Salom! \[laughing\] Ha-ha<\/code>/);
+  assert.match(tr('ru').tts_emo(groups('ru')[2], 2, 4), /Смех/);
+  // a broken / out of range index: the nearest group, never a crash
+  clear();
+  await cbq(kate, 'tem:99', { message_id: 92, chat: { id: 9103 }, text: 'tts' });
+  assert.equal(lastOf('editMessageText', 9103).params.text, tu.tts_emo(groups('uz')[3], 3, 4));
+  clear();
+  await cbq(kate, 'tem:x', { message_id: 92, chat: { id: 9103 }, text: 'tts' });
+  assert.equal(lastOf('editMessageText', 9103).params.text, tu.tts_emo(groups('uz')[0], 0, 4));
+  // /emotions: a new message with the first group; listed in the command menu while TTS is on
+  clear();
+  await msg(ivan, '/emotions');
+  assert.equal(lastOf('sendMessage', 9101).params.text, tr('ru').tts_emo(groups('ru')[0], 0, 4));
+  const cmdsUz = all.filter((l) => l.method === 'setMyCommands' && !l.params.language_code).at(-1).params.commands;
+  assert.equal(cmdsUz.find((c) => c.command === 'emotions')?.description, tu.cmd_emotions);
+  ok('🎭 guide: button + home line, 4 groups x uz/en/ru with <code>[tag]</code> lines, current group marked, Mini App + back, < 4096 chars, /emotions');
+
+  // cue-only text: nothing to read -> "Matn kiriting", nothing generated
+  const calls0 = fish.calls.length;
+  clear();
+  await msg(liam, '[happy] [break]  [laughing]');
+  assert.equal(lastOf('sendMessage', 9104).params.text, tu.e_tts_empty);
+  assert.equal(fish.calls.length, calls0); assert.equal(files(9104).length, 0);
+  // a free text with cues: the cues go to Fish, the caption counts only the spoken characters and shows "🎭 2"
+  clear();
+  await msg(liam, '[whispering] salom [laughing] Ha-ha');   // spoken: "salom Ha-ha" = 11 chars
+  assert.equal(fish.calls.at(-1).text, '[whispering] salom [laughing] Ha-ha', 'the cues reach Fish');
+  const fl = lastOf('sendAudio', 9104);
+  assert.equal(fl.params.caption, tu.tts_caption('Ovoz 1', 11, 0, Number((await lastJob(9104)).duration), 'mp3', 2));
+  assert.match(fl.params.caption, /11 belgi · 🎭 2/);
+  progressChecked(9104, tu, 'Ovoz 1', 1, 'mp3', 11);
+  // a paid text with a cue: quoted and charged for the spoken characters only (9 free left + 21 paid)
+  await db.creditBalance(9104, 100, 'admin', 'test');
+  clear();
+  await msg(liam, `[excited] ${'b'.repeat(30)}`);
+  const lq = lastOf('sendMessage', 9104);
+  assert.equal(lq.params.text, tu.tts_quote(30, 9, 21, 1000, 100, 'Ovoz 1', 1, 'mp3'));
+  clear();
+  await cbq(liam, btn(lq, /^ty:/).callback_data, { message_id: 93, chat: { id: 9104 }, text: 'quote' });
+  assert.equal(await bal(9104), 79, 'charged 21 so\'m: the cue is free');
+  assert.equal(Number((await lastJob(9104)).chars), 30);
+  assert.match(lastOf('sendAudio', 9104).params.caption, /30 belgi · 🎭 1/);
+  ok('cues: a cue-only text is empty, cues are sent to Fish but not counted / billed, the caption shows "🎭 N"');
+}
 
 // ---------- every callback_data the bot produced fits Telegram's 64-byte limit ----------
 const datas = markups.flatMap((mk) => mk.inline_keyboard.flat()).map((b) => b.callback_data).filter(Boolean);

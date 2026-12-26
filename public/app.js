@@ -536,12 +536,16 @@ const T = { loaded: false, loading: null, err: '', on: false, voices: [], voice:
 const ttsOn = () => !!state.tts?.on;
 // the same cleanup as the server (src/tts.mjs cleanText): what is counted here is what will be charged
 const ttsClean = (s) => String(s ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
-const ttsLen = (s) => [...ttsClean(s)].length;   // emoji = 1, like the server
+// [emotion] cues ("[happy]", "[break]", <whisper>...) are not read aloud: not counted, not billed. A COPY of CUE_RE / speakableChars
+// in src/tts-tags.mjs (the source of truth - scripts/test-tts-app.mjs fails if the two drift apart, so the live price stays the server's)
+const CUE_RE = /\[[^\[\]\n]{1,48}\]|<\/?(?:whisper|emphasis|soft|fast|slow|stress|forceful)>/gi;
+const ttsLen = (s) => [...ttsClean(s).replace(CUE_RE, ' ').replace(/[ \t]{2,}/g, ' ').replace(/\s+/g, ' ').trim()].length;   // emoji = 1, like the server
+const cueN = (s) => (String(s ?? '').match(CUE_RE) || []).length;
 const durTxt = (s) => { s = Math.max(0, Math.round(Number(s) || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 // soft: after a generation / error only the money side is refreshed (the voice + speed the customer is choosing stay as they are)
 function loadTts({ soft = false } = {}) {
   T.loading ||= api('/api/tts').then((d) => {
-    Object.assign(T, { loaded: true, err: '', on: !!d.on, voices: d.voices || [], speeds: d.speeds || [1], formats: d.formats || ['mp3'], quote: d.quote || T.quote, history: d.history || [] });
+    Object.assign(T, { loaded: true, err: '', on: !!d.on, voices: d.voices || [], speeds: d.speeds || [1], formats: d.formats || ['mp3'], tags: Array.isArray(d.tags) ? d.tags : [], quote: d.quote || T.quote, history: d.history || [] });
     if (!soft || !T.voices.some((v) => v.id === T.voice)) { T.voice = d.voice; T.speed = d.speed; T.format = d.format || 'mp3'; }
     if (typeof d.balance === 'number') state.me.balance = d.balance;
     return d;
@@ -647,8 +651,10 @@ function viewVoice() {
         <div class="tv-row" id="ttsVoices">${T.voices.map(voiceCard).join('')}</div></section>
       <article class="card glass tts-card">
         <div class="tts-h"><h3>${ic('text', 'sm')}${esc(_t('tts_text_h'))}</h3><button class="tts-x" data-ttsclear${T.text ? '' : ' hidden'}>${ic('x', 'sm')}${esc(_t('tts_clear'))}</button></div>
+        ${cueStrip()}
         <textarea id="ttsText" class="tts-ta" rows="5" maxlength="${(Number(q.max) || 1500) * 2}" placeholder="${esc(_t('tts_ph'))}" aria-label="${esc(_t('tts_text_h'))}" spellcheck="false">${esc(T.text)}</textarea>
         <div class="tts-meter"><span class="tts-mb"><i id="ttsBar"></i></span><span class="tts-cnt tnum" id="ttsCnt">0 / ${fmt(q.max)}</span></div>
+        ${(T.tags || []).length ? `<button class="tts-cues" id="ttsCues" data-cuepick="help" hidden><span></span></button>` : ''}
         <p class="tts-cost" id="ttsCost" role="status"></p>
         <div class="tts-sp"${(T.speeds || []).length > 1 ? '' : ' hidden'}><span>${esc(_t('tts_speed_h'))}</span><div class="tts-spc">${(T.speeds || []).map((s) => `<button class="tts-sb${s === T.speed ? ' on' : ''}" data-tspeed="${s}">${s}×</button>`).join('')}</div></div>
         <div class="tts-sp"><span>${esc(_t('tts_format_h'))}</span><div class="tts-fmc">${(T.formats || ['mp3']).map((f) => `<button class="tts-fb${f === T.format ? ' on' : ''}" data-tformat="${f}"><b>${f.toUpperCase()}</b><small>${esc(_t('tts_fmt_' + f))}</small></button>`).join('')}</div></div>
@@ -678,6 +684,12 @@ function ttsLive() {
   const er = $('#ttsErr'); er.hidden = !T.fail || T.busy; er.textContent = T.fail ? `⚠️ ${T.fail}` : '';   // the last failure stays until the text changes
   const x = $('[data-ttsclear]'); if (x) x.hidden = !T.text;
   const fp = $('#ttsFree'); if (fp) fp.textContent = freePill();
+  const cl = $('#ttsCues');
+  if (cl) {   // "🎭 3 ta emotsiya · hisobga kirmaydi": the customer sees why the counter did not grow when a cue was added
+    const k = cueN(ttsClean(T.text)); cl.hidden = !k;
+    if (k && cl.dataset.k !== String(k)) { cl.firstElementChild.textContent = `🎭 ${_t('cue_count', k)}`; if (cl.dataset.k && !reduceMotion) restart(cl, 'cue-bump'); }
+    cl.dataset.k = k ? String(k) : '';
+  }
 }
 const growTa = (ta) => { ta.style.height = 'auto'; ta.style.height = `${Math.min(380, Math.max(140, ta.scrollHeight + 4))}px`; };
 let ttsDraftT = 0, ttsPrefT = 0;
@@ -685,6 +697,107 @@ function ttsInput(ta) {
   T.text = ta.value; T.fail = ''; growTa(ta); ttsLive();
   clearTimeout(ttsDraftT); ttsDraftT = setTimeout(() => { try { sessionStorage.setItem('ttsDraft', T.text.slice(0, 20000)); } catch {} }, 400);   // a draft survives closing the app by mistake
 }
+// ---------- [emotion] cues: a one-line chip strip over the textarea + a picker sheet (no layout space taken) ----------
+// Fish reads "[happy]", "[whispering]", "[laughing]", "[break]"... placed where they should be heard; the catalog (emoji + name in the
+// customer's language) comes with GET /api/tts (src/tts-tags.mjs). The strip offers the few that sound most different; the rest live in the sheet.
+const CUE_QUICK = ['happy', 'excited', 'sad', 'whispering', 'laughing', 'sighing', 'break', 'angry'];
+const cueAll = () => (T.tags || []).flatMap((g) => g.tags || []);
+const cueChip = (t, cls = 'cue-c', i = 0) => `<button class="${cls}" data-cue="${esc(t.tag)}" style="--i:${Math.min(i, 14)}" title="[${esc(t.tag)}]"><i aria-hidden="true">${esc(t.emoji)}</i><span>${esc(t.label)}</span>${cls === 'cue-g' ? `<code>[${esc(t.tag)}]</code>` : ''}</button>`;
+function cueStrip() {
+  const all = cueAll(); if (!all.length) return '';
+  const quick = CUE_QUICK.map((k) => all.find((t) => t.tag === k)).filter(Boolean);
+  return `<div class="cue-strip" role="toolbar" aria-label="${esc(_t('cue_title'))}"><button class="cue-c cue-all" data-cuepick aria-haspopup="dialog"><i aria-hidden="true">🎭</i><span>${esc(_t('cue_all'))}</span></button>${quick.map((t) => cueChip(t)).join('')}</div>`;
+}
+// where a cue goes when the textarea is not focused (a tap in the sheet): the last caret / selection, else the end of the text
+const cueSel = { s: null, e: null };
+document.addEventListener('focusout', (e) => { if (e.target.id === 'ttsText') { cueSel.s = e.target.selectionStart; cueSel.e = e.target.selectionEnd; } });
+// a chip tap must not steal the focus from the textarea (the phone keyboard would close and the caret would be lost)
+for (const ev of ['pointerdown', 'mousedown']) document.addEventListener(ev, (e) => { if (e.target.closest?.('.cue-strip [data-cue]') && document.activeElement?.id === 'ttsText') e.preventDefault(); });
+// "[tag] " at the caret; a selection is wrapped as "[tag] selected" (the cue applies to what follows it)
+function cueInsert(tag, from) {
+  const ta = $('#ttsText'); if (!ta || !tag) return;
+  const had = document.activeElement === ta; const v = ta.value; const len = v.length;
+  let s = had ? ta.selectionStart : cueSel.s ?? len, e = had ? ta.selectionEnd : cueSel.e ?? len;
+  s = Math.min(Math.max(0, s), len); e = Math.min(Math.max(s, e), len);
+  const pre = v.slice(0, s), sel = v.slice(s, e), post = v.slice(e);
+  const sp = !sel && /^[ \t]/.test(post);   // already a space after the caret: do not double it
+  const ins = `${pre && !/\s$/.test(pre) ? ' ' : ''}[${tag}]${sel ? ` ${sel}` : sp ? '' : ' '}`;
+  ta.setRangeText(ins, s, e, 'end');
+  const end = s + ins.length + (sp ? 1 : 0); ta.setSelectionRange(end, end); cueSel.s = cueSel.e = end;
+  if (had || matchMedia('(pointer:fine)').matches) ta.focus({ preventScroll: true });   // a phone keyboard is not opened just for a chip from the sheet
+  ttsInput(ta);
+  track('tts_tag', tag); tg?.HapticFeedback?.selectionChanged();
+  if (from && !reduceMotion) { restart(from, 'cue-pop'); cueFly(from, tag, ta); }
+  restart(ta, 'cue-glow');
+}
+// a small "[tag]" ghost flies from the chip into the textarea (one element, transform + opacity only: cheap even in lite mode)
+function cueFly(from, tag, ta) {
+  const a = from.getBoundingClientRect(), b = ta.getBoundingClientRect(); if (!a.width || !b.width) return;
+  const g = document.createElement('span'); g.className = 'cue-ghost'; g.textContent = `[${tag}]`; g.setAttribute('aria-hidden', 'true');
+  g.style.left = `${a.left}px`; g.style.top = `${a.top}px`; document.body.appendChild(g);
+  const dx = b.left + 18 - a.left, dy = Math.min(b.bottom - 34, Math.max(b.top + 14, b.top + b.height / 2 - 12)) - a.top;
+  const an = g.animate?.([{ transform: 'translate(0,0) scale(1)', opacity: 1 }, { transform: `translate(${dx * 0.55}px,${dy * 0.55 - 26}px) scale(1.06)`, opacity: 1, offset: 0.5 },
+    { transform: `translate(${dx}px,${dy}px) scale(.55)`, opacity: 0 }], { duration: 380, easing: 'cubic-bezier(.3,.6,.4,1)' });
+  if (an) an.onfinish = an.oncancel = () => g.remove(); else g.remove();
+}
+
+// the picker: tabs per group + "how it works" (an animated demo + tips); opens on "how it works" the first time
+const CUE = { el: null, tab: 0, demoT: 0 };
+const cueTabs = () => [...(T.tags || []).map((g) => ({ emoji: g.emoji, name: g.name })), { emoji: '💡', name: _t('cue_help_tab') }];
+function cueBodyHtml(i) {
+  const g = (T.tags || [])[i];
+  if (g) return `<div class="cue-grid">${(g.tags || []).map((t, k) => cueChip(t, 'cue-g', k)).join('')}</div><p class="cue-free">${esc(_t('cue_free'))}</p>`;
+  return `<div class="cue-how"><div class="cue-demo" aria-hidden="true"><span class="cue-dt" id="cueDemo"></span><i class="cue-caret"></i></div>
+    <ul class="cue-tips">${[1, 2, 3, 4].map((k, j) => `<li style="--i:${j}">${esc(_t('cue_tip' + k))}</li>`).join('')}</ul><p class="cue-free">${esc(_t('cue_note'))}</p></div>`;
+}
+// the demo types the sample sentence; a cue lights up as a pill the moment its "]" is typed
+const cueDemoHtml = (s) => esc(s).replace(/\[[^\[\]]{1,48}\]/g, (m) => `<b class="cue-pill">${m}</b>`).replace(/\[[^\[\]]*$/, (m) => `<span class="cue-part">${m}</span>`);
+function cueDemo() {
+  clearTimeout(CUE.demoT); const el = $('#cueDemo'); if (!el) return;
+  const full = _t('cue_demo'); const ch = [...full];
+  if (reduceMotion) { el.innerHTML = cueDemoHtml(full); return; }
+  let n = 0;
+  const step = () => {
+    if (!el.isConnected) return;
+    n = n >= ch.length ? 0 : n + 1; el.innerHTML = cueDemoHtml(ch.slice(0, n).join(''));
+    if (ch[n - 1] === ']') el.querySelector('.cue-pill:last-of-type')?.classList.add('cue-lit');   // only the pill just closed lights up
+    CUE.demoT = setTimeout(step, n === ch.length ? 1900 : n === 0 ? 500 : ch[n - 1] === ']' ? 260 : 55);
+  };
+  step();
+}
+function cueTab(i, first = false) {
+  const tabs = cueTabs(); i = Math.max(0, Math.min(tabs.length - 1, Number(i) || 0)); CUE.tab = i;
+  const m = CUE.el; if (!m) return;
+  m.querySelector('.cue-tabs').style.setProperty('--i', i);
+  m.querySelectorAll('[data-cuetab]').forEach((b) => { const on = Number(b.dataset.cuetab) === i; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
+  const body = m.querySelector('.cue-body'); body.innerHTML = cueBodyHtml(i); body.scrollTop = 0;
+  if (!first) restart(body, 'cue-sw');
+  clearTimeout(CUE.demoT); if (i === tabs.length - 1) cueDemo();
+  try { sessionStorage.setItem('cueTab', String(i)); } catch {}
+}
+function cueOpen(help = false) {
+  if (!(T.tags || []).length) return;
+  if (CUE.el) cueClose(true);
+  const tabs = cueTabs(); let seen = false, last = 0;
+  try { seen = localStorage.getItem('cueSeen') === '1'; localStorage.setItem('cueSeen', '1'); last = Number(sessionStorage.getItem('cueTab')) || 0; } catch {}
+  const m = document.createElement('div'); m.className = 'modal cue-m'; m.id = 'cueM';
+  m.innerHTML = `<div class="modal-card cue-card" role="dialog" aria-modal="true" aria-labelledby="cueMh">
+    <div class="cue-top"><h3 id="cueMh"><i aria-hidden="true">🎭</i>${esc(_t('cue_title'))}</h3><button class="cue-x" data-cueclose aria-label="${esc(_t('cue_close'))}">${ic('x', 'sm')}</button></div>
+    <p class="cue-lead">${esc(_t('cue_lead'))}</p>
+    <div class="cue-tabs" role="tablist" style="--n:${tabs.length};--i:0"><i class="cue-ind" aria-hidden="true"></i>${tabs.map((t, i) => `<button role="tab" data-cuetab="${i}" aria-selected="false"><i aria-hidden="true">${esc(t.emoji)}</i><span>${esc(t.name)}</span></button>`).join('')}</div>
+    <div class="cue-body" role="tabpanel"></div></div>`;
+  document.body.appendChild(m); CUE.el = m;
+  cueTab(help || !seen ? tabs.length - 1 : Math.min(last, tabs.length - 1), true);
+  document.body.classList.add('lock'); tg?.BackButton?.show(); tg?.HapticFeedback?.impactOccurred?.('light');
+  track('tts_tags', help ? 'help' : 'open');
+}
+function cueClose(now = false) {
+  const m = CUE.el; if (!m) return; CUE.el = null; clearTimeout(CUE.demoT);
+  if ($('#sheet')?.hidden !== false) { document.body.classList.remove('lock'); tg?.BackButton?.hide(); }   // a product page under it keeps its own
+  if (now || reduceMotion) { m.remove(); return; }
+  m.classList.add('closing'); setTimeout(() => m.remove(), 190);
+}
+
 // the voice / speed choice is kept on the server (the bot uses the same one); a few quick taps = one request
 const savePrefs = () => { clearTimeout(ttsPrefT); ttsPrefT = setTimeout(() => api('/api/tts/prefs', { voice: T.voice, speed: T.speed, format: T.format }).catch(() => {}), 500); };
 function ttsVoice(id) {
@@ -1505,6 +1618,10 @@ document.addEventListener('click', async (e) => {
   // "Ovoz" tab (the sample button sits inside a voice card: it is checked first, so it plays instead of selecting)
   if ((x = t.closest('[data-apk]'))) { e.preventDefault(); apToggle(x.dataset.apk, x.dataset.src); return; }
   if ((x = t.closest('[data-apseek]'))) { const b = x.getBoundingClientRect(); apSeek(x.dataset.apseek, x.dataset.src, (e.clientX - b.left) / (b.width || 1)); return; }
+  if ((x = t.closest('[data-cue]'))) { const inSheet = !!x.closest('#cueM'); cueInsert(x.dataset.cue, x); if (inSheet) cueClose(); return; }
+  if ((x = t.closest('[data-cuepick]'))) { cueOpen(x.dataset.cuepick === 'help'); return; }
+  if ((x = t.closest('[data-cuetab]'))) { if (Number(x.dataset.cuetab) !== CUE.tab) { cueTab(x.dataset.cuetab); tg?.HapticFeedback?.selectionChanged(); } return; }
+  if (t.closest('[data-cueclose]') || t.id === 'cueM') { cueClose(); return; }   // the X or the dimmed backdrop
   if ((x = t.closest('[data-tvoice]'))) { ttsVoice(x.dataset.tvoice); return; }
   if ((x = t.closest('[data-tspeed]'))) { ttsSpeed(Number(x.dataset.tspeed)); return; }
   if ((x = t.closest('[data-tformat]'))) { ttsFormat(x.dataset.tformat); return; }
@@ -1598,7 +1715,8 @@ document.addEventListener('load', (e) => {
   if (t && i.naturalWidth && i.naturalHeight) { t.style.setProperty('--ar', clampAr(i.naturalWidth / i.naturalHeight)); t.dataset.known = '1'; }
 }, true);
 tg?.BackButton?.onClick(closeSheet);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('pfs')) state.exitPfs?.(); });
+tg?.BackButton?.onClick(() => cueClose());   // the cue picker first (closeSheet ignores a hidden product page)
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && CUE.el) { cueClose(); return; } if (e.key === 'Escape' && document.body.classList.contains('pfs')) state.exitPfs?.(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) hideAllReveals(); else if (state.loaded) refresh({ quiet: true }).catch(() => {}); });   // secrets are wiped as soon as the app goes to the background
 addEventListener('pagehide', hideAllReveals);
 document.addEventListener('input', (e) => { if (e.target.id === 'ttsText') ttsInput(e.target); });

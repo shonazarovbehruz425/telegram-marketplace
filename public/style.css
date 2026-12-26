@@ -973,3 +973,66 @@ html.lite .tts-hero::after{display:none}
   .tts-ta{min-height:180px}
 }
 .tts-err{margin:0;padding:10px 12px;border:2px solid var(--ink);border-radius:14px;background:#ffd5cf;font:700 13px/18px var(--f-body);animation:fadeUp .25s ease}
+/* [emotion] cues: ONE scrollable line of chips over the text (34px), everything else lives in a bottom sheet (no layout space) */
+.cue-strip{display:flex;gap:6px;overflow-x:auto;margin:-2px -14px 0;padding:2px 14px 4px;scrollbar-width:none;-webkit-overflow-scrolling:touch;
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 12px,#000 calc(100% - 24px),transparent);mask-image:linear-gradient(90deg,transparent,#000 12px,#000 calc(100% - 24px),transparent)}
+.cue-strip::-webkit-scrollbar{display:none}
+.cue-c{flex:none;display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px 0 7px;border:1.5px solid var(--ink);border-radius:99px;background:#fff;font:700 12px/16px var(--f-body);white-space:nowrap;box-shadow:2px 2px 0 var(--ink);transition:transform .1s,box-shadow .1s}
+.cue-c i,.cue-g i,.cue-top h3 i,.cue-tabs button i{font-style:normal;line-height:1}
+.cue-c i{font-size:14px}
+.cue-c:active{transform:translate(2px,2px);box-shadow:none}
+.cue-all{background:var(--ink);color:var(--yellow)}
+.cue-pop{animation:cuePop .34s cubic-bezier(.3,1.5,.5,1)}
+@keyframes cuePop{0%{transform:none}30%{transform:scale(.86,.8)}65%{transform:scale(1.1,1.08)}100%{transform:none}}
+.cue-ghost{position:fixed;z-index:95;pointer-events:none;padding:2px 8px;border:1.5px solid var(--ink);border-radius:8px;background:var(--yellow);color:var(--ink);font:700 11.5px/16px var(--f-mono);white-space:nowrap;box-shadow:2px 2px 0 var(--ink);will-change:transform,opacity}
+.tts-ta.cue-glow{animation:cueGlow .7s ease-out}
+@keyframes cueGlow{0%{box-shadow:0 0 0 0 rgba(52,211,153,.95)}35%{box-shadow:0 0 0 5px rgba(52,211,153,.55)}100%{box-shadow:0 0 0 3px rgba(52,211,153,0)}}
+/* "🎭 3 ta emotsiya · hisobga kirmaydi" under the counter */
+.tts-cues{align-self:flex-start;display:inline-flex;align-items:center;margin:-5px 0 0;padding:1px 9px;border:1px dashed rgba(13,13,13,.45);border-radius:99px;background:rgba(255,255,255,.6);font:700 11.5px/16px var(--f-body);color:var(--var);animation:fadeUp .25s ease}
+.tts-cues.cue-bump{animation:cueBump .32s cubic-bezier(.3,1.5,.5,1)}
+@keyframes cueBump{40%{transform:scale(1.08)}}
+/* the picker sheet: fixed height (switching tabs never jumps), only the body scrolls */
+.cue-card{gap:10px;height:min(76vh,580px);height:min(76dvh,580px);overflow:hidden;padding-bottom:0}
+.cue-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.modal-card .cue-top h3{display:flex;align-items:center;gap:8px;min-width:0;font-size:20px;line-height:24px}
+.cue-x{flex:none;width:34px;height:34px;border:2px solid var(--ink);border-radius:50%;background:#fff;display:grid;place-items:center;box-shadow:2px 2px 0 var(--ink)}
+.cue-x:active{transform:scale(.92)}
+.cue-lead{margin:-4px 0 0;font:500 12.5px/17px var(--f-body);color:var(--var)}
+.cue-tabs{position:relative;display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));padding:4px;border:2px solid var(--ink);border-radius:18px;background:#fff;box-shadow:2px 2px 0 var(--ink)}
+.cue-ind{position:absolute;top:4px;bottom:4px;left:4px;width:calc((100% - 8px) / var(--n));border-radius:13px;background:var(--ink);transform:translateX(calc(var(--i) * 100%));transition:transform .32s cubic-bezier(.3,1.25,.5,1);pointer-events:none}
+.cue-tabs button{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0;padding:5px 2px;border-radius:13px;font:700 11px/14px var(--f-body);transition:color .2s}
+.cue-tabs button i{font-size:16px}
+.cue-tabs button span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cue-tabs button.on{color:var(--yellow)}
+.cue-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;margin:0 -16px;padding:4px 16px calc(18px + var(--safe-b))}
+.cue-sw{animation:fadeUp .22s ease}
+.cue-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:8px}
+.cue-g{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0;padding:9px 4px 7px;border:2px solid var(--ink);border-radius:16px;background:#fff;box-shadow:2px 2px 0 var(--ink);text-align:center;
+  animation:cardIn .3s cubic-bezier(.2,.8,.2,1) backwards;animation-delay:calc(var(--i,0) * 18ms);transition:transform .1s,box-shadow .1s}
+.cue-g i{font-size:24px;line-height:28px}
+.cue-g span,.cue-g code{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cue-g span{font:700 12.5px/16px var(--f-body)}
+.cue-g code{font:600 10px/13px var(--f-mono);color:var(--var)}
+.cue-g:active{transform:translate(2px,2px);box-shadow:none}
+@media (hover:hover){.cue-c:hover,.cue-g:hover{transform:translate(-1px,-1px);box-shadow:3px 3px 0 var(--ink)}}
+.cue-free{margin:10px 0 0;font:500 11.5px/16px var(--f-body);color:var(--var)}
+/* "how it works": a fake textarea types the sample, each cue lights up as a pill the moment it is closed */
+.cue-how{display:flex;flex-direction:column;gap:10px}
+.cue-demo{min-height:64px;padding:11px 13px;border:2px solid var(--ink);border-radius:16px;background:#fff;font:500 15px/24px var(--f-body);box-shadow:inset 0 2px 0 rgba(13,13,13,.06);word-break:break-word}
+.cue-caret{display:inline-block;width:2px;height:18px;margin-left:1px;vertical-align:-3px;background:var(--ink);animation:cueBlink 1s steps(1) infinite}
+@keyframes cueBlink{50%{opacity:0}}
+.cue-pill{display:inline-block;padding:0 7px;margin:0 1px;border:1.5px solid var(--ink);border-radius:8px;background:var(--yellow);font:700 12.5px/20px var(--f-mono)}
+.cue-pill.cue-lit{animation:cueLit .45s cubic-bezier(.3,1.5,.5,1)}
+@keyframes cueLit{0%{transform:scale(.7);background:#fff}50%{transform:scale(1.12);box-shadow:0 0 0 4px rgba(255,225,124,.75)}100%{transform:none}}
+.cue-part{font:600 12.5px/20px var(--f-mono);color:var(--var)}
+.cue-tips{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.cue-tips li{padding:8px 11px;border:1.5px solid var(--ink);border-radius:13px;background:rgba(255,255,255,.7);font:600 12.5px/17px var(--f-body);animation:fadeUp .3s ease backwards;animation-delay:calc(var(--i,0) * 60ms)}
+html.lite .cue-g,html.lite .cue-tips li{animation:none}
+html.lite .cue-strip{-webkit-mask-image:none;mask-image:none}
+@media (prefers-reduced-motion:reduce){.cue-g,.cue-tips li,.cue-sw,.cue-caret,.tts-cues{animation:none}.cue-ind{transition:none}}
+@media (min-width:900px){
+  .cue-strip{flex-wrap:wrap;overflow:visible;margin:-2px 0 0;padding:2px 2px 4px;-webkit-mask-image:none;mask-image:none}   /* a mouse cannot swipe a row sideways: on a computer the chips wrap */
+  .cue-m{align-items:center}
+  .cue-card{max-width:560px;height:min(80vh,600px);border-bottom:2px solid var(--ink);border-radius:28px;box-shadow:6px 6px 0 var(--ink)}
+}
+.cue-m.closing,.cue-m.closing *{pointer-events:none}   /* the closing animation takes no taps: a double tap inserted a cue twice */

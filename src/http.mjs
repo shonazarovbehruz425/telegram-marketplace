@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { tr, isLang } from './i18n.mjs';
 import { esc, fmt } from './util.mjs';
+import { tagCatalog } from './tts-tags.mjs';
 
 // what the Mini App may report (anything else is ignored)
 const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
@@ -175,7 +176,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
 
   // ---- text-to-speech (src/tts.mjs) for the Mini App "Ovoz" tab ----
   // generate() error code -> HTTP status: the client shows `error` (already in the customer's language) and branches on `code`
-  const TTS_STATUS = { off: 503, empty: 400, too_long: 400, no_voice: 400, running: 409, busy: 503, insufficient: 402, failed: 502, price: 409 };
+  const TTS_STATUS = { off: 503, empty: 400, too_long: 400, no_voice: 400, running: 409, busy: 503, insufficient: 402, failed: 502, price: 409, cues: 400 };
   // what the composer needs to price a text before sending it (the server stays authoritative: db.ttsReserve charges atomically)
   const ttsQuote = async (uid) => { const q = await core.tts.quote(uid, 0); return { freeLeft: q.freeLeft, freeDaily: q.freeDaily, price: q.price, max: q.max, exempt: q.exempt }; };
   const ttsItem = (j, uid) => ({ id: j.id, text: String(j.text || '').slice(0, 160), chars: j.chars, cost: Number(j.cost_uzs) || 0, voice: j.voice_name || '', speed: Number(j.speed) || 1,
@@ -228,6 +229,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       return jsonZ(req, res, 200, {
         on: tts.enabled(),
         voices: c.voices.map((v) => ({ id: v.id, name: v.name || '', lang: v.lang || '', sample: /^https:\/\//i.test(v.sample || '') ? v.sample : '', cover: /^https:\/\//i.test(v.cover || '') ? v.cover : '', default: !!v.default })),
+        tags: tagCatalog(row.lang || 'uz'),   // [emotion] cues for the composer, in the customer's language
         voice: pf.voice?.id || null, speed: c.speedOk ? pf.speed : 1, speeds: c.speedOk ? tts.SPEEDS : [], speedOk: c.speedOk, format: pf.format, formats: tts.FORMATS, quote, balance,
         history: hist.map((j) => ttsItem(j, user.id)),
       });

@@ -231,6 +231,21 @@ ok('result is a file: MP3 via sendAudio (title, performer, 192 kbps), WAV via se
 }
 ok('free Fish models: speed left out (they read at 1x), a prosody 400 is retried without it; paid models keep the speed');
 
+// ---------- [emotion] cues: free, but not an unlimited free payload; S1 (parenthesised markers) counts everything ----------
+{
+  const calls0 = fish.calls.length;
+  let r = await tts.generate(ADMIN, { text: 'Salom ' + '[happy] '.repeat(61) });
+  assert.equal(r.error, 'cues'); assert.equal(r.max, 60); assert.equal(fish.calls.length, calls0, 'nothing sent to Fish');
+  r = await tts.generate(ADMIN, { text: 'Hi ' + ('[' + 'a'.repeat(48) + ']').repeat(55) });
+  assert.equal(r.error, 'cues', 'raw text far over the limit'); 
+  r = await tts.generate(ADMIN, { text: '[happy] [break] [laughing]' }); assert.equal(r.error, 'empty', 'cues only');
+  r = await tts.generate(ADMIN, { text: '[whispering] Bu sir. [laughing] Ha-ha' });
+  assert.equal(r.ok, true); assert.equal(r.job.chars, 13, 'cues are not counted'); assert.match(fish.calls.at(-1).text, /^\[whispering\] Bu sir\. \[laughing\] Ha-ha$/, 'sent to Fish as typed');
+  const s1 = createTts({ env: { ...env, FISH_MODEL: 's1' }, db, core, tg, fetchImpl: ttsFetch });
+  r = await s1.generate(ADMIN, { text: '[happy] Salom' }); assert.equal(r.job.chars, 13, 'S1 reads brackets aloud: counted');
+}
+ok('emotion cues: free and passed through; at most 60 per text and a bounded raw size; cue-only text is empty; S1 counts brackets');
+
 // CORE_TESTS_END
 
 console.log(`\nALL ${n} TTS CHECKS PASSED`);

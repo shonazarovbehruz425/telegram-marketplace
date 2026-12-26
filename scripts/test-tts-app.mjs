@@ -14,6 +14,8 @@ import { createBot } from '../src/bot.mjs';
 import { createHttp } from '../src/http.mjs';
 import { createAdmin } from '../src/admin.mjs';
 import { createStorage } from '../src/storage.mjs';
+import { CUE_RE, tagCatalog } from '../src/tts-tags.mjs';
+import { charCount, cleanText } from '../src/tts.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
@@ -106,6 +108,19 @@ assert.deepEqual(r.body.speeds, [0.75, 0.9, 1, 1.15, 1.3, 1.5]);
 assert.equal(r.body.format, 'mp3', 'no preference yet -> MP3'); assert.deepEqual(r.body.formats, ['mp3', 'wav']);
 assert.deepEqual(r.body.quote, { freeLeft: 20, freeDaily: 20, price: 1000, max: 200, exempt: false });
 assert.equal(r.body.balance, 0); assert.deepEqual(r.body.history, []);
+// [emotion] cues for the composer chips / picker, in the customer's language
+assert.deepEqual(r.body.tags, tagCatalog('uz'), 'GET /api/tts carries the cue catalog');
+assert.deepEqual(r.body.tags.map((g) => g.id), ['emo', 'tone', 'sound', 'pause']);
+for (const k of ['happy', 'excited', 'sad', 'whispering', 'laughing', 'sighing', 'break', 'angry']) assert.ok(r.body.tags.some((g) => g.tags.some((t) => t.tag === k)), `quick chip ${k} exists in the catalog`);
+assert.ok(r.body.tags.every((g) => g.name && g.tags.every((t) => t.tag && t.emoji && t.label)));
+// the Mini App prices on the device: its copy of CUE_RE and its character count must be the server's, or the live price lies
+{ const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+  const line = (re) => { const m = app.match(re); assert.ok(m, 'app.js: ' + re); return m[0]; };
+  const appRe = line(/^const CUE_RE = .+;$/m);
+  assert.equal(appRe, `const CUE_RE = ${CUE_RE.toString()};`, 'public/app.js CUE_RE == src/tts-tags.mjs CUE_RE');
+  const ttsLen = new Function(`${line(/^const ttsClean = .+;$/m)}\n${appRe}\n${line(/^const ttsLen = .+;/m)}\nreturn ttsLen;`)();
+  for (const t of ['Salom!', '  [happy]   Salom!  [laughing] Ha-ha ', '[whispering] Bu sir.\n\n\n[break] Tamom', '<whisper>sekin</whisper> va [whispering nervously] yana', '[break]', '😊 [sad]emoji\t\tbor', '[unclosed salom', '[a][b][c] x', 'a\r\nb [' + 'x'.repeat(60) + '] c'])
+    assert.equal(ttsLen(t), charCount(cleanText(t)), `device count == server count for ${JSON.stringify(t)}`); }
 const aq = (await U(ADMIN, '/api/tts')).body.quote; assert.equal(aq.exempt, true); assert.equal(aq.freeLeft, null, 'admins: no limit');
 ok('GET /api/tts: voices (https-only samples), default voice + speed + format (mp3), speeds, formats, quote, balance, empty history');
 
@@ -124,6 +139,7 @@ r = await U(U1, '/api/tts/prefs', { format: 'wav' }); assert.equal(r.status, 200
 r = await U(U1, '/api/tts'); assert.equal(r.body.voice, 'v-uz'); assert.equal(r.body.speed, 0.9); assert.equal(r.body.format, 'wav', 'format persisted');
 assert.equal((await db.getTtsPrefs(U1)).tts_format, 'wav');
 r = await U(U1, '/api/tts/prefs', { format: 'mp3' }); assert.equal(r.body.format, 'mp3'); assert.equal(r.body.speed, 0.9, 'speed kept when only the format changes');
+ok('GET /api/tts: cue catalog (uz) with the quick chips; the Mini App cue regex + character count match the server');
 ok('POST /api/tts/prefs: unknown voice / speed / format refused (400 format), partial updates kept, format persisted');
 
 // ---------- generate: free allowance, chat voice message, history ----------

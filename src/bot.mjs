@@ -4,6 +4,7 @@ import { aspectLabel } from './format.mjs';
 import { tr, LANGS, TABLES, isLang } from './i18n.mjs';
 import { SECTIONS, isSection } from './sections.mjs';
 import { cleanText, charCount } from './tts.mjs';
+import { tagCatalog, cueCount } from './tts-tags.mjs';
 
 const PAGE = 8;
 const BUY_PAGE = 20;   // purchases per page of "Xaridlarim"
@@ -523,6 +524,7 @@ export function createBot({ db, tg, core, env }) {
     const rows = [
       [{ text: t.btn_tts_voice(name), callback_data: `tv:${voicePage(pf.voice)}` }],
       [...(c.speedOk ? [{ text: t.btn_tts_speed(pf.speed), callback_data: 'tsp' }] : []), { text: t.btn_tts_format(pf.format), callback_data: 'tfm' }],
+      [{ text: t.btn_tts_emo, callback_data: 'tem:0' }],
       ...ttsAppRow(t),
       backRow('home', t),
     ];
@@ -559,6 +561,21 @@ export function createBot({ db, tg, core, env }) {
     return { text: t.tts_speed_head(cur), markup: { inline_keyboard: rows } };
   }
 
+  // "🎭 Emotsiyalar": how to make the voice laugh / whisper / pause - one tag group per screen (tem:<group index>), the groups in one
+  // row, the Mini App's tag picker (inserts a tag at the cursor) for those who would rather tap than type
+  async function ttsEmoView(userId, gi) {
+    const u = await db.getUser(userId);
+    const t = tr(u?.lang);
+    const groups = tagCatalog(isLang(u?.lang) ? u.lang : 'uz');
+    const i = Math.min(Math.max(0, Math.trunc(Number(gi)) || 0), groups.length - 1);
+    const rows = [
+      groups.map((g, j) => ({ text: `${g.emoji} ${g.name}${j === i ? ' ✓' : ''}`, callback_data: `tem:${j}`, ...(j === i ? { style: 'success' } : {}) })),
+      ...(core.httpsUrl() ? [[{ text: t.btn_tts_emo_app, web_app: { url: `${core.httpsUrl()}/?tts=1` } }]] : []),
+      backRow('tt', t),
+    ];
+    return { text: t.tts_emo(groups[i], i, groups.length), markup: { inline_keyboard: rows } };
+  }
+
   // the buttons under a generated file: again / up to 3 other voices / the other format / settings / Mini App
   function ttsResultMarkup(t, job, voice) {
     const vs = core.tts.voices();
@@ -588,7 +605,7 @@ export function createBot({ db, tg, core, env }) {
       else await send(chat, esc(core.tts.errorText(t, r)), replyTo(replyId));
       return r;
     }
-    const caption = t.tts_caption(r.voice?.name || '', r.job?.chars ?? charCount(text), r.cost, r.job?.duration, r.format);
+    const caption = t.tts_caption(r.voice?.name || '', r.job?.chars ?? charCount(text), r.cost, r.job?.duration, r.format, cueCount(text));
     const m = await core.tts.sendToChat(chat, r, { caption, reply_to: replyId, reply_markup: ttsResultMarkup(t, r.job, r.voice) }).catch((e) => { console.error('[tts send]', r.job?.id, e.message); return null; });
     if (!m) {   // nothing reached the chat (bot-only result): the customer must not pay for it
       const f = await db.ttsUndeliverable(r.job.id, 'telegram refused the file').catch(() => null);
@@ -961,6 +978,7 @@ export function createBot({ db, tg, core, env }) {
       if (cmd === 'profile' || cmd === 'balance' || cmd === 'ref') { const v = await profileView(uid); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'help') return send(chat, t.help);
       if (cmd === 'voice' || cmd === 'tts') { if (!core.tts.enabled()) return send(chat, t.e_tts_off); const v = await ttsView(uid); return send(chat, v.text, { reply_markup: v.markup }); }
+      if (cmd === 'emotions' || cmd === 'emo') { if (!core.tts.enabled()) return send(chat, t.e_tts_off); const v = await ttsEmoView(uid, 0); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'claim') {
         const code = db.getSetting('setup_code');
         if (code && arg.trim() === code) {
@@ -1063,7 +1081,7 @@ export function createBot({ db, tg, core, env }) {
       if (!core.tts.enabled()) return answer(cb.id, t.e_tts_off, true);
       return onTtsAgain(cb, t, kind, arg);
     }
-    if (['tt', 'tv', 'tvs', 'tsp', 'tss', 'tfm'].includes(kind)) {
+    if (['tt', 'tv', 'tvs', 'tsp', 'tss', 'tfm', 'tem'].includes(kind)) {
       if (!core.tts.enabled()) return answer(cb.id, t.e_tts_off, true);
       if (kind === 'tfm') {   // MP3 <-> WAV
         const f = otherFormat((await core.tts.prefs(uid)).format);
@@ -1072,6 +1090,7 @@ export function createBot({ db, tg, core, env }) {
         return editOrSend(cb, await ttsView(uid));
       }
       if (kind === 'tt') { await answer(cb.id); return editOrSend(cb, await ttsView(uid)); }
+      if (kind === 'tem') { await answer(cb.id); return editOrSend(cb, await ttsEmoView(uid, arg)); }
       if (kind === 'tv') { await answer(cb.id); return editOrSend(cb, await ttsVoicesView(uid, Number(arg) || 0)); }
       if (kind === 'tsp') { await answer(cb.id); return editOrSend(cb, await ttsSpeedView(uid)); }
       if (kind === 'tvs') {   // tvs:<index>:<id prefix>
@@ -1301,9 +1320,10 @@ export function createBot({ db, tg, core, env }) {
   async function syncProfile() {
     const base = core.httpsUrl();
     // command list in every language (Telegram shows the one that matches the customer's app language; Uzbek is the default)
-    // /voice is listed only while text-to-speech is usable (this runs every 30 s, so switching it in the admin panel shows up soon)
-    const list = ['start', 'catalog', ...(core.tts.enabled() ? ['voice'] : []), 'about', 'profile', 'my', 'lang', 'help'];
-    const cmds = (T) => list.map((command) => ({ command, description: command === 'voice' ? T.cmd_voice : T.cmd[command] }));
+    // /voice and /emotions are listed only while text-to-speech is usable (this runs every 30 s, so switching it in the admin panel shows up soon)
+    const list = ['start', 'catalog', ...(core.tts.enabled() ? ['voice', 'emotions'] : []), 'about', 'profile', 'my', 'lang', 'help'];
+    const own = { voice: 'cmd_voice', emotions: 'cmd_emotions' };
+    const cmds = (T) => list.map((command) => ({ command, description: own[command] ? T[own[command]] : T.cmd[command] }));
     await tgSafe('setMyCommands', { commands: cmds(TABLES.uz) });
     for (const l of ['en', 'ru']) await tgSafe('setMyCommands', { commands: cmds(TABLES[l]), language_code: l });
     if (base && base !== lastMenuUrl) {

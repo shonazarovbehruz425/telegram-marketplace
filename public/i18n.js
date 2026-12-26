@@ -114,6 +114,13 @@ window.I18N = {
     tts_res_h: 'Tayyor ovoz', tts_sent: 'Fayl chatga ham yuborildi', tts_not_sent: "Chatga yuborib bo'lmadi - botni ishga tushiring", tts_dl: 'Yuklab olish', tts_done: 'Ovoz tayyor! 🎙',
     tts_hist_h: 'Oxirgi ovozlar', tts_hist_empty: "Hali ovoz generatsiya qilinmagan. Birinchisini hozir generatsiya qiling!", tts_play_err: "Ovozni ijro etib bo'lmadi", tts_dl_started: 'Yuklab olinmoqda…',
     tts_off_t: "Ovoz generatsiya qilish o'chirilgan", tts_off: "Bu bo'lim hozircha ishlamayapti. Keyinroq qaytib keling.", tts_chars: (n) => `${n} belgi`, tts_free_word: 'bepul', tts_price_note: (p) => `1000 belgi = ${p} so'm`,
+    // [emotion] cues (the chip strip over the text + the picker sheet)
+    cue_all: 'Emotsiya', cue_title: 'Emotsiya bilan gapirtirish', cue_close: 'Yopish', cue_help_tab: 'Qanday?', cue_count: (n) => `${n} ta emotsiya · hisobga kirmaydi`,
+    cue_lead: "Kvadrat qavsdagi so'z ovozga his beradi: u o'qilmaydi va pulga hisoblanmaydi. Bosing - u matnga qo'shiladi.",
+    cue_free: "O'zingiz ham inglizcha yozishingiz mumkin: [whispering nervously], [laughing softly]…",
+    cue_demo: '[whispering] Bu sir... [laughing] Ha-ha!', cue_tip1: "🎯 Emotsiyani jumlaning oldiga qo'ying - keyingi gap shu ohangda o'qiladi.",
+    cue_tip2: "😂 [laughing] dan keyin kulgining o'zini yozing: «Ha-ha».", cue_tip3: "✋ Bir jumlada 2-3 tadan ko'p emas, bitta asosiy his yaxshiroq.",
+    cue_tip4: '✍️ Inglizcha erkin ibora ham ishlaydi: [whispering nervously].', cue_note: 'Maslahat: emotsiya qisqa jumlalarda eng aniq eshitiladi.',
   },
 
   en: {
@@ -209,6 +216,12 @@ window.I18N = {
     tts_res_h: 'Your voice', tts_sent: 'The file was also sent to your chat', tts_not_sent: 'Could not send it to the chat - start the bot first', tts_dl: 'Download', tts_done: 'Voice is ready! 🎙',
     tts_hist_h: 'Recent voices', tts_hist_empty: 'No voices yet. Generate your first one now!', tts_play_err: 'Could not play the voice', tts_dl_started: 'Downloading…',
     tts_off_t: 'Voice generation is off', tts_off: 'This section is not available right now. Please come back later.', tts_chars: (n) => `${n} chars`, tts_free_word: 'free', tts_price_note: (p) => `1000 chars = ${p} UZS`,
+    cue_all: 'Emotion', cue_title: 'Speak with emotion', cue_close: 'Close', cue_help_tab: 'How?', cue_count: (n) => `${n} emotion${n === 1 ? '' : 's'} · not counted`,
+    cue_lead: 'A word in square brackets gives the voice a feeling: it is not read aloud and not charged. Tap one to add it to the text.',
+    cue_free: 'You can write your own in English too: [whispering nervously], [laughing softly]…',
+    cue_demo: "[whispering] It's a secret... [laughing] Ha-ha!", cue_tip1: '🎯 Put the cue before the sentence - what follows is read in that tone.',
+    cue_tip2: '😂 After [laughing] write the laugh itself: "Ha-ha".', cue_tip3: '✋ 2-3 cues per sentence at most; one main feeling works best.',
+    cue_tip4: '✍️ Free English phrases work too: [whispering nervously].', cue_note: 'Tip: emotions are clearest in short sentences.',
   },
 
   ru: {
@@ -304,5 +317,11 @@ window.I18N = {
     tts_res_h: 'Готовая озвучка', tts_sent: 'Файл также отправлен в чат', tts_not_sent: 'Не удалось отправить в чат - запустите бота', tts_dl: 'Скачать', tts_done: 'Озвучка готова! 🎙',
     tts_hist_h: 'Последние озвучки', tts_hist_empty: 'Озвучек пока нет. Сгенерируйте первую прямо сейчас!', tts_play_err: 'Не удалось воспроизвести', tts_dl_started: 'Скачивание…',
     tts_off_t: 'Озвучка отключена', tts_off: 'Раздел сейчас недоступен. Загляните позже.', tts_chars: (n) => `${n} симв.`, tts_free_word: 'бесплатно', tts_price_note: (p) => `1000 симв. = ${p} сум`,
+    cue_all: 'Эмоция', cue_title: 'Озвучка с эмоциями', cue_close: 'Закрыть', cue_help_tab: 'Как?', cue_count: (n) => `эмоций: ${n} · не считаются`,
+    cue_lead: 'Слово в квадратных скобках задаёт голосу чувство: оно не читается вслух и не оплачивается. Нажмите - и оно добавится в текст.',
+    cue_free: 'Можно писать и свои, по-английски: [whispering nervously], [laughing softly]…',
+    cue_demo: '[whispering] Это секрет... [laughing] Ха-ха!', cue_tip1: '🎯 Ставьте эмоцию перед фразой - следующее предложение прозвучит в этом тоне.',
+    cue_tip2: '😂 После [laughing] напишите сам смех: «Ха-ха».', cue_tip3: '✋ Не больше 2-3 меток на предложение, лучше одно главное чувство.',
+    cue_tip4: '✍️ Свободные английские фразы тоже работают: [whispering nervously].', cue_note: 'Совет: эмоции лучше всего слышны в коротких фразах.',
   },
 };
