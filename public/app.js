@@ -607,6 +607,33 @@ function apSeek(key, src, frac) {
 }
 const apStop = () => { if (AP.el && !AP.el.paused) AP.el.pause(); };
 
+// ---- voices by language: chips above the cards (only languages that have voices; "Boshqa" = no / another language) ----
+const vLangOf = (v) => (LANGS.includes(v.lang) ? v.lang : 'other');
+let vLangSel = (() => { try { return localStorage.getItem('ttsVLang') || 'all'; } catch { return 'all'; } })();
+function vLangs() {
+  const n = { all: T.voices.length }; for (const v of T.voices) n[vLangOf(v)] = (n[vLangOf(v)] || 0) + 1;
+  const list = ['all', ...LANGS.filter((l) => n[l]), ...(n.other ? ['other'] : [])];
+  if (!list.includes(vLangSel)) vLangSel = 'all';   // the chosen language has no voices any more
+  return { list, n };
+}
+const shownVoices = () => (vLangSel === 'all' ? T.voices : T.voices.filter((v) => vLangOf(v) === vLangSel));
+function vLangChips() {
+  const { list, n } = vLangs();
+  if (list.length <= 2) return '';   // one language only: nothing to choose
+  const lab = (l) => (l === 'all' ? `<b>${esc(_t('tts_vl_all'))}</b>` : l === 'other' ? `${EM('globe', 'flag')}<b>${esc(_t('tts_vl_other'))}</b>` : `${EM('flag-' + l, 'flag')}<b>${esc(I18N[l].name)}</b>`);
+  return `<div class="tv-langs" role="tablist" aria-label="${esc(_t('tts_vl_aria'))}">${list.map((l) => `<button role="tab" class="tvl${l === vLangSel ? ' on' : ''}" data-tvlang="${l}" aria-selected="${l === vLangSel}">${lab(l)}<em class="tnum">${fmt(n[l] || 0)}</em></button>`).join('')}</div>`;
+}
+// a tap on a language: the cards of that language slide in (the selected voice stays selected even when it is filtered out)
+function ttsVLang(l) {
+  if (l === vLangSel) return;
+  vLangSel = l; try { localStorage.setItem('ttsVLang', l); } catch {}
+  track('tts_vlang', l);
+  const box = $('#ttsVLangs'); if (box) box.innerHTML = vLangChips();
+  const row = $('#ttsVoices');
+  if (row) { row.classList.remove('noanim'); row.innerHTML = shownVoices().map(voiceCard).join(''); row.scrollLeft = 0; restart(row, 'tv-swap'); }
+  const c = $('#ttsVCount'); if (c) c.textContent = fmt(shownVoices().length);
+  $('#main').dataset.h = ''; apSync(); tg?.HapticFeedback?.selectionChanged();
+}
 function voiceCard(v, i = 0) {
   const on = v.id === T.voice; const key = `s:${v.id}`;
   const flag = LANGS.includes(v.lang) ? EM('flag-' + v.lang, 'flag') : v.lang ? `<i class="tv-lc">${esc(String(v.lang).slice(0, 5).toUpperCase())}</i>` : '';
@@ -647,8 +674,9 @@ function viewVoice() {
       <div class="th-t"><h2>${esc(_t('tts_title'))}</h2><p>${esc(_t('tts_lead'))}</p></div>
       <div class="th-pills"><span class="th-pill y">${ic('spark', 'sm')}<span id="ttsFree">${esc(freePill())}</span></span>${q.price > 0 && !q.exempt ? `<span class="th-pill">${ic('wallet', 'sm')}${esc(_t('tts_price_note', fmt(q.price)))}</span>` : ''}</div></section>
     <div class="tts-grid"><div class="tts-main">
-      <section class="tts-sec"><div class="tts-sh"><h3>${esc(_t('tts_voices_h'))}</h3><span class="tnum">${T.voices.length}</span></div>
-        <div class="tv-row" id="ttsVoices">${T.voices.map(voiceCard).join('')}</div></section>
+      <section class="tts-sec"><div class="tts-sh"><h3>${esc(_t('tts_voices_h'))}</h3><span class="tnum" id="ttsVCount">${fmt(shownVoices().length)}</span></div>
+        <div id="ttsVLangs">${vLangChips()}</div>
+        <div class="tv-row" id="ttsVoices">${shownVoices().map(voiceCard).join('')}</div></section>
       <article class="card glass tts-card">
         <div class="tts-h"><h3>${ic('text', 'sm')}${esc(_t('tts_text_h'))}</h3><button class="tts-x" data-ttsclear${T.text ? '' : ' hidden'}>${ic('x', 'sm')}${esc(_t('tts_clear'))}</button></div>
         ${cueStrip()}
@@ -811,7 +839,7 @@ const savePrefs = () => { clearTimeout(ttsPrefT); ttsPrefT = setTimeout(() => ap
 function ttsVoice(id) {
   if (id === T.voice || !T.voices.some((v) => v.id === id)) return;
   T.voice = id; track('tts_voice', id);
-  const row = $('#ttsVoices'); if (row) { const x = row.scrollLeft; row.innerHTML = T.voices.map(voiceCard).join(''); row.scrollLeft = x; row.classList.add('noanim'); }
+  const row = $('#ttsVoices'); if (row) { const x = row.scrollLeft; row.innerHTML = shownVoices().map(voiceCard).join(''); row.scrollLeft = x; row.classList.add('noanim'); }
   $('#main').dataset.h = ''; apSync(); savePrefs(); tg?.HapticFeedback?.selectionChanged();
 }
 function ttsSpeed(s) {
@@ -1630,6 +1658,7 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-cuepick]'))) { cueOpen(x.dataset.cuepick === 'help'); return; }
   if ((x = t.closest('[data-cuetab]'))) { if (Number(x.dataset.cuetab) !== CUE.tab) { cueTab(x.dataset.cuetab); tg?.HapticFeedback?.selectionChanged(); } return; }
   if (t.closest('[data-cueclose]') || t.id === 'cueM') { cueClose(); return; }   // the X or the dimmed backdrop
+  if ((x = t.closest('[data-tvlang]'))) { ttsVLang(x.dataset.tvlang); return; }
   if ((x = t.closest('[data-tvoice]'))) { ttsVoice(x.dataset.tvoice); return; }
   if ((x = t.closest('[data-tspeed]'))) { ttsSpeed(Number(x.dataset.tspeed)); return; }
   if ((x = t.closest('[data-tformat]'))) { ttsFormat(x.dataset.tformat); return; }

@@ -1043,3 +1043,17 @@ html.lite .cue-strip{-webkit-mask-image:none;mask-image:none}
 .cue-g .emo{width:30px;height:30px;filter:drop-shadow(0 2px 2px rgba(0,0,0,.18))}
 .cue-top h3 .emo{width:24px;height:24px;vertical-align:-.3em}
 .cue-g:active .emo,.cue-c:active .emo{transform:scale(.9)}
+/* voice languages: one compact scrollable line of chips above the voice cards (Mini App "Ovoz") */
+.tv-langs{display:flex;gap:6px;overflow-x:auto;margin:8px -16px 2px;padding:2px 16px 4px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.tv-langs::-webkit-scrollbar{display:none}
+.tvl{flex:none;display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px 0 7px;border:1.5px solid var(--ink);border-radius:99px;background:#fff;font:700 12px/16px var(--f-body);box-shadow:2px 2px 0 var(--ink);transition:transform .12s,box-shadow .12s,background .18s,color .18s}
+.tvl .flag{width:18px;height:18px}.tvl .tv-lc{font-style:normal;font-size:14px}
+.tvl em{font:700 10.5px/14px var(--f-mono);font-style:normal;padding:0 6px;border-radius:99px;background:rgba(0,0,0,.07)}
+.tvl:active{transform:translate(2px,2px);box-shadow:none}
+.tvl.on{background:var(--ink);color:var(--yellow);animation:tvl-pop .28s cubic-bezier(.3,1.5,.5,1)}.tvl.on em{background:rgba(255,255,255,.16)}
+@keyframes tvl-pop{0%{transform:scale(.92)}100%{transform:none}}
+.tv-row.tv-swap .tv{animation:tv-in .34s cubic-bezier(.2,.9,.3,1.2) both;animation-delay:calc(var(--i,0) * 35ms)}
+@keyframes tv-in{0%{opacity:0;transform:translateX(18px) scale(.94)}100%{opacity:1;transform:none}}
+@media (hover:hover){.tvl:hover{transform:translate(-1px,-1px);box-shadow:3px 3px 0 var(--ink)}}
+@media (prefers-reduced-motion:reduce){.tvl.on,.tv-row.tv-swap .tv{animation:none}}
+html.lite .tvl.on,html.lite .tv-row.tv-swap .tv{animation:none}
