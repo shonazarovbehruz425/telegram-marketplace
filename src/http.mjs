@@ -468,7 +468,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         const meta = all[m[1]];
         if (!meta || meta.ext !== m[2]) return res.writeHead(404, { 'Cache-Control': 'no-store' }).end('Not found');
         let buf = sampleMem.get(meta.key);
-        if (!buf) { buf = await core.storage.getBuffer(meta.key).catch(() => null); if (!buf) return res.writeHead(404).end('Not found'); sampleMem.set(meta.key, buf); if (sampleMem.size > 40) sampleMem.delete(sampleMem.keys().next().value); }
+        if (!buf) { buf = await core.storage.getBuffer(meta.key).catch(() => null); if (!buf) return res.writeHead(404).end('Not found'); if (buf.length <= 3 * 1048576) sampleMem.set(meta.key, buf); if (sampleMem.size > 40) sampleMem.delete(sampleMem.keys().next().value); }
         const type = { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[meta.ext];
         const size = buf.length; let start = 0, end = size - 1, status = 200;
         const h = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };

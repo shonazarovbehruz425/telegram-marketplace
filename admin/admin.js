@@ -44,7 +44,7 @@ const TITLES = {
 };
 let view = 'dash';
 const stAn = { days: 7 };
-const st = { users: { q: '', page: 1 }, orders: { status: '', page: 1, q: '' }, payments: { type: '', cur: '', page: 1, q: '' } };
+const st = { users: { q: '', page: 1, active: 0 }, orders: { status: '', page: 1, q: '' }, payments: { type: '', cur: '', page: 1, q: '' } };
 let productsCache = [];
 let meInfo = null;   // GET /me (stockKey state, storage)
 
@@ -153,7 +153,7 @@ function labelTables(root) {
   });
 }
 new MutationObserver(() => labelTables($('#view'))).observe($('#view'), { childList: true, subtree: true });
-$('#gs').addEventListener('keydown', (e) => { if (e.key === 'Enter') { st.users = { q: e.target.value.trim(), page: 1 }; show('users'); } });
+$('#gs').addEventListener('keydown', (e) => { if (e.key === 'Enter') { st.users = { q: e.target.value.trim(), page: 1, active: 0 }; show('users'); } });
 document.addEventListener('keydown', (e) => {
   if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !$('#app').hidden) { e.preventDefault(); $('#gs').focus(); }
   if (e.key === 'Escape') { if (document.body.classList.contains('nav-open')) { document.body.classList.remove('nav-open'); return; } if (!$('#dlg').hidden) return $('#dlgNo').click(); if (!$('#sced').hidden) return void scTryClose(); if (!$('#drawer').hidden && $('#drawer').classList.contains('over')) return closeDrawer(); if (!$('#stockmodal').hidden) return void tryCloseStock(); if (!$('#pmodal').hidden) { $('#pmodal').hidden = true; ttStop(); return; } if (!$('#lightbox').hidden) return closeLightbox(); if (ed) return void tryCloseEditor(); closeDrawer(); }
@@ -288,14 +288,19 @@ let uTimer;
 const refSt = (r) => (r.status === 'rewarded' ? `<span class="starv">+⭐ ${fmt(r.bonus_stars)}</span><small>shart bajargan</small>` : r.status === 'pending' ? `<span class="warn">Kutmoqda</span><small>shartni bajarmagan</small>` : `${fmt(r.total_bonus)} so'm<small>eski tizim</small>`);
 const refCell = (r) => `${r.referrals_count}${r.referral_stars ? ` <b class="starv" title="Referaldan topilgan Stars">⭐ ${fmt(r.referral_stars)}</b>` : ''}${r.referrals_pending ? ` <span class="tag warn" title="Shartni hali bajarmagan do'stlar">${fmt(r.referrals_pending)} kutmoqda</span>` : ''}`;
 async function users(el) {
-  const { q, page } = st.users;
-  const d = await api(`/users?q=${encodeURIComponent(q)}&page=${page}`);
+  const { q, page, active = 0 } = st.users;
+  const d = await api(`/users?q=${encodeURIComponent(q)}&page=${page}${active ? `&active=${active}` : ''}`);
+  const c = d.counts || {};
+  const chips = [[0, 'Hammasi', c.all], [1, '1 kun ichida aktiv', c.d1], [7, '7 kun ichida aktiv', c.d7], [30, '30 kun ichida aktiv', c.d30]]
+    .map(([v, l, n]) => `<button class="u-act${(d.active || 0) === v ? ' on' : ''}" data-uact="${v}">${v ? '<i></i>' : ''}${l}<b>${fmt(n || 0)}</b></button>`).join('');
   el.innerHTML = `<div class="toolbar"><label class="gsearch grow" style="width:auto">${ic('search')}<input id="uq" placeholder="Ism, @username, telefon yoki ID" value="${esc(q)}" autocomplete="off"></label><span class="muted">${fmt(d.total)} ta mijoz</span></div>
-    <div class="tbl t-users"><div class="tbl-scroll"><table><thead><tr><th>Mijoz</th><th>Telefon</th><th class="num">Balans (so'm)</th><th class="num">Stars hisob</th><th class="num">Xaridlar</th><th class="num">Referal</th><th>Qo'shildi</th></tr></thead><tbody>
-    ${d.rows.map((r) => `<tr class="click" data-open-user="${r.telegram_id}"><td>${who(r)}</td><td>${r.phone ? `${esc(r.phone)} ${r.phone_verified ? `<span class="ok" title="Tasdiqlangan">${ic('check')}</span>` : ''}` : '<span class="dim">—</span>'}</td><td class="num"><b>${fmt(r.balance_uzs)}</b>${srcChips(r.src?.uzs)}</td><td class="num">${r.balance_stars ? `<b class="starv">⭐ ${fmt(r.balance_stars)}</b>${srcChips(r.src?.stars)}` : '<span class="dim">0</span>'}</td><td class="num">${r.purchases_count}</td><td class="num">${refCell(r)}</td><td class="muted">${ago(epoch(r.created_at))} ${r.is_blocked ? '<span class="tag bad">blok</span>' : ''}${r.is_admin ? '<span class="tag acc">admin</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="7">${emptyState('Mijoz topilmadi', "Boshqa so'z bilan urinib ko'ring")}</td></tr>`}
+    <div class="u-acts" title="Bot yoki Mini App'dan oxirgi foydalangan vaqti bo'yicha">${chips}</div>
+    <div class="tbl t-users"><div class="tbl-scroll"><table><thead><tr><th>Mijoz</th><th>Telefon</th><th class="num">Balans (so'm)</th><th class="num">Stars hisob</th><th class="num">Xaridlar</th><th class="num">Referal</th><th>Oxirgi faollik</th><th>Qo'shildi</th></tr></thead><tbody>
+    ${d.rows.map((r) => `<tr class="click" data-open-user="${r.telegram_id}"><td>${who(r)}</td><td>${r.phone ? `${esc(r.phone)} ${r.phone_verified ? `<span class="ok" title="Tasdiqlangan">${ic('check')}</span>` : ''}` : '<span class="dim">—</span>'}</td><td class="num"><b>${fmt(r.balance_uzs)}</b>${srcChips(r.src?.uzs)}</td><td class="num">${r.balance_stars ? `<b class="starv">⭐ ${fmt(r.balance_stars)}</b>${srcChips(r.src?.stars)}` : '<span class="dim">0</span>'}</td><td class="num">${r.purchases_count}</td><td class="num">${refCell(r)}</td><td class="muted">${r.last_seen ? ago(epoch(r.last_seen)) : '<span class="dim">—</span>'}</td><td class="muted">${ago(epoch(r.created_at))} ${r.is_blocked ? '<span class="tag bad">blok</span>' : ''}${r.is_admin ? '<span class="tag acc">admin</span>' : ''}</td></tr>`).join('') || `<tr><td colspan="8">${active ? emptyState('Bu davrda aktiv mijoz yo\'q', "Boshqa davrni tanlang") : emptyState('Mijoz topilmadi', "Boshqa so'z bilan urinib ko'ring")}</td></tr>`}
     </tbody></table></div></div>${pager(d.page, d.total, d.per, 'users')}`;
+  el.querySelectorAll('[data-uact]').forEach((b) => b.addEventListener('click', () => { st.users = { ...st.users, active: Number(b.dataset.uact), page: 1 }; show('users'); }));
   const inp = $('#uq');
-  inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.users = { q: inp.value.trim(), page: 1 }; show('users').then(() => { const n = $('#uq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });
+  inp.addEventListener('input', () => { clearTimeout(uTimer); uTimer = setTimeout(() => { st.users = { q: inp.value.trim(), page: 1, active: st.users.active }; show('users').then(() => { const n = $('#uq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 380); });
 }
 
 // drawer
@@ -1914,8 +1919,8 @@ function ttSampleDialog(v, redraw) {
 }
 // ---------- a voice's logo: voices added by ID come without Fish's picture; an uploaded JPG / PNG / WEBP is what customers see ----------
 // the server checks the bytes (an SVG / HTML renamed to .png is refused); here only the type + size, so a wrong file fails before the upload
-const TT_COVER_MAX = 2 * 1048576;
-const ttCoverBad = (f) => (!/^image\/(jpeg|png|webp)$/.test(f.type) ? 'Rasm JPG, PNG yoki WEBP bo\'lsin' : f.size > TT_COVER_MAX ? 'Rasm 2 MB gacha bo\'lsin' : '');
+const TT_COVER_MAX = 10 * 1048576;
+const ttCoverBad = (f) => (!/^image\/(jpeg|png|webp)$/.test(f.type) ? 'Rasm JPG, PNG yoki WEBP bo\'lsin' : f.size > TT_COVER_MAX ? 'Rasm 10 MB gacha bo\'lsin' : '');
 const ttCoverPut = (v, file, onp) => xhrPut(`${BASE}/api/tts/voices/${encodeURIComponent(v.id)}/cover`, file, onp, { 'x-admin': '1' });
 function ttCoverDialog(v, redraw) {
   if (!v) return;
@@ -1923,7 +1928,7 @@ function ttCoverDialog(v, redraw) {
   $('#pmcard').innerHTML = `<div class="card-h" style="margin-bottom:10px"><h3>🖼 Logo: ${esc(v.name)}</h3><button type="button" class="icon-btn sm" data-pm-close>${ic('x')}</button></div>
     <p class="muted" style="font-size:13px;margin:0 0 12px">Mijozlar ovozni shu rasm bilan ko'radi (Mini App kartalari). ID bilan qo'shilgan ovozlarda rasm bo'lmaydi - shu yerda yuklang.</p>
     <div class="tt-smp-cur tt-cv-cur">${ttCover(v)}<span>${v.cover ? (own ? 'Yuklangan logo' : 'Fish Audio rasmi') : "Logo yo'q - nomning birinchi harfi ko'rinadi"}</span>${own ? `<button type="button" class="btn sm ghost danger" id="cvDel">${ic('trash')}O'chirish</button>` : ''}</div>
-    <div class="tt-smp-box"><b>📁 Rasm yuklash <em class="muted">(JPG, PNG yoki WEBP · 2 MB gacha · kvadrat rasm yaxshi)</em></b>
+    <div class="tt-smp-box"><b>📁 Rasm yuklash <em class="muted">(JPG, PNG yoki WEBP · 10 MB gacha · kvadrat rasm yaxshi)</em></b>
       <label class="btn sm"><input type="file" id="cvFile" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden>${ic('plus')}${v.cover ? 'Almashtirish' : 'Rasmni tanlash'}</label>
       <div class="prog hidden" id="cvProg"><i></i></div></div>
     <p class="pm-err bad" id="cvErr" hidden></p>`;
@@ -1957,7 +1962,7 @@ function ttAddDialog(d0, onSaved) {
     <div class="tt-pg" id="ttPg"></div>
     <form class="tt-byid" id="ttById"><b>ID bo'yicha qo'shish</b><span class="muted">fish.audio'da ovoz sahifasi manzilidagi ID (masalan …/m/<code>7f92f8afb8ec43bf81429cc1c9199cb1</code>)</span>
       <div class="tt-byid-r"><input name="id" placeholder="Ovoz ID" maxlength="64" autocomplete="off"><input name="name" placeholder="Nomi (mijozga ko'rinadi)" maxlength="40"><select name="lang" aria-label="Til"><option value="">Til —</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><button class="btn primary">${ic('plus')}Qo'shish</button></div>
-      <label class="tt-logo"><input type="file" name="logo" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden><span class="tt-logo-pv" id="ttLogoPv">🖼</span><span>Logo (rasm) <em class="muted">ixtiyoriy · JPG, PNG yoki WEBP · 2 MB gacha</em></span><button type="button" class="icon-btn sm" id="ttLogoX" title="Rasmni olib tashlash" hidden>${ic('x')}</button></label></form>
+      <label class="tt-logo"><input type="file" name="logo" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" hidden><span class="tt-logo-pv" id="ttLogoPv">🖼</span><span>Logo (rasm) <em class="muted">ixtiyoriy · JPG, PNG yoki WEBP · 10 MB gacha</em></span><button type="button" class="icon-btn sm" id="ttLogoX" title="Rasmni olib tashlash" hidden>${ic('x')}</button></label></form>
     <div class="dlg-act" style="margin-top:12px;display:flex;justify-content:flex-end"><button type="button" class="btn" data-pm-close>Yopish</button></div></div>`;
   $('#pmcard').classList.add('tt-wide');
   $('#pmodal').hidden = false;

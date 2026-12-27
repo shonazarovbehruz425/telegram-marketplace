@@ -377,7 +377,7 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
 }
 ok('voice samples: made by Fish from a text / uploaded (MP3, M4A, OGG, WAV), public https link with ranges, replaced / cleared / dropped with the voice; admins only');
 
-// ---------- voice logos (covers) uploaded here: JPG / PNG / WEBP checked by bytes, 2 MB, served publicly, replaced / cleared / dropped ----------
+// ---------- voice logos (covers) uploaded here: JPG / PNG / WEBP checked by bytes, 10 MB, served publicly, replaced / cleared / dropped ----------
 {
   const V1 = 'c0c0c0c0d1d1d1d1e2e2e2e2f3f3f3f3', V2 = 'logo-voice-0002';
   let r = await A('/tts/voices', { voices: [{ id: V1, name: 'Logo 1', lang: 'uz', default: true }, { id: V2, name: 'Logo 2', lang: 'en', cover: 'https://public-platform.r2.fish.audio/coverimage/y' }] });
@@ -414,8 +414,8 @@ ok('voice samples: made by Fish from a text / uploaded (MP3, M4A, OGG, WAV), pub
   for (const bad of [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>'), Buffer.from('<html><script>x</script></html>'), Buffer.concat([Buffer.from('ID3'), Buffer.alloc(600)])]) {
     r = await put(V1, bad); assert.equal(r.status, 400, 'not jpg/png/webp -> 400'); assert.match(r.body.error, /JPG, PNG yoki WEBP/);
   }
-  r = await put(V1, Buffer.concat([jpg, Buffer.alloc(2 * 1048576)]));
-  assert.equal(r.status, 413, 'over 2 MB -> 413');
+  r = await put(V1, Buffer.concat([jpg, Buffer.alloc(10 * 1048576)]));
+  assert.equal(r.status, 413, 'over 10 MB -> 413');
   assert.equal(await coverOf(V1), c2, 'refused uploads change nothing');
   assert.equal((await put('zzzzzzzzzzzzzzzz', jpg)).status, 404, 'only voices in the list');
   // admins only + csrf
@@ -446,7 +446,7 @@ ok('voice samples: made by Fish from a text / uploaded (MP3, M4A, OGG, WAV), pub
   const byid = js.slice(js.indexOf('<form class="tt-byid" id="ttById">'), js.indexOf('</form>', js.indexOf('<form class="tt-byid" id="ttById">')));
   assert.match(byid, /type="file" name="logo"[^>]*accept="image\/jpeg,image\/png,image\/webp/);
 }
-ok('voice logos: JPG / PNG / WEBP by bytes (2 MB), public /tts-cover link with the image type, replaced (old file gone) / cleared / dropped with the voice; admins only + csrf; panel wired');
+ok('voice logos: JPG / PNG / WEBP by bytes (10 MB), public /tts-cover link with the image type, replaced (old file gone) / cleared / dropped with the voice; admins only + csrf; panel wired');
 
 // ---------- Analitika: the "🎙 Ovoz generatsiya" card ----------
 {

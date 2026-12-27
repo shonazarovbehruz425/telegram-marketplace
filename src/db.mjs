@@ -1591,7 +1591,7 @@ export async function createDb(conn, opts = {}) {
       }
       return out;
     },
-    async adminUsers({ q = '', limit = 25, offset = 0 }) {
+    async adminUsers({ q = '', active = 0, limit = 25, offset = 0 }) {
       const s = String(q).trim();
       let where = 'TRUE';
       const params = [];
@@ -1600,18 +1600,27 @@ export async function createDb(conn, opts = {}) {
         params.push(like, s.replace(/\D/g, '') || 'x');
         where = `(lower(coalesce(o.username,'')) LIKE $1 OR lower(o.first_name) LIKE $1 OR lower(coalesce(o.last_name,'')) LIKE $1 OR coalesce(o.phone,'') LIKE '%' || $2 || '%' OR o.telegram_id::text = $2)`;
       }
+      // active = 1 | 7 | 30: seen (any bot update or Mini App visit, see touchUser) within the last N days; newest activity first
+      const days = [1, 7, 30].includes(Number(active)) ? Number(active) : 0;
+      const counts = await query(`SELECT count(*) FILTER (WHERE u.last_seen >= now() - interval '1 day') AS d1,
+        count(*) FILTER (WHERE u.last_seen >= now() - interval '7 days') AS d7,
+        count(*) FILTER (WHERE u.last_seen >= now() - interval '30 days') AS d30, count(*) AS all
+        FROM user_overview o JOIN users u ON u.telegram_id = o.telegram_id WHERE ${where}`, params);
+      const act = Object.fromEntries(Object.entries(counts[0]).map(([k, v]) => [k, Number(v) || 0]));
+      if (days) { params.push(days); where += ` AND u.last_seen >= now() - make_interval(days => $${params.length})`; }
       const base = `FROM user_overview o JOIN users u ON u.telegram_id = o.telegram_id WHERE ${where}`;
       const total = Number((await query(`SELECT count(*) AS c ${base}`, params))[0].c);
       const rows = await query(
-        `SELECT o.*, u.is_blocked, u.is_admin ${base} ORDER BY o.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        `SELECT o.*, u.is_blocked, u.is_admin ${base} ORDER BY ${days ? 'u.last_seen DESC, ' : ''}o.created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, limit, offset]);
       for (const r of rows) {
         for (const k of ['referrals_count', 'referral_earned', 'referral_stars', 'referrals_rewarded', 'referrals_pending', 'purchases_count', 'balance_uzs', 'balance_stars']) r[k] = Number(r[k]) || 0;
         r.created_at = Math.floor(new Date(r.created_at).getTime() / 1000);
+        r.last_seen = r.last_seen ? Math.floor(new Date(r.last_seen).getTime() / 1000) : null;
       }
       const src = await api.balanceSources(rows.map((r) => r.telegram_id));
       for (const r of rows) r.src = src[r.telegram_id] || { uzs: [], stars: [] };
-      return { rows, total };
+      return { rows, total, active: days, counts: act };
     },
     async adminUserDetail(id) {
       const profile = await api.profile(id);

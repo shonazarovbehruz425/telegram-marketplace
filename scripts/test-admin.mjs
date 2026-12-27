@@ -105,6 +105,30 @@ const det = await call('/users/1001');
 assert.equal(det.body.profile.phone, '+998901234567');
 ok('users: search (name / phone), wildcard + SQLi safe, detail');
 
+// activity filter: seen within 1 / 7 / 30 days (last_seen), counts per period, newest activity first, junk values ignored
+await db.touchUser({ id: 3003, first_name: 'Cara', username: 'cara' });
+await db.touchUser({ id: 4004, first_name: 'Dan', username: 'dan' });
+await conn.query(`UPDATE users SET last_seen = now() - interval '3 days' WHERE telegram_id = 2002`);
+await conn.query(`UPDATE users SET last_seen = now() - interval '20 days' WHERE telegram_id = 3003`);
+await conn.query(`UPDATE users SET last_seen = now() - interval '90 days' WHERE telegram_id = 4004`);
+{
+  const ids = (b) => b.rows.map((r) => Number(r.telegram_id));
+  const all = (await call('/users')).body;
+  assert.equal(all.active, 0); assert.ok(all.counts.all >= 4);
+  const d1 = (await call('/users?active=1')).body, d7 = (await call('/users?active=7')).body, d30 = (await call('/users?active=30')).body;
+  assert.ok(ids(d1).includes(1001) && !ids(d1).includes(2002), '1 day: only today');
+  assert.ok(ids(d7).includes(2002) && !ids(d7).includes(3003), '7 days');
+  assert.ok(ids(d30).includes(3003) && !ids(d30).includes(4004), '30 days, 90-day-idle left out');
+  assert.equal(d7.active, 7); assert.equal(d7.total, all.counts.d7); assert.equal(d1.total, all.counts.d1); assert.equal(d30.total, all.counts.d30);
+  assert.ok(ids(d30).indexOf(2002) < ids(d30).indexOf(3003), 'newest activity first');
+  assert.equal(typeof d30.rows[0].last_seen, 'number');
+  assert.equal((await call('/users?active=5')).body.total, all.total, 'unknown period = all');
+  assert.equal((await call("/users?active=1;DROP TABLE users")).body.total, all.total);
+  assert.deepEqual(ids((await call('/users?q=bob&active=30')).body), [2002], 'search + period combine');
+  assert.equal((await call('/users?q=bob&active=1')).body.total, 0);
+}
+ok('users: activity filter 1 / 7 / 30 days with counts, combined with search');
+
 // balance
 let r = await call('/users/1001/balance', { delta: '50000', note: 'bonus' });
 assert.equal(r.body.balance, 50000);

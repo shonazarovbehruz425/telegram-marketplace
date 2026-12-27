@@ -528,7 +528,7 @@ export function createAdmin({ db, core, tg, env, root }) {
   }
   // ---- a voice's logo (cover) uploaded here: voices added by ID come without Fish's picture ----
   // same design as the samples: settings tts_covers = { voiceId: { key, ext, size, v } }, 'preview' kind, public /tts-cover/<id>.<ext>?v=
-  const COVER_MAX = 2 * 1048576;
+  const COVER_MAX = 10 * 1048576;
   const coversAll = () => { try { return JSON.parse(db.getSetting('tts_covers') || '{}') || {}; } catch { return {}; } };
   // the picture's kind from its first bytes (an SVG or HTML renamed to .png never gets an image/* type from this server)
   function imageKind(b) {
@@ -632,7 +632,7 @@ export function createAdmin({ db, core, tg, env, root }) {
 
     if (route === 'GET /users') {
       const page = pageOf(url);
-      return json(res, 200, { ...(await db.adminUsers({ q: url.searchParams.get('q') || '', limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
+      return json(res, 200, { ...(await db.adminUsers({ q: url.searchParams.get('q') || '', active: Number(url.searchParams.get('active')) || 0, limit: 25, offset: (page - 1) * 25 })), page, per: 25 });
     }
     let m = /^GET \/users\/(\d+)$/.exec(route);
     if (m) { const d = await db.adminUserDetail(Number(m[1])); return d ? json(res, 200, d) : json(res, 404, { error: 'Topilmadi' }); }
@@ -1108,14 +1108,14 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (out.error) return json(res, out.status || 400, { error: out.error });
       return json(res, 200, await ttsOverview(url.searchParams.get('days')));
     }
-    // ---- one voice's logo: an uploaded JPG / PNG / WEBP (up to 2 MB), or removed ----
+    // ---- one voice's logo: an uploaded JPG / PNG / WEBP (up to 10 MB), or removed ----
     m = /^(POST|PUT) \/tts\/voices\/([A-Za-z0-9_-]{8,64})\/cover(\/clear)?$/.exec(route);
     if (m && (m[1] === 'PUT') !== Boolean(m[3])) {   // PUT = upload, POST …/clear = remove
       const voiceId = m[2];
       if (!core.tts.voices().some((v) => v.id === voiceId)) return json(res, 404, { error: 'Ovoz ro\'yxatda topilmadi' });
       if (m[3]) { await dropCover(voiceId); return json(res, 200, await ttsOverview(url.searchParams.get('days'))); }
       const size = Number(req.headers['content-length']);
-      if (!(size > 0) || size > COVER_MAX) return json(res, 413, { error: 'Rasm 2 MB gacha bo\'lsin' });
+      if (!(size > 0) || size > COVER_MAX) return json(res, 413, { error: 'Rasm 10 MB gacha bo\'lsin' });
       const chunks = []; let n = 0;
       for await (const c of req) { n += c.length; if (n > COVER_MAX) return json(res, 413, { error: 'Rasm juda katta' }); chunks.push(c); }
       const buf = Buffer.concat(chunks); const ext = imageKind(buf);
