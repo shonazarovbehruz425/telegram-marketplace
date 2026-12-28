@@ -445,6 +445,9 @@ ok('voice samples: made by Fish from a text / uploaded (MP3, M4A, OGG, WAV), pub
   assert.match(js, /\/tts\/voices\/\$\{encodeURIComponent\(v\.id\)\}\/cover`/); assert.match(js, /\/tts\/voices\/\$\{encodeURIComponent\(v\.id\)\}\/cover\/clear/);
   const byid = js.slice(js.indexOf('<form class="tt-byid" id="ttById">'), js.indexOf('</form>', js.indexOf('<form class="tt-byid" id="ttById">')));
   assert.match(byid, /type="file" name="logo"[^>]*accept="image\/jpeg,image\/png,image\/webp/);
+  // big photos are cropped + scaled to a 512 px square in the browser before every upload (dialog and add-by-ID form share ttCoverPut)
+  assert.match(js, /async function ttCoverShrink\(file, side = 512\)/); assert.match(js, /await ttCoverShrink\(file\)/);
+  assert.match(js, /src="\$\{esc\(ttCoverSrc\(v\.cover\)\)\}"/, 'the panel shows an uploaded logo by its path');
 }
 ok('voice logos: JPG / PNG / WEBP by bytes (10 MB), public /tts-cover link with the image type, replaced (old file gone) / cleared / dropped with the voice; admins only + csrf; panel wired');
 

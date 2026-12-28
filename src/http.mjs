@@ -227,10 +227,13 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     if (route === 'GET /api/tts/progress') return json(res, 200, { progress: core.tts.progressOf(user.id) });   // polled while generating
     if (route === 'GET /api/tts') {
       const tts = core.tts; const c = tts.config();
+      // a logo uploaded in the admin panel is served by this very server: hand it out as a same-origin path, so a PUBLIC_URL that differs from
+      // the address the Mini App was opened on (old Render URL, custom domain, http vs https) cannot break the picture
+      const coverOf = (u) => { const s = String(u || ''); const own = /^https?:\/\/[^/]+(\/tts-cover\/[A-Za-z0-9_-]{8,64}\.(?:jpg|png|webp)(?:\?v=\d{1,16})?)$/i.exec(s); return own ? own[1] : /^https:\/\//i.test(s) ? s : ''; };
       const [pf, quote, balance, hist] = await Promise.all([tts.prefs(user.id), ttsQuote(user.id), balanceOf(user.id), db.ttsHistory(user.id, 12)]);
       return jsonZ(req, res, 200, {
         on: tts.enabled(),
-        voices: c.voices.map((v) => ({ id: v.id, name: v.name || '', lang: v.lang || '', sample: /^https:\/\//i.test(v.sample || '') ? v.sample : '', cover: /^https:\/\//i.test(v.cover || '') ? v.cover : '', default: !!v.default })),
+        voices: c.voices.map((v) => ({ id: v.id, name: v.name || '', lang: v.lang || '', sample: /^https:\/\//i.test(v.sample || '') ? v.sample : '', cover: coverOf(v.cover), default: !!v.default })),
         tags: tagCatalog(row.lang || 'uz'),   // [emotion] cues for the composer, in the customer's language
         vlang: pf.vlang, vlangs: tts.voiceLangs(),   // voices of one language at a time (no "all"), default English
         voice: pf.voice?.id || null, speed: c.speedOk ? pf.speed : 1, speeds: c.speedOk ? tts.SPEEDS : [], speedOk: c.speedOk, format: pf.format, formats: tts.FORMATS, quote, balance,

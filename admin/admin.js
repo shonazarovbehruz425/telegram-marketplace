@@ -1728,7 +1728,9 @@ const ttModelLock = (c) => (c.modelEnv ? `<p class="tt-hint" style="color:var(--
 const TT_SRC = { bot: ['Bot', 'info'], app: ['Mini App', 'acc'], admin: ['Admin', ''] };
 const ttFirst = (s) => (clean(s).match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
 const ttHue = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
-const ttCover = (v) => `<span class="tt-cv" style="background:linear-gradient(135deg,hsl(${ttHue(v.id)} 62% 52%),hsl(${(ttHue(v.id) + 50) % 360} 70% 38%))">${v.cover ? `<img src="${esc(v.cover)}" alt="" loading="lazy">` : ''}<b>${esc(ttFirst(v.name || v.title))}</b></span>`;
+// an uploaded logo lives on this server: shown by its path, so a PUBLIC_URL that points elsewhere cannot hide it here either
+const ttCoverSrc = (u) => String(u || '').replace(/^https?:\/\/[^/]+(?=\/tts-cover\/)/i, '');
+const ttCover = (v) => `<span class="tt-cv" style="background:linear-gradient(135deg,hsl(${ttHue(v.id)} 62% 52%),hsl(${(ttHue(v.id) + 50) % 360} 70% 38%))">${v.cover ? `<img src="${esc(ttCoverSrc(v.cover))}" alt="" loading="lazy">` : ''}<b>${esc(ttFirst(v.name || v.title))}</b></span>`;
 // one player for the page: a new sample stops the previous one; leaving the page or closing the dialog stops it
 const ttPlay = { a: null, url: null, btn: null };
 function ttStop() {
@@ -1921,7 +1923,24 @@ function ttSampleDialog(v, redraw) {
 // the server checks the bytes (an SVG / HTML renamed to .png is refused); here only the type + size, so a wrong file fails before the upload
 const TT_COVER_MAX = 10 * 1048576;
 const ttCoverBad = (f) => (!/^image\/(jpeg|png|webp)$/.test(f.type) ? 'Rasm JPG, PNG yoki WEBP bo\'lsin' : f.size > TT_COVER_MAX ? 'Rasm 10 MB gacha bo\'lsin' : '');
-const ttCoverPut = (v, file, onp) => xhrPut(`${BASE}/api/tts/voices/${encodeURIComponent(v.id)}/cover`, file, onp, { 'x-admin': '1' });
+// the logo is shown as a 58 px circle: a big photo (up to 10 MB) is centre-cropped to a square and scaled to 512 px here before the upload,
+// so the Mini App loads a few dozen KB instead of megabytes; a picture the browser cannot decode / re-encode is sent as it is
+async function ttCoverShrink(file, side = 512) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const s = Math.min(bmp.width, bmp.height); const out = Math.min(side, s);
+    if (!s) return file;
+    const cv = document.createElement('canvas'); cv.width = cv.height = out;
+    const cx = cv.getContext('2d'); cx.imageSmoothingQuality = 'high';
+    cx.drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, out, out); bmp.close?.();
+    const enc = (type, q) => new Promise((r) => cv.toBlob(r, type, q));
+    let b = await enc('image/webp', 0.9);
+    if (!b || b.type !== 'image/webp') b = await enc('image/png');   // no WEBP encoder (older Safari): PNG keeps transparency
+    if (!b || !/^image\/(webp|png)$/.test(b.type)) return file;
+    return b.size < file.size || file.size > 1048576 ? new File([b], `logo.${b.type === 'image/webp' ? 'webp' : 'png'}`, { type: b.type }) : file;
+  } catch { return file; }
+}
+const ttCoverPut = async (v, file, onp) => xhrPut(`${BASE}/api/tts/voices/${encodeURIComponent(v.id)}/cover`, await ttCoverShrink(file), onp, { 'x-admin': '1' });
 function ttCoverDialog(v, redraw) {
   if (!v) return;
   const own = /\/tts-cover\//.test(v.cover || '');   // only an uploaded logo can be removed here; Fish's picture comes back with the voice

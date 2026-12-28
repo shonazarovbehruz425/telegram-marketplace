@@ -657,7 +657,7 @@ function voiceCard(v, i = 0) {
   const on = v.id === T.voice; const key = `s:${v.id}`;
   const flag = LANGS.includes(v.lang) ? EM('flag-' + v.lang, 'flag') : v.lang ? `<i class="tv-lc">${esc(String(v.lang).slice(0, 5).toUpperCase())}</i>` : '';
   return `<button class="tv${on ? ' on' : ''}" data-tvoice="${esc(v.id)}" aria-pressed="${on}" style="--i:${Math.min(i, 10)};--h:${hue(v.id + v.name)}">
-    <span class="tv-av"><b>${esc(initialOf(v.name || '?'))}</b>${v.cover ? `<img src="${esc(v.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}</span>
+    <span class="tv-av"><b>${esc(initialOf(v.name || '?'))}</b>${v.cover ? `<img src="${esc(v.cover)}" alt="" decoding="async" referrerpolicy="no-referrer">` : ''}</span>
     ${v.sample ? `<span class="tv-s" role="button" tabindex="0" data-ap="${esc(key)}" data-apk="${esc(key)}" data-src="${esc(v.sample)}" aria-label="${esc(_t('tts_sample'))}" title="${esc(_t('tts_sample'))}">${apBtnIc()}</span>` : ''}
     <span class="tv-n">${esc(clean(v.name) || '-')}</span><span class="tv-l">${flag}</span>${on ? `<span class="tv-ok">${ic('check', 'sm')}</span>` : ''}</button>`;
 }

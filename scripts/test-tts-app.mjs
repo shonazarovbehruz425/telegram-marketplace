@@ -103,6 +103,18 @@ assert.deepEqual(r.body.voices.map((v) => v.id), ['v-uz', 'v-ru']);
 assert.deepEqual(Object.keys(r.body.voices[0]).sort(), ['cover', 'default', 'id', 'lang', 'name', 'sample']);
 assert.equal(r.body.voices[0].sample, 'https://cdn.example.test/aziz.mp3'); assert.equal(r.body.voices[1].sample, '', 'only https sample links reach the page');
 assert.equal(r.body.voices[1].default, true);
+assert.equal(r.body.voices[0].cover, 'https://cdn.example.test/aziz.jpg', 'a Fish / CDN https picture is passed as it is');
+// a logo uploaded in the admin panel is served by this server: handed out as a same-origin path, whatever host PUBLIC_URL had when it was stored
+{
+  const keep = db.getSetting('tts_voices');
+  const covers = ['https://old-name.onrender.com/tts-cover/v-uz-logo1.webp?v=1798442551794', 'http://localhost:9/tts-cover/v-uz-logo1.png', 'http://evil.example.test/x.png', 'https://a.test/tts-cover/../../etc.png', 'https://a.test/tts-cover/v-uz-logo1.webp?v=1"onerror=x'];
+  await db.setSetting('tts_voices', JSON.stringify(covers.map((cover, i) => ({ id: `v-c${i}xxxxx`, name: 'C' + i, lang: 'uz', cover }))));
+  const got = (await U(U1, '/api/tts')).body.voices.map((v) => v.cover);
+  assert.deepEqual(got, ['/tts-cover/v-uz-logo1.webp?v=1798442551794', '/tts-cover/v-uz-logo1.png', '', covers[3], covers[4]], 'own logos -> path; plain http dropped; anything not exactly an own logo stays a foreign https link (escaped by the page)');
+  await db.setSetting('tts_voices', keep);
+}
+const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+assert.match(appJs, /<img src="\$\{esc\(v\.cover\)\}" alt="" decoding="async"/, 'voice logos load eagerly (a lazy image inside a hidden tab may never start)');
 assert.equal(r.body.voice, 'v-ru', 'no preference yet -> the default voice'); assert.equal(r.body.speed, 1);
 assert.equal(r.body.vlang, 'ru', 'no English voice: the shown language is the default voice\'s');
 assert.deepEqual(r.body.vlangs, [{ code: 'uz', count: 1 }, { code: 'ru', count: 1 }], 'only languages that have voices, in order en, uz, ru, other');
