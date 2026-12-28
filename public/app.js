@@ -1,4 +1,6 @@
-const tg = window.Telegram?.WebApp;
+// inside Telegram the Mini App gets signed initData; in a normal browser (the website) telegram-web-app.js is loaded too but has none:
+// then tg is null, every Telegram-only call takes its browser fallback, and the customer signs in through the bot (WEB below)
+const tg = window.Telegram?.WebApp?.initData ? window.Telegram.WebApp : null;
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -11,7 +13,7 @@ const ic = (n, c = '') => `<svg class="ic ${c}"><use href="#i-${n}"/></svg>`;
 // ---------- language ----------
 const I18N = window.I18N;
 const LANGS = ['uz', 'en', 'ru'];
-const tgLang = (() => { const c = String(tg?.initDataUnsafe?.user?.language_code || '').slice(0, 2).toLowerCase(); return LANGS.includes(c) ? c : 'uz'; })();
+const tgLang = (() => { const c = String(tg?.initDataUnsafe?.user?.language_code || (tg ? '' : navigator.language) || '').slice(0, 2).toLowerCase(); return LANGS.includes(c) ? c : 'uz'; })();
 let LANG = (() => { try { const s = localStorage.getItem('lang'); if (LANGS.includes(s)) return s; } catch {} return tgLang; })();
 const _t = (k, ...a) => { const v = I18N[LANG]?.[k] ?? I18N.uz[k]; return typeof v === 'function' ? v(...a) : v; };
 // static HTML (dock, aria labels) is filled from the dictionary
@@ -27,6 +29,8 @@ const catL = (c) => I18N[LANG]?.cats?.[c] || c;
 
 const initData = tg?.initData || '';
 const devUser = new URLSearchParams(location.search).get('dev');
+const WEB = !initData && !devUser;   // opened as a website: signed in with the session cookie (sign-in through the bot, src/weblogin.mjs)
+if (WEB) document.documentElement.classList.add('web');
 // catalog sections: plugins (as ever), programs, AI subscriptions
 const SECS = ['plugin', 'program', 'ai'];
 const SEC_TINT = { plugin: '#92F2FE', program: '#34D399', ai: '#FF9AA2' };   // robot curtain + tab accent
@@ -60,12 +64,13 @@ if (isDesktopTg) {
 }
 
 async function api(path, body) {
-  const headers = { 'x-tg-init': initData };
+  const headers = { 'x-tg-init': initData, 'x-web': '1' };
   if (devUser) headers['x-dev-user'] = devUser;
   if (body) headers['content-type'] = 'application/json';
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined });
   const d = await r.json().catch(() => ({}));
   if (r.status === 403 && d.gate && !path.startsWith('/api/state')) refresh().catch(() => {});   // locked by the mandatory channels: the join screen comes up
+  if (r.status === 401 && WEB && d.login) { webLoginShow(); }   // the website session ended (signed out elsewhere / expired)
   if (!r.ok) throw Object.assign(new Error(d.error || _t('err')), { code: d.code || '', status: r.status, gate: !!d.gate });   // code: 'soldout' | 'unreadable' | ...
   return d;
 }
@@ -75,10 +80,10 @@ const SID = (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}${M
 const trackQ = []; let trackT = 0;
 function flushTrack() {
   clearTimeout(trackT); trackT = 0;
-  if (!trackQ.length || (!initData && !devUser)) { trackQ.length = 0; return; }
+  if (!trackQ.length || (!initData && !devUser && !state.loaded)) { trackQ.length = 0; return; }
   const now = Date.now();
   const events = trackQ.splice(0, 50).map((e) => ({ n: e.n, t: e.t, ago: now - e.a }));
-  const headers = { 'x-tg-init': initData, 'content-type': 'application/json' };
+  const headers = { 'x-tg-init': initData, 'x-web': '1', 'content-type': 'application/json' };
   if (devUser) headers['x-dev-user'] = devUser;
   fetch('/api/track', { method: 'POST', headers, body: JSON.stringify({ sid: SID, events }), keepalive: true }).catch(() => {});
   if (trackQ.length) trackT = setTimeout(flushTrack, 500);
@@ -416,7 +421,8 @@ function viewProfile() {
         <div class="me-tile"><span>${_t('phone')}</span><b class="tnum">${m.phone ? `${esc(m.phone)}${m.phone_verified ? ' ✓' : ''}` : _t('not_linked')}</b></div>
         <div class="me-tile"><span>${_t('purchases')}</span><b class="tnum">${owned().length}</b></div>
       </div>
-      ${m.phone ? '' : `<button class="btn-yellow btn-sm btn-block" id="getPhone">${ic('phone', 'sm')}${_t('share_phone')}</button>`}</article>
+      ${m.phone ? '' : `<button class="btn-yellow btn-sm btn-block" id="getPhone">${ic('phone', 'sm')}${_t('share_phone')}</button>`}
+      ${u.web ? `<button class="btn-sm btn-block wl-out" data-weblogout>${ic('x', 'sm')}${esc(_t('wl_logout'))}</button>` : ''}</article>
     ${promoHtml()}
     ${langHtml()}`;
   const per = refPer(); const chs = (r.channels || []).filter((c) => c && c.title);
@@ -535,6 +541,63 @@ function gatePaint(note = '') {
     <div class="refj-list">${gateS.channels.map((c, i) => `<button type="button" class="refj-ch${c.done ? ' done' : ''}" data-gatech="${i}" style="--i:${i}"><span class="refj-ic">${c.done ? '✅' : '✈️'}</span><b>${esc(c.title)}</b><span class="refj-go">${c.done ? esc(_t('refj_joined')) : esc(_t('refj_open'))}</span></button>`).join('')}</div>
     <p class="refj-msg bad" role="status"${note ? '' : ' hidden'}>${esc(note)}</p>
     <button type="button" class="btn-ink btn-block" data-gatecheck${gateS.checking ? ' disabled' : ''}>${esc(_t('refj_check'))}${left ? ` <small class="tnum">(${left})</small>` : ''}</button></div>`;
+}
+// ---------- website sign-in through the Telegram bot (src/weblogin.mjs) ----------
+// "Telegram orqali kirish" -> a 4-digit code here + the bot opens with the same code and "✅ Kirish" -> this page polls and reloads signed in
+const WL = { poll: '', code: '', link: '', busy: false, timer: 0, until: 0, note: '', state: 'idle' };
+function webLoginShow() {
+  let m = $('#wlM');
+  if (!m) { m = document.createElement('div'); m.id = 'wlM'; m.className = 'modal wlm'; document.body.appendChild(m); }
+  webLoginPaint();
+}
+function webLoginHide() { clearTimeout(WL.timer); const m = $('#wlM'); if (m) m.remove(); }
+function webLoginPaint() {
+  const m = $('#wlM'); if (!m) return;
+  const waiting = WL.state === 'wait';
+  m.innerHTML = `<div class="modal-card wl-card" role="dialog" aria-modal="true" aria-labelledby="wlH">
+    <div class="wl-logo" aria-hidden="true">${ic('bolt')}</div>
+    <h3 id="wlH">${esc(_t('wl_h'))}</h3>
+    ${waiting ? `<p class="refj-p">${esc(_t('wl_steps'))}</p>
+      <div class="wl-code" aria-label="${esc(_t('wl_code_h'))}"><small>${esc(_t('wl_code_h'))}</small><b class="tnum">${esc(WL.code)}</b></div>
+      <a class="btn-tg btn-block" href="${esc(WL.link)}" target="_blank" rel="noopener">${ic('send', 'sm')}${esc(_t('wl_open'))}</a>
+      <p class="wl-wait"><i class="wl-spin" aria-hidden="true"></i>${esc(_t('wl_wait'))}</p>
+      <button type="button" class="wl-link" data-wlagain>${esc(_t('wl_again'))}</button>`
+    : `<p class="refj-p">${esc(_t('wl_p'))}</p>
+      <button type="button" class="btn-tg btn-block" data-wlstart${WL.busy ? ' disabled' : ''}>${ic('send', 'sm')}${esc(_t('wl_btn'))}</button>`}
+    <p class="refj-msg bad" role="status"${WL.note ? '' : ' hidden'}>${esc(WL.note)}</p>
+    <p class="wl-note">🔒 ${esc(_t('wl_note'))}</p></div>`;
+}
+async function webLoginStart() {
+  if (WL.busy) return;
+  WL.busy = true; WL.note = ''; webLoginPaint();
+  try {
+    const r = await fetch('/auth/tg/start', { method: 'POST', headers: { 'x-web': '1' } });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || _t('err'));
+    Object.assign(WL, { poll: d.poll, code: d.code, link: d.link, until: Date.now() + (Number(d.expiresIn) || 600) * 1000, state: 'wait' });
+    webLoginPaint();
+    window.open(d.link, '_blank', 'noopener');   // straight to the bot (a blocked pop-up: the button on the screen opens it)
+    clearTimeout(WL.timer); WL.timer = setTimeout(webLoginPoll, 2000);
+  } catch (e) { WL.note = e.message; WL.state = 'idle'; webLoginPaint(); }
+  finally { WL.busy = false; if (WL.state !== 'wait') webLoginPaint(); }
+}
+async function webLoginPoll() {
+  clearTimeout(WL.timer);
+  if (WL.state !== 'wait' || !WL.poll) return;
+  if (Date.now() > WL.until) { Object.assign(WL, { state: 'idle', poll: '', note: _t('wl_expired') }); return webLoginPaint(); }
+  try {
+    const r = await fetch('/auth/tg/poll', { method: 'POST', headers: { 'x-web': '1', 'content-type': 'application/json' }, body: JSON.stringify({ poll: WL.poll }) });
+    const d = await r.json().catch(() => ({}));
+    if (d.status === 'ok') { WL.state = 'done'; location.reload(); return; }
+    if (d.status === 'denied' || d.status === 'expired') { Object.assign(WL, { state: 'idle', poll: '', note: _t(d.status === 'denied' ? 'wl_denied' : 'wl_expired') }); return webLoginPaint(); }
+  } catch { /* offline for a moment: keep asking */ }
+  WL.timer = setTimeout(webLoginPoll, document.hidden ? 5000 : 2000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && WL.state === 'wait') webLoginPoll(); });   // back from Telegram: check at once
+async function webLogout() {
+  if (!(await new Promise((r) => r(window.confirm(_t('wl_logout_q')))))) return;
+  try { await fetch('/auth/logout', { method: 'POST', headers: { 'x-web': '1' } }); } catch { /* the cookie is cleared by the reload anyway */ }
+  location.reload();
 }
 function gateHide() { const m = $('#gateM'); if (!m) return; gateS = null; m.classList.add('closing'); setTimeout(() => m.remove(), 180); }
 async function gateCheck(quiet = false) {
@@ -1145,7 +1208,7 @@ function wireDynamic() {
   apSync();
   $('#getPhone')?.addEventListener('click', () => {
     track('phone');
-    if (!tg?.requestContact) return toast(_t('phone_hint'), true);
+    if (!tg?.requestContact) { if (state.bot) window.open(`https://t.me/${state.bot}?start=`, '_blank', 'noopener'); return toast(_t('phone_hint'), true); }
     tg.requestContact((ok) => { if (ok) { toast(_t('phone_sent')); setTimeout(() => refresh().catch(() => {}), 1500); } });
   });
 }
@@ -1907,7 +1970,10 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-topup]'))) { openTopup(Number(x.dataset.topup) || 0); return; }
   if ((x = t.closest('[data-tp]'))) { payTopup(Number(x.dataset.tp), x); return; }
   if (t.closest('[data-payclose]') || t.id === 'pay') { closePay(); return; }
-  if (t.closest('[data-tobot]')) { tg ? tg.close() : null; return; }
+  if (t.closest('[data-tobot]')) { if (tg) tg.close(); else if (state.bot) window.open(`https://t.me/${state.bot}`, '_blank', 'noopener'); return; }
+  if (t.closest('[data-wlstart]')) { webLoginStart(); return; }
+  if (t.closest('[data-wlagain]')) { webLoginStart(); return; }
+  if (t.closest('[data-weblogout]')) { webLogout(); return; }
   if ((x = t.closest('[data-buy]'))) { const p = state.products.find((q) => q.id === x.dataset.buy); if (p) openPay(p); return; }
   if ((x = t.closest('[data-dl]'))) { track('dl', state.open?.id || ''); download(Number(x.dataset.dl)); return; }
   if ((x = t.closest('[data-send]'))) {
@@ -1980,12 +2046,10 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) apSto
   applyStatic();
   window.BotFX?.config?.({ header: '#secHost' });   // the robot curtain starts below the section tabs (they stay on top of it)
   render();
-  if (!initData && !devUser) {
-    $('#main').innerHTML = `<div class="empty glass center-note">${ic('bolt')}<b>${_t('open_in_tg')}</b><span>${_t('open_in_tg_t')}</span></div>`;
-    return;
-  }
   try {
-    await refresh();
+    try { await refresh(); }
+    catch (e) { if (WEB && e.status === 401) { webLoginShow(); return; } throw e; }   // the website, not signed in yet
+    if (WEB) webLoginHide();
     startPolling();
     const want = new URLSearchParams(location.search).get('p');
     track('open', want ? 'link' : 'menu'); track('view', placeNow());

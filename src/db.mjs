@@ -379,6 +379,15 @@ export async function createDb(conn, opts = {}) {
         ALTER TABLE tts_jobs DROP CONSTRAINT IF EXISTS tts_jobs_source_check;
         ALTER TABLE tts_jobs ADD CONSTRAINT tts_jobs_source_check CHECK (source IN ('bot','app','admin','mcp'));
       END IF; END $$`);
+    // the Mini App as a website (src/weblogin.mjs): signed in through the bot; only SHA-256 of the cookie value is stored
+    await query(`CREATE TABLE IF NOT EXISTS web_sessions (
+  id_hash      TEXT PRIMARY KEY,
+  user_id      BIGINT NOT NULL REFERENCES users(telegram_id),
+  ua           TEXT NOT NULL DEFAULT '',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`);
+    await query('CREATE INDEX IF NOT EXISTS web_sessions_user_idx ON web_sessions (user_id)');
     await query(`CREATE TABLE IF NOT EXISTS mcp_keys (
   user_id      BIGINT PRIMARY KEY REFERENCES users(telegram_id),
   key_hash     TEXT NOT NULL UNIQUE,
@@ -1429,6 +1438,19 @@ export async function createDb(conn, opts = {}) {
     async ttsFreeUsed(userId, dayStart) {
       return Number((await query(`SELECT COALESCE(sum(free_chars), 0) AS n FROM tts_jobs WHERE user_id = $1 AND status <> 'failed' AND created_at >= $2`, [userId, dayStart]))[0].n);
     },
+    // ---- website sessions (src/weblogin.mjs) ----
+    webSessionAdd: (hash, userId, ua = '') => query('INSERT INTO web_sessions (id_hash, user_id, ua) VALUES ($1, $2, $3)', [hash, userId, String(ua).slice(0, 80)]),
+    // the customer behind a session that was used within `days` (sliding: last_seen is moved on at most once an hour)
+    webSessionUser: async (hash, days = 30) => {
+      const r = (await query(`SELECT u.telegram_id, u.first_name, u.last_name, u.username, u.is_blocked, s.last_seen_at < now() - interval '1 hour' AS stale
+        FROM web_sessions s JOIN users u ON u.telegram_id = s.user_id WHERE s.id_hash = $1 AND s.last_seen_at > now() - make_interval(days => $2)`, [hash, days]))[0];
+      if (!r) return null;
+      if (r.stale) await query('UPDATE web_sessions SET last_seen_at = now() WHERE id_hash = $1', [hash]);
+      delete r.stale; return r;
+    },
+    webSessionDel: (hash) => query('DELETE FROM web_sessions WHERE id_hash = $1', [hash]),
+    webSessionDelUser: async (userId) => (await query('DELETE FROM web_sessions WHERE user_id = $1 RETURNING 1', [userId])).length,
+    webSessionCount: async (userId) => Number((await query('SELECT count(*)::int AS n FROM web_sessions WHERE user_id = $1', [userId]))[0]?.n) || 0,
     // ---- MCP keys (src/mcp.mjs) ----
     mcpKeySet: async (userId, hash) => (await query(`INSERT INTO mcp_keys (user_id, key_hash) VALUES ($1, $2)
       ON CONFLICT (user_id) DO UPDATE SET key_hash = EXCLUDED.key_hash, created_at = now(), last_used_at = NULL, uses = 0 RETURNING user_id`, [userId, hash])).length > 0,

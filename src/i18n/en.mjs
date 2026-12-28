@@ -133,6 +133,11 @@ export default {
   bot_short: 'AI video plugin store 🎬',
 
   gate_bot: '📢 <b>Join our channel to use the bot</b>\n\nJoin the channel below, then tap <b>"✅ Check"</b>.', gate_bot_ok: '✅ Thank you! You can use the bot now.',
+  wl_ask: (code, ua) => `🔐 <b>Sign in to the website</b>\n\nA browser asked to sign in to your account.\n🖥 ${esc(ua)}\n🔢 Code: <b>${esc(code)}</b>\n\nIf the website shows exactly this code, tap "✅ Sign in". If it was not you, tap "❌ Cancel".`,
+  btn_wl_ok: '✅ Sign in', btn_wl_no: '❌ Cancel', btn_wl_out: '🚪 Sign out everywhere',
+  wl_ok: (ua) => `✅ <b>You are signed in</b> · ${esc(ua)}\n\nGo back to the browser: the page opens by itself. If it was not you, sign out everywhere with the button below.`,
+  wl_no: '❌ Sign-in cancelled. Nobody got in.', wl_old: 'This request has expired or was already used. Tap "Sign in with Telegram" on the website again.',
+  wl_out: (n) => `🚪 Signed out of ${n} device(s).`,
   e_gate: 'Join the channel first', e_gate_left: (t) => `Not joined yet: ${t}. Join the channel and tap "Check".`,
   e_open_tg: 'Open inside Telegram (initData was not verified)', e_many: 'Too many requests', e_blocked: 'Account is blocked',
   e_no_product: 'Product is not available', e_owned: 'You already own this', e_invoice: 'Could not create the invoice',

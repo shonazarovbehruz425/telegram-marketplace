@@ -8,6 +8,7 @@ import { tr, isLang } from './i18n.mjs';
 import { esc, fmt } from './util.mjs';
 import { tagCatalog } from './tts-tags.mjs';
 import { createMcp, id3Tag, MCP_NAME, newMcpKey, mcpKeyHash } from './mcp.mjs';
+import { WS_COOKIE, WS_DAYS } from './weblogin.mjs';
 
 // what the Mini App may report (anything else is ignored)
 const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
@@ -132,13 +133,49 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     return { on: !!mcpBase() && core.tts.enabled(), has: !!k, uses: k?.uses || 0, created: Number(k?.created) || 0, used: Number(k?.used) || 0, base: mcpBase() };
   }
 
-  function authUser(req) {
+  // ---- the Mini App as a website (src/weblogin.mjs): the session cookie, set after the customer approved the sign-in in the bot ----
+  const cookieOf = (req, name) => { for (const p of String(req.headers.cookie || '').split(';')) { const i = p.indexOf('='); if (i > 0 && p.slice(0, i).trim() === name) return decodeURIComponent(p.slice(i + 1).trim()); } return ''; };
+  const httpsReq = (req) => req.headers['x-forwarded-proto'] === 'https' || !!req.socket.encrypted;
+  const wsCookie = (req, v, maxAge) => `${WS_COOKIE}=${v}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${httpsReq(req) ? '; Secure' : ''}`;
+  const clientIp = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  async function webAuth(req, res, url) {
+    if (req.method !== 'POST') return json(res, 405, { error: 'POST' });
+    if (req.headers['x-web'] !== '1') return json(res, 403, { error: 'forbidden' });   // our own page only (a custom header needs CORS, which is not offered)
+    if (url.pathname === '/auth/tg/start') {
+      if (limited(`wl-ip:${clientIp(req)}`, 20, 10 * 60e3)) return json(res, 429, { error: tr(null).e_many });
+      if (!bot.me?.username) return json(res, 503, { error: tr(null).e_open_tg });
+      const s = core.web.start({ ua: req.headers['user-agent'] });
+      if (!s) return json(res, 503, { error: tr(null).e_many });
+      return json(res, 200, { poll: s.poll, code: s.code, expiresIn: s.expiresIn, link: `https://t.me/${bot.me.username}?start=wl_${s.token}`, bot: bot.me.username });
+    }
+    if (url.pathname === '/auth/tg/poll') {
+      if (limited(`wl-poll:${clientIp(req)}`, 120, 60e3)) return json(res, 429, { status: 'pending' });
+      const body = await readJson(req, 4096);
+      const r = await core.web.claim(typeof body.poll === 'string' ? body.poll : '');
+      if (r.status !== 'ok') return json(res, 200, { status: r.status });
+      res.setHeader('Set-Cookie', wsCookie(req, r.sid, WS_DAYS * 86400));
+      return json(res, 200, { status: 'ok' });
+    }
+    if (url.pathname === '/auth/logout') {
+      await core.web.logout(cookieOf(req, WS_COOKIE));
+      res.setHeader('Set-Cookie', wsCookie(req, '', 0));
+      return json(res, 200, { ok: true });
+    }
+    return json(res, 404, { error: 'not found' });
+  }
+
+  async function authUser(req) {
     const h = req.headers['x-tg-init'];
     const u = verifyInitData(Array.isArray(h) ? h[0] : h, env.BOT_TOKEN);
     if (u) return u;
     const host = (req.headers.host || '').split(':')[0];
     if (env.DEV_AUTH === '1' && ['localhost', '127.0.0.1'].includes(host) && !req.headers['x-forwarded-for'] && req.headers['x-dev-user']) {
       return { id: Number(req.headers['x-dev-user']), first_name: 'Dev', username: 'dev' };
+    }
+    // a website session: only with our page's own header (cross-site requests cannot add it without CORS, which is not offered)
+    if (req.headers['x-web'] === '1') {
+      const s = await core.web.session(cookieOf(req, WS_COOKIE));
+      if (s) return { id: Number(s.telegram_id), first_name: s.first_name || '', last_name: s.last_name || '', username: s.username || '', web: true };
     }
     return null;
   }
@@ -192,8 +229,8 @@ export function createHttp({ db, core, bot, env, root, admin }) {
   const balanceOf = async (uid) => Number((await db.getUser(uid))?.balance_uzs) || 0;
 
   async function api(req, res, url) {
-    const user = authUser(req);
-    if (!user) return json(res, 401, { error: tr(null).e_open_tg });
+    const user = await authUser(req);
+    if (!user) return json(res, 401, { error: tr(null).e_open_tg, login: true });
     if (limited(`u${user.id}`)) return json(res, 429, { error: tr(touchCache.get(user.id)?.row?.lang).e_many });
     // the Mini App polls every few seconds: write "last seen" at most once a minute per user
     const tc = touchCache.get(user.id);
@@ -247,7 +284,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       for (const o of paid) { const l = paidMap.get(o.product_id); if (l) l.push(o); else paidMap.set(o.product_id, [o]); }   // userPaid() is newest first
       const state = {
         // from the verified Telegram initData: name, @username and the profile photo URL (shown on the Profile tab)
-        user: { id: user.id, name: user.first_name, last_name: user.last_name || '', username: user.username || '', photo: user.photo_url || '' },
+        user: { id: user.id, name: user.first_name, last_name: user.last_name || '', username: user.username || '', photo: user.photo_url || '', web: !!user.web },
         bot: bot.me?.username || null,
         payments: core.payMethods(),
         topup: { min: core.TOPUP_MIN, max: core.TOPUP_MAX, presets: core.TOPUP_PRESETS },
@@ -505,6 +542,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       }
       if (url.pathname === '/click/prepare' || url.pathname === '/click/complete') return await core.click.handle(req, res, url);   // CLICK SHOP API (signed, no Telegram auth)
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      if (url.pathname.startsWith('/auth/')) return await webAuth(req, res, url);   // website sign-in through the bot
       if ((url.pathname === '/mcp' || url.pathname.startsWith('/mcp/')) && await mcp.handle(req, res, url)) return;   // AI apps (src/mcp.mjs)
 
       let m = /^\/media\/([a-z0-9-]+)\.(mp4|jpg)$/.exec(url.pathname);

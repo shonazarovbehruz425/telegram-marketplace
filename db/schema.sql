@@ -349,6 +349,15 @@ DO $$ BEGIN
     ALTER TABLE tts_jobs DROP CONSTRAINT IF EXISTS tts_jobs_source_check;
     ALTER TABLE tts_jobs ADD CONSTRAINT tts_jobs_source_check CHECK (source IN ('bot','app','admin','mcp'));
   END IF; END $$;
+-- the Mini App as a website (src/weblogin.mjs): sessions made by signing in through the bot; only SHA-256 of the cookie value
+CREATE TABLE IF NOT EXISTS web_sessions (
+  id_hash      TEXT PRIMARY KEY,
+  user_id      BIGINT NOT NULL REFERENCES users(telegram_id),
+  ua           TEXT NOT NULL DEFAULT '',
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS web_sessions_user_idx ON web_sessions (user_id);
 -- one personal MCP key per customer (made in the bot: /mcp); only its SHA-256 is stored, the key itself is shown once
 CREATE TABLE IF NOT EXISTS mcp_keys (
   user_id      BIGINT PRIMARY KEY REFERENCES users(telegram_id),

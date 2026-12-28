@@ -1066,6 +1066,12 @@ export function createBot({ db, tg, core, env }) {
       db.trackBot(uid, 'cmd', cmd).catch(() => {});
       if (cmd === 'start') {
         const payload = arg.trim();
+        if (payload.startsWith('wl_')) {   // website sign-in: the code + browser, approve / cancel (before the language picker and the channels)
+          const q = core.web.request(payload.slice(3));
+          if (!q) return send(chat, t.wl_old);
+          db.trackBot(uid, 'web_login', 'ask').catch(() => {});
+          return send(chat, t.wl_ask(q.code, q.ua), { reply_markup: { inline_keyboard: [[{ text: t.btn_wl_ok, callback_data: `wla:${q.id}`, style: 'success' }], [{ text: t.btn_wl_no, callback_data: `wlx:${q.id}` }]] } });
+        }
         if (payload.startsWith('ref_')) {
           const inviter = await db.registerReferral(uid, payload.slice(4));
           if (inviter) await send(inviter, (await tOf(inviter)).ref_joined(msg.from.first_name, core.refStars()));
@@ -1160,6 +1166,19 @@ export function createBot({ db, tg, core, env }) {
     }
     if (cb.data === 'noop') return answer(cb.id);
     if (cb.data === 'gc') return onGateCheck(cb, t, user.lang);
+    // website sign-in (src/weblogin.mjs): approve / cancel, and "sign out everywhere"; free of the channel lock (the site shows it)
+    if (kind === 'wla' || kind === 'wlx') {
+      const d = core.web.decide(arg, uid, kind === 'wla');
+      if (!d) { await answer(cb.id, t.wl_old, true); return editOrSend(cb, { text: t.wl_old, markup: { inline_keyboard: [] } }); }
+      await answer(cb.id);
+      db.trackBot(uid, 'web_login', kind === 'wla' ? 'ok' : 'no').catch(() => {});
+      return editOrSend(cb, kind === 'wla' ? { text: t.wl_ok(d.ua), markup: { inline_keyboard: [[{ text: t.btn_wl_out, callback_data: 'wlo' }]] } } : { text: t.wl_no, markup: { inline_keyboard: [] } });
+    }
+    if (cb.data === 'wlo') {
+      const n = await core.web.logoutAll(uid);
+      await answer(cb.id, t.wl_out(n), true);
+      return editOrSend(cb, { text: t.wl_out(n), markup: { inline_keyboard: [] } });
+    }
     if (!['lg', 'ls', 'rc'].includes(kind)) {   // mandatory channels: buttons of old messages are locked too
       let g = { open: true };
       try { g = await core.gate(uid); } catch (e) { console.error('[gate]', e.message); }

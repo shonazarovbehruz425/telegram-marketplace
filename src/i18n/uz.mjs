@@ -148,6 +148,12 @@ export default {
 
   // ---- Mini App API errors ----
   gate_bot: "📢 <b>Botdan foydalanish uchun kanalimizga a'zo bo'ling</b>\n\nQuyidagi kanalga a'zo bo'ling, so'ng <b>«✅ Tekshirish»</b> tugmasini bosing.", gate_bot_ok: "✅ Rahmat! Endi botdan foydalanishingiz mumkin.",
+  // website sign-in through the bot (src/weblogin.mjs)
+  wl_ask: (code, ua) => `🔐 <b>Saytga kirish</b>\n\nBrauzerdan sizning hisobingizga kirish so'raldi.\n🖥 ${esc(ua)}\n🔢 Kod: <b>${esc(code)}</b>\n\nSaytda ham aynan shu kod ko'rinayotgan bo'lsa, «✅ Kirish» ni bosing. Siz so'ramagan bo'lsangiz, «❌ Bekor qilish» ni bosing.`,
+  btn_wl_ok: '✅ Kirish', btn_wl_no: '❌ Bekor qilish', btn_wl_out: '🚪 Hamma qurilmalardan chiqish',
+  wl_ok: (ua) => `✅ <b>Saytga kirdingiz</b> · ${esc(ua)}\n\nBrauzerga qayting: sahifa o'zi ochiladi. Bu siz bo'lmasangiz, pastdagi tugma bilan hamma qurilmalardan chiqing.`,
+  wl_no: "❌ Kirish bekor qilindi. Saytga hech kim kirmadi.", wl_old: "Bu so'rov eskirgan yoki ishlatilgan. Saytda qayta «Telegram orqali kirish» ni bosing.",
+  wl_out: (n) => `🚪 ${n} ta qurilmadan chiqildi.`,
   e_gate: "Avval kanalga a'zo bo'ling", e_gate_left: (t) => `Hali a'zo emassiz: ${t}. Kanalga a'zo bo'ling va «Tekshirish» ni bosing.`,
   e_open_tg: 'Telegram ichida oching (initData tasdiqlanmadi)', e_many: "Juda ko'p so'rov", e_blocked: 'Akkaunt bloklangan',
   e_no_product: 'Mahsulot mavjud emas', e_owned: 'Siz allaqachon sotib olgansiz', e_invoice: "Hisob-faktura yaratib bo'lmadi",
