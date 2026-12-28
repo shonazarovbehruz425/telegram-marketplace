@@ -973,6 +973,12 @@ export function createBot({ db, tg, core, env }) {
     const chat = msg.chat.id; const uid = msg.from.id;
     if (payload.startsWith('promo_')) { await sendStart(msg, lang); return applyPromo(chat, uid, payload.slice(6)); }
     if (payload.startsWith('p_') && core.product(payload.slice(2))?.listed) return showProduct(chat, uid, payload.slice(2));
+    // t.me/<bot>?start=tts_uz: the voice screen with that language's voices (the Mini App button there opens them too)
+    const tl = /^tts(?:_(uz|en|ru|other))?$/i.exec(payload);
+    if (tl && core.tts.enabled()) {
+      if (tl[1]) await core.tts.setVLang(uid, tl[1].toLowerCase()).catch(() => null);
+      const v = await ttsView(uid); return send(chat, v.text, { reply_markup: v.markup });
+    }
     return sendStart(msg, lang);   // the phone number is never asked automatically (only via the optional profile button)
   }
 

@@ -4,6 +4,7 @@
 // Usage: node scripts/test-tts-bot.mjs
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connect } from '../src/pgconn.mjs';
@@ -722,6 +723,16 @@ ok('/voice opens the screen; English customers get English texts');
   assert.deepEqual(screen().params.reply_markup.inline_keyboard.map((r) => r[0].callback_data), ['tls:en', 'tt']);
   for (const mk of markups) for (const b of mk.inline_keyboard.flat()) if (b.callback_data) assert.ok(Buffer.byteLength(b.callback_data) < 64, b.callback_data);
   await db.setSetting('tts_voices', saved);
+  // a shared link t.me/<bot>?start=tts_uz: the voice screen with the Uzbek voices; ?start=tts keeps the saved language
+  const lu = U(9203, 'LinkUz');
+  clear(); await msg(lu, '/start tts_uz');
+  assert.equal((await db.getTtsPrefs(9203)).tts_vlang, 'uz', 'language saved from the link');
+  const ls = lastOf('sendMessage', 9203); assert.ok(ls && ls.params.text.includes("O'zbekcha") && btns(ls).some((b) => b.callback_data === 'tl'), 'the voice screen in Uzbek voices');
+  assert.ok(!of('sendMessage', 9203).some((l) => /Salom|Assalomu/.test(l.params.text || '') && !btns(l).some((b) => b.callback_data === 'tl')), 'not the home menu');
+  clear(); await msg(lu, '/start tts'); assert.equal((await db.getTtsPrefs(9203)).tts_vlang, 'uz', 'plain tts: language kept');
+  clear(); await msg(lu, '/start tts_xx'); assert.ok(!of('sendMessage', 9203).some((l) => btns(l).some((b) => b.callback_data === 'tl')), 'unknown language: normal start');
+  const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+  assert.ok(appJs.includes('function ttsLink()') && appJs.includes('start_param') && appJs.includes('ttsVLang(tl.lang)'), 'Mini App: startapp=tts_uz opens the voices in Uzbek');
 }
 ok('🌐 voice language: green "Til" row on top, English default (not the admin\'s Uzbek default), screen with counts + ✓, switching (voice follows / stays), list filtered + paginated with global indexes, same-language "other voices", uz/en/ru texts');
 

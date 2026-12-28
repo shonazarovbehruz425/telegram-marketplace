@@ -1327,6 +1327,14 @@ async function switchSection(to) {
 }
 
 const tabScroll = {}; let navTok = 0;
+// startapp=tts | tts_uz | tts_en | tts_ru | tts_other (Telegram passes it as start_param), or ?tts=1&vl=uz -> { lang } | null
+function ttsLink() {
+  const q = new URLSearchParams(location.search);
+  const m = /^tts(?:_(uz|en|ru|other))?$/i.exec(String(tg?.initDataUnsafe?.start_param || q.get('tgWebAppStartParam') || ''));
+  if (m) return { lang: (m[1] || '').toLowerCase() };
+  if (q.get('tts') === '1') { const vl = q.get('vl') || ''; return { lang: /^(uz|en|ru|other)$/.test(vl) ? vl : '' }; }
+  return null;
+}
 function setTab(t) {
   if (t === state.tab && $('#sheet').hidden) { window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' }); return; }
   tabScroll[state.tab] = window.scrollY;
@@ -1938,7 +1946,13 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) apSto
     if (wp && secOf(wp) !== state.sec) { state.sec = secOf(wp); state.cat = 'Hammasi'; render(); }   // a deep link opens normally; the catalog behind it shows the product's own section (the saved choice is kept)
     track('section', state.sec);
     if (want) openProduct(want);
-    else if (new URLSearchParams(location.search).get('tts') === '1' && ttsOn()) setTab('voice');   // bot "open in Mini App" buttons
+    else {   // straight into the voices: bot "open in Mini App" buttons (?tts=1[&vl=uz]) or a shared link t.me/<bot>?startapp=tts_uz
+      const tl = ttsLink();
+      if (tl && ttsOn()) {
+        setTab('voice');
+        if (tl.lang) (T.loaded ? Promise.resolve() : T.loading || loadTts()).then(() => ttsVLang(tl.lang)).catch(() => {});
+      }
+    }
     prefetchOthers();
   } catch (e) {
     $('#main').innerHTML = `<div class="empty glass center-note">${ic('search-off')}<b>${_t('err')}</b><span>${esc(e.message)}</span></div>`;
