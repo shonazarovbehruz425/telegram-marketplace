@@ -1070,6 +1070,7 @@ html.lite .tvl.on,html.lite .tv-row.tv-swap .tv{animation:none}
 .tts-go.busy.prog::before{content:"";position:absolute;inset:0;width:var(--p,0%);background:linear-gradient(90deg,rgba(255,214,10,.08),rgba(255,214,10,.16));transition:width .6s cubic-bezier(.2,.8,.3,1);pointer-events:none}
 /* referral: join the channels (invited friend) */
 .refj{z-index:110}
+.gatem{z-index:115;background:rgba(13,13,13,.82)}
 .refj-p{margin:0;font-size:14px;line-height:1.45;color:var(--ink);opacity:.82}
 .refj-list{display:flex;flex-direction:column;gap:8px}
 .refj-ch{display:flex;align-items:center;gap:10px;width:100%;padding:12px 14px;border:2px solid var(--ink);border-radius:16px;background:#fff;box-shadow:3px 3px 0 var(--ink);font:inherit;color:var(--ink);text-align:left;cursor:pointer;animation:fadeUp .3s cubic-bezier(.2,.8,.2,1) backwards;animation-delay:calc(var(--i) * 60ms);transition:transform .12s,box-shadow .12s}

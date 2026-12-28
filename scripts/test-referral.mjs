@@ -398,7 +398,9 @@ const goFetch = (u) => fetch(u, { redirect: 'manual' });
   assert.equal(s.me.referral.count, 3); assert.equal(s.me.referral.rewarded, 2); assert.equal(s.me.referral.pending, 1); assert.equal(s.me.referral.stars, 70); assert.equal(s.me.referral.earnedUzs, 0); assert.equal(s.me.referral.perFriend, 35);
   assert.deepEqual(s.me.referral.channels, [{ kind: 'youtube', title: 'YT <b>' }, { kind: 'telegram', title: 'TG' }], 'channel kind + title only, in list order');
   assert.ok(!('percent' in s.me.referral)); assert.equal(s.me.stars, 70);
-  const raw = JSON.stringify(s); assert.ok(!raw.includes('/go/') && !raw.includes('youtube.com/@x') && !raw.includes('t.me/kanal'), 'no channel url (and so no signature of any friend) in the Mini App state');
+  const raw = JSON.stringify({ ...s, gate: null }); assert.ok(!raw.includes('/go/') && !raw.includes('youtube.com/@x') && !raw.includes('t.me/kanal'), 'no channel url (and so no signature of any friend) in the Mini App state');
+  assert.deepEqual(s.gate, { channels: [{ id: tgc.id, title: 'TG', url: 'https://t.me/kanal', done: false }] }, 'mandatory join screen: only the Telegram channel, its public link');
+  assert.ok(!JSON.stringify(s.gate).includes('/go/'));
   assert.match(s.me.referral.link, /start=ref_[A-F0-9]{8}$/);
   await db.setSetting('ref_stars', '40'); assert.equal((await state(inviter)).me.referral.perFriend, 40); await db.setSetting('ref_stars', '35');
   // legacy so'm earnings show up as earnedUzs
@@ -447,6 +449,54 @@ const goFetch = (u) => fetch(u, { redirect: 'manual' });
   for (const k of ['refj_h', 'refj_p', 'refj_check', 'refj_later', 'refj_done']) assert.equal((i18n.match(new RegExp(`\\b${k}:`, 'g')) || []).length, 3, `${k} in uz / en / ru`);
   await wipeChannels(); chats.delete('@minikanal');
   ok('Mini App: an invited friend gets the channels (own links) on open, "Check" pays the inviter once, done = no more asking');
+}
+
+// ---------- mandatory subscription: every Mini App user must be in the active TELEGRAM channels (not YouTube / Instagram) ----------
+{
+  await wipeChannels();
+  const yt = await db.addRefChannel({ kind: 'youtube', title: 'GateYT', url: 'https://youtube.com/@gate' });
+  const U = (id, p, body) => fetch(`${url}${p}`, { method: body ? 'POST' : 'GET', headers: { 'x-dev-user': String(id), 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  const u1 = await user('Gate1');
+  assert.equal((await U(u1, '/api/state')).body.gate, null, 'only a YouTube channel: nothing is mandatory');
+  assert.equal((await U(u1, '/api/tts')).status, 200);
+  const g1 = await addChan({ title: 'GateKanal', chat_id: '@gatekanal', url: 'https://t.me/gatekanal' });
+  chats.set('@gatekanal', { id: -100888, type: 'channel', title: 'GateKanal', username: 'gatekanal' });
+  let s = (await U(u1, '/api/state')).body;
+  assert.deepEqual(s.gate, { channels: [{ id: g1.id, title: 'GateKanal', url: 'https://t.me/gatekanal', done: false }] }, 'a new Telegram channel locks at once (not cached under the old set)');
+  assert.ok(Array.isArray(s.products), 'the state itself still loads (the join screen is drawn over it)');
+  for (const [m, p, b] of [['GET', '/api/tts'], ['POST', '/api/promo/redeem', { code: 'X' }], ['POST', '/api/buy/balance', { productId: 'x' }], ['POST', '/api/topup/stars', { amount: 100 }]]) {
+    const r = await U(u1, p, b); assert.equal(r.status, 403, `${m} ${p} locked`); assert.equal(r.body.gate, true); assert.match(r.body.error, /a'zo/);
+  }
+  assert.equal((await U(u1, '/api/lang', { lang: 'uz' })).status, 200, 'the language can still be chosen');
+  // check: not a member yet -> the channel listed; joins -> open, everything works again
+  let c = (await U(u1, '/api/gate/check', {})).body;
+  assert.equal(c.open, false); assert.match(c.message, /GateKanal/); assert.deepEqual(c.channels.map((x) => x.done), [false]);
+  members.set(`GateKanal:${u1}`, { status: 'member' });
+  c = (await U(u1, '/api/gate/check', {})).body;
+  assert.deepEqual(c, { open: true });
+  assert.equal((await U(u1, '/api/state')).body.gate, null); assert.equal((await U(u1, '/api/tts')).status, 200);
+  // left the channel: remembered as a member for a while; a fresh check locks again
+  members.set(`GateKanal:${u1}`, { status: 'left' });
+  assert.equal((await U(u1, '/api/tts')).status, 200, 'members are remembered for 10 minutes (no getChatMember on every tap)');
+  assert.equal((await U(u1, '/api/gate/check', {})).body.open, false);
+  assert.equal((await U(u1, '/api/tts')).status, 403);
+  // admins are never locked; a misconfigured channel (bot not admin) never locks anybody; Telegram down does not lock either
+  assert.equal((await U(9001, '/api/state')).body.gate, null, 'admin');
+  const u2 = await user('Gate2');
+  broken.add('GateKanal');
+  assert.equal((await U(u2, '/api/state')).body.gate, null, 'misconfigured channel counts as joined'); broken.delete('GateKanal');
+  const u3 = await user('Gate3');
+  const orig = tg.call; tg.call = async (m, p, f) => { if (m === 'getChatMember') throw new TypeError('fetch failed'); return orig(m, p, f); };
+  assert.equal((await U(u3, '/api/state')).body.gate, null, 'Telegram unreachable: no lock'); tg.call = orig;
+  assert.notEqual((await U(u3, '/api/state')).body.gate, null, '...and not cached: the next request checks again');
+  // a paused channel does not lock
+  await db.updateRefChannel(g1.id, { active: false });
+  assert.equal((await U(u3, '/api/state')).body.gate, null, 'inactive channel: nothing mandatory');
+  // the page
+  const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+  assert.ok(appJs.includes("api('/api/gate/check', {})") && appJs.includes('if (d.gate) gateShow(d.gate)') && !/data-gatelater|gate.*Keyinroq/.test(appJs), 'join screen without a close button');
+  await wipeChannels(); chats.delete('@gatekanal');
+  ok('mandatory subscription: active Telegram channels lock every Mini App API but state / lang / check; YouTube not mandatory; admins, misconfigured channel, Telegram down never lock');
 }
 
 // ---------- admin API ----------

@@ -11,7 +11,7 @@ import { tagCatalog } from './tts-tags.mjs';
 // what the Mini App may report (anything else is ignored)
 const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
   'lang_gate', 'share', 'ref_copy', 'phone', 'fullscreen', 'faq', 'hist_all', 'dl', 'send_bot', 'id_copy', 'section', 'item_view', 'item_copy',
-  'tts_gen', 'tts_voice', 'tts_play', 'tts_dl', 'tts_tag', 'tts_vlang', 'ref_join', 'ref_join_ok', 'ref_open', 'ref_later']);
+  'tts_gen', 'tts_voice', 'tts_play', 'tts_dl', 'tts_tag', 'tts_vlang', 'ref_join', 'ref_join_ok', 'ref_open', 'ref_later', 'gate_show', 'gate_ok', 'gate_open']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -196,6 +196,19 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     if (row.is_blocked) return json(res, 403, { error: t.e_blocked });
     const route = `${req.method} ${url.pathname}`;
 
+    // ---- mandatory subscription: until the customer is in every active Telegram channel, only the screens that show / check it work ----
+    const GATE_FREE = new Set(['GET /api/state', 'POST /api/gate/check', 'POST /api/lang', 'GET /api/ref/join', 'POST /api/ref/check']);
+    if (!GATE_FREE.has(route) && url.pathname !== '/api/track') {
+      const g = await core.gate(user.id);
+      if (!g.open) return json(res, 403, { error: t.e_gate, gate: true });
+    }
+    if (route === 'POST /api/gate/check') {
+      const g = await core.gate(user.id, { fresh: true });
+      if (g.open) return json(res, 200, { open: true });
+      const left = g.channels.filter((c) => !c.done).map((c) => c.title).join(', ');
+      return json(res, 200, { open: false, channels: g.channels, message: t.e_gate_left(left.slice(0, 120)) });
+    }
+
     // ---- referral v2 in the Mini App: an invited friend who skipped the bot's "join the channels" message sees the same channels here.
     // The links are THIS friend's own (signed for them only); "Check" is the bot's ✅ Tekshirish (core.checkReferral pays the inviter once).
     const refName = async (id) => { const u = id ? await db.getUser(id) : null; return u?.first_name || ''; };
@@ -222,7 +235,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     }
 
     if (route === 'GET /api/state') {
-      const [paid, prof, history, refChannels, views, refPend] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id), core.refChannels(), viewCounts(), db.pendingReferral(user.id)]);
+      const [paid, prof, history, refChannels, views, refPend, gate] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id), core.refChannels(), viewCounts(), db.pendingReferral(user.id), core.gate(user.id)]);
       const paidMap = new Map();
       for (const o of paid) { const l = paidMap.get(o.product_id); if (l) l.push(o); else paidMap.set(o.product_id, [o]); }   // userPaid() is newest first
       const state = {
@@ -242,6 +255,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
           refJoin: !!refPend,   // an invited friend whose inviter is not rewarded yet: the app shows the channels to join (GET /api/ref/join)
         },
         history,
+        gate: gate.open ? null : { channels: gate.channels },   // mandatory Telegram channels not joined yet: the app shows only the join screen
         tts: { on: core.tts.enabled() },   // the "Ovoz" dock tab is shown only while customers can actually generate
         products: shownProducts(paidMap).map((p) => ({ ...view(core.texts.localize(p, row.lang), paidMap), views: views.get(p.id) || 0 })),   // texts in the customer's language
       };

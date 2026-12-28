@@ -132,6 +132,7 @@ export default {
   bot_desc: 'AI video plugin store: a sample video for every plugin. Pay in UZS (Click, card) or with Stars - the file is delivered instantly.',
   bot_short: 'AI video plugin store 🎬',
 
+  e_gate: 'Join the channel first', e_gate_left: (t) => `Not joined yet: ${t}. Join the channel and tap "Check".`,
   e_open_tg: 'Open inside Telegram (initData was not verified)', e_many: 'Too many requests', e_blocked: 'Account is blocked',
   e_no_product: 'Product is not available', e_owned: 'You already own this', e_invoice: 'Could not create the invoice',
   e_method_off: 'This payment method is switched off for now', e_card_off: 'Card payment is not enabled yet', e_start_bot: 'Send /start to the bot first', e_wallet_low: 'Not enough Stars on your balance', e_balance_low: 'Not enough balance',

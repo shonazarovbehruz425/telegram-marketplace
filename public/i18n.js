@@ -12,6 +12,7 @@ window.I18N = {
   uz: {
     refj_h: (s) => `Do'stingizga ${s} ⭐ sovg'a qiling!`, refj_by: (n) => `Sizni ${n} taklif qildi.`,
     refj_p: "Quyidagi kanallarga a'zo bo'ling va «Tekshirish» ni bosing - sizni taklif qilgan do'stingiz sovg'a oladi.",
+    gate_h: "Kanalimizga a'zo bo'ling", gate_p: "Do'kondan foydalanish uchun quyidagi Telegram kanal(lar)ga a'zo bo'ling, keyin «Tekshirish» ni bosing.", gate_ok: 'Rahmat! Xush kelibsiz 🎉',
     refj_open: "A'zo bo'lish", refj_joined: "A'zo", refj_check: '✅ Tekshirish', refj_later: 'Keyinroq',
     refj_done: (n) => (n ? `Rahmat! ${n} sovg'asini oldi 🎉` : "Rahmat! Do'stingiz sovg'asini oldi 🎉"),
     name: "O'zbekcha", flag: '🇺🇿', uzs: "so'm", cats: {},
@@ -130,6 +131,7 @@ window.I18N = {
   en: {
     refj_h: (s) => `Give your friend a ${s} ⭐ gift!`, refj_by: (n) => `You were invited by ${n}.`,
     refj_p: 'Join the channels below and tap "Check" - the friend who invited you gets a gift.',
+    gate_h: 'Join our channel', gate_p: 'To use the shop, join the Telegram channel(s) below, then tap "Check".', gate_ok: 'Thank you! Welcome 🎉',
     refj_open: 'Join', refj_joined: 'Joined', refj_check: '✅ Check', refj_later: 'Later',
     refj_done: (n) => (n ? `Thank you! ${n} received the gift 🎉` : 'Thank you! Your friend received the gift 🎉'),
     name: 'English', flag: '🇬🇧', uzs: 'UZS',
@@ -235,6 +237,7 @@ window.I18N = {
   ru: {
     refj_h: (s) => `Подарите другу ${s} ⭐!`, refj_by: (n) => `Вас пригласил(а) ${n}.`,
     refj_p: 'Подпишитесь на каналы ниже и нажмите «Проверить» - пригласивший вас друг получит подарок.',
+    gate_h: 'Подпишитесь на наш канал', gate_p: 'Чтобы пользоваться магазином, подпишитесь на Telegram-канал(ы) ниже и нажмите «Проверить».', gate_ok: 'Спасибо! Добро пожаловать 🎉',
     refj_open: 'Подписаться', refj_joined: 'Подписан', refj_check: '✅ Проверить', refj_later: 'Позже',
     refj_done: (n) => (n ? `Спасибо! ${n} получил(а) подарок 🎉` : 'Спасибо! Ваш друг получил подарок 🎉'),
     name: 'Русский', flag: '🇷🇺', uzs: 'сум',

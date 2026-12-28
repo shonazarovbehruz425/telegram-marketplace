@@ -147,6 +147,7 @@ export default {
   bot_short: "AI video plaginlar do'koni 🎬",
 
   // ---- Mini App API errors ----
+  e_gate: "Avval kanalga a'zo bo'ling", e_gate_left: (t) => `Hali a'zo emassiz: ${t}. Kanalga a'zo bo'ling va «Tekshirish» ni bosing.`,
   e_open_tg: 'Telegram ichida oching (initData tasdiqlanmadi)', e_many: "Juda ko'p so'rov", e_blocked: 'Akkaunt bloklangan',
   e_no_product: 'Mahsulot mavjud emas', e_owned: 'Siz allaqachon sotib olgansiz', e_invoice: "Hisob-faktura yaratib bo'lmadi",
   e_method_off: "Bu to'lov usuli hozircha o'chirilgan", e_card_off: "Karta orqali to'lov hozircha yoqilmagan", e_start_bot: 'Avval botga /start yuboring', e_wallet_low: 'Stars hisob yetarli emas', e_balance_low: 'Balans yetarli emas',

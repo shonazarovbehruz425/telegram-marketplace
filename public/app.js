@@ -65,7 +65,8 @@ async function api(path, body) {
   if (body) headers['content-type'] = 'application/json';
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(d.error || _t('err')), { code: d.code || '', status: r.status });   // code: 'soldout' | 'unreadable' | ...
+  if (r.status === 403 && d.gate && !path.startsWith('/api/state')) refresh().catch(() => {});   // locked by the mandatory channels: the join screen comes up
+  if (!r.ok) throw Object.assign(new Error(d.error || _t('err')), { code: d.code || '', status: r.status, gate: !!d.gate });   // code: 'soldout' | 'unreadable' | ...
   return d;
 }
 
@@ -470,6 +471,42 @@ function showLangGate() {
 }
 function hideLangGate() { $('#langgate')?.remove(); }
 
+// ---------- mandatory subscription: the admin's Telegram channels; nothing else works until the customer is in all of them ----------
+// no close button; coming back from Telegram (the app becomes visible again) re-checks by itself
+let gateS = null;
+function gateShow(g) {
+  gateS = { ...(gateS || {}), channels: g.channels };
+  $('#refJ')?.remove();
+  gatePaint();
+  if (!gateS.tracked) { gateS.tracked = true; track('gate_show', String(g.channels.length)); }
+}
+function gatePaint(note = '') {
+  if (!gateS) return;
+  let m = $('#gateM');
+  if (!m) { m = document.createElement('div'); m.id = 'gateM'; m.className = 'modal gatem'; document.body.appendChild(m); }
+  const left = gateS.channels.filter((c) => !c.done).length;
+  m.innerHTML = `<div class="modal-card refj-card" role="dialog" aria-modal="true" aria-labelledby="gateH">
+    <h3 id="gateH">📢 ${esc(_t('gate_h'))}</h3>
+    <p class="refj-p">${esc(_t('gate_p'))}</p>
+    <div class="refj-list">${gateS.channels.map((c, i) => `<button type="button" class="refj-ch${c.done ? ' done' : ''}" data-gatech="${i}" style="--i:${i}"><span class="refj-ic">${c.done ? '✅' : '✈️'}</span><b>${esc(c.title)}</b><span class="refj-go">${c.done ? esc(_t('refj_joined')) : esc(_t('refj_open'))}</span></button>`).join('')}</div>
+    <p class="refj-msg bad" role="status"${note ? '' : ' hidden'}>${esc(note)}</p>
+    <button type="button" class="btn-ink btn-block" data-gatecheck${gateS.checking ? ' disabled' : ''}>${esc(_t('refj_check'))}${left ? ` <small class="tnum">(${left})</small>` : ''}</button></div>`;
+}
+function gateHide() { const m = $('#gateM'); if (!m) return; gateS = null; m.classList.add('closing'); setTimeout(() => m.remove(), 180); }
+async function gateCheck(quiet = false) {
+  if (!gateS || gateS.checking) return;
+  gateS.checking = true; if (!quiet) gatePaint();
+  try {
+    const r = await api('/api/gate/check', {});
+    if (!gateS) return;
+    gateS.checking = false;
+    if (r.open) { track('gate_ok'); gateHide(); tg?.HapticFeedback?.notificationOccurred('success'); toast(_t('gate_ok')); state.sig = ''; refresh().catch(() => {}); return; }
+    gateS.channels = r.channels || gateS.channels;
+    gatePaint(quiet ? '' : r.message || ''); if (!quiet) tg?.HapticFeedback?.notificationOccurred('warning');
+  } catch (e) { if (gateS) { gateS.checking = false; gatePaint(quiet ? '' : e.message); } }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#gateM')) setTimeout(() => gateCheck(true), 600); });
+
 // ---------- referral: an invited friend joins the admin's channels (same as the bot's message after /start) ----------
 // shown on every app start while the referral is pending (like the bot after every /start); "Later" hides it for this session only.
 // Coming back from a channel (the app becomes visible again) re-reads the marks without a tap.
@@ -477,7 +514,7 @@ const REF_IC = { telegram: '✈️', youtube: '▶️', instagram: '📸', other
 let refJ = null;
 async function refJoinShow(force = false) {
   if (!force) { try { if (sessionStorage.getItem('refLater') === '1') return; } catch {} }
-  if ($('#langgate') || refJ?.busy) return;
+  if ($('#langgate') || $('#gateM') || refJ?.busy) return;
   refJ = { ...(refJ || {}), busy: true };
   try {
     const d = await api('/api/ref/join');
@@ -1586,7 +1623,7 @@ async function refresh({ quiet = false } = {}) {
   const prev = { loaded: state.loaded, balance: state.me.balance, stars: state.me.stars || 0, ids: new Set(state.products.map((p) => p.id)), owned: new Set(owned().map((p) => p.id)), orders: new Map(state.products.map((p) => [p.id, p.orderId])) };
   if (d.me?.lang && !state.langBusy && d.me.lang !== LANG && LANGS.includes(d.me.lang)) applyLang(d.me.lang);   // changed in the bot chat
   const ttsWas = ttsOn();
-  Object.assign(state, { history: d.history || [], topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, tts: d.tts || { on: false }, loaded: true, sig: d.sig });
+  Object.assign(state, { gate: d.gate || null, history: d.history || [], topup: d.topup, products: d.products, payments: d.payments, bot: d.bot, me: d.me, user: d.user, tts: d.tts || { on: false }, loaded: true, sig: d.sig });
   if (ttsWas !== ttsOn()) T.loaded = false;   // switched on / off in the admin panel: voices and prices are read again
   rankProducts();
   if (state.cat !== 'Hammasi' && !cats().includes(state.cat)) state.cat = 'Hammasi';
@@ -1596,8 +1633,9 @@ async function refresh({ quiet = false } = {}) {
     if (state.open) { buyBar(state.open); refreshOpenX(was, state.open); }
     return true;
   }
+  if (d.gate) gateShow(d.gate); else if ($('#gateM')) gateHide();
   if (d.me && d.me.lang_chosen === false) showLangGate();
-  else if (d.me?.refJoin && !$('#refJ')) refJoinShow();
+  else if (!d.gate && d.me?.refJoin && !$('#refJ')) refJoinShow();
   if (!state.rendered) { render(); return true; }
   renderHeader();
   if (state.tab === 'catalog') { if (pv || secRun) state.dirty = true; else renderList(true); }
@@ -1791,6 +1829,8 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-pwt]'))) { togglePw(Number(x.dataset.pwt), x); return; }
   if ((x = t.closest('[data-olink]'))) { const u = reveals.get(Number(x.dataset.olink))?.d.fields?.link; if (u && /^https?:\/\//i.test(u)) { if (tg?.openLink) tg.openLink(u); else window.open(u, '_blank', 'noopener'); } return; }
   if ((x = t.closest('[data-lang]'))) { chooseLang(x.dataset.lang); return; }
+  if ((x = t.closest('[data-gatech]'))) { const c = gateS?.channels?.[Number(x.dataset.gatech)]; if (c) { track('gate_open'); if (tg?.openTelegramLink && /^https:\/\/t\.me\//i.test(c.url)) tg.openTelegramLink(c.url); else if (tg?.openLink) tg.openLink(c.url); else window.open(c.url, '_blank', 'noopener'); } return; }
+  if (t.closest('[data-gatecheck]')) { gateCheck(); return; }
   if ((x = t.closest('[data-refch]'))) { refJoinOpen(Number(x.dataset.refch)); return; }
   if (t.closest('[data-refcheck]')) { refJoinCheck(); return; }
   if (t.closest('[data-reflater]')) { try { sessionStorage.setItem('refLater', '1'); } catch {} track('ref_later'); refJoinClose(); return; }

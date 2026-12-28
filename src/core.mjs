@@ -563,6 +563,25 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
       return { done: true };
     }
   }
+  // ---- mandatory subscription (every Mini App user, not only invited friends): the admin's ACTIVE TELEGRAM channels only
+  // (YouTube / Instagram cannot be verified, so they stay a referral task). Admins are never locked out. A misconfigured channel
+  // counts as joined (telegramDone); Telegram not answering is not a reason to lock a customer out either (passes, not cached).
+  // A member is remembered for 10 minutes (per channel set: a channel added by the admin is asked at once), a non-member for 20 s.
+  const gateMem = new Map();   // userId -> { until, sig, open }
+  async function gate(userId, { fresh = false } = {}) {
+    if (isAdmin(userId)) return { open: true, channels: [] };
+    const list = (await refChannels()).filter((c) => c.kind === 'telegram' && c.chat_id);
+    if (!list.length) return { open: true, channels: [] };
+    const sig = list.map((c) => c.id).join(',');
+    const hit = gateMem.get(userId);
+    if (!fresh && hit && hit.sig === sig && hit.until > Date.now()) return hit.res;
+    const res = await Promise.all(list.map(async (c) => ({ id: c.id, title: c.title, url: c.url, ...(await telegramDone(c, userId)) })));
+    const out = { open: res.every((c) => c.done || c.retry), channels: res.map((c) => ({ id: c.id, title: c.title, url: c.url, done: !!(c.done || c.retry) })) };
+    if (!res.some((c) => c.retry)) gateMem.set(userId, { sig, until: Date.now() + (out.open ? 10 * 60e3 : 20e3), res: out });
+    if (gateMem.size > 20000) gateMem.delete(gateMem.keys().next().value);
+    return out;
+  }
+
   // the active channels with this friend's progress: [{ id, kind, title, url (this friend's own link), done }]
   async function channelProgress(userId) {
     const list = await refChannels();
@@ -708,7 +727,7 @@ export function createCore({ db, tg, env, root, r2 = null, storage = null, click
   const botName = async () => { if (botUser === null) { try { botUser = (await tg.call('getMe'))?.username || ''; } catch { return ''; } } return botUser; };
   const api = {
     catalog, init, PAY_METHODS, paySwitches, payOn, payMethods, product, products, allProducts, listedProducts, coverUpload, stockSummary, canPay, STOCK_TTL_SEC, manifest, r2, storage, publicUrl, httpsUrl, adminIds, isAdmin, cardText, owns,
-    refStars, refDailyCap, refChannels, refStatus, checkReferral, verifyTelegramChannel, trackedUrl, verifyGo,
+    refStars, refDailyCap, refChannels, refStatus, checkReferral, verifyTelegramChannel, trackedUrl, verifyGo, gate,
     redeemPromo, starsOrderFor, clickOrderFor, finishPaid, serial, readyStock, readyOrder, invoiceLink, sendInvoice, TOPUP_MIN, TOPUP_MAX, TOPUP_PRESETS, validTopup, topupLink, sendTopupInvoice, cardOrderFor, cardInstructions, deliver, completeOrder, finishBalancePurchase,
     onDuplicateOwned, notifyAdmins, tgSafe, DOC_LIMIT, sweepExpired, sweepReferrals, startSweeper, ORDER_TTL_SEC, langOf,
   };
