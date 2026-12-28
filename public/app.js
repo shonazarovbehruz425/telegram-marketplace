@@ -761,13 +761,15 @@ function ttsResHtml() {
     <p class="tts-q">${esc(j.text)}</p>
     <div class="tts-ra"><span class="tts-sent${j.sent ? '' : ' no'}">${ic(j.sent ? 'send' : 'x', 'sm')}${esc(_t(j.sent ? 'tts_sent' : 'tts_not_sent'))}</span><button class="btn-mint btn-sm" data-ttsdl="${j.id}">${ic('down', 'sm')}${esc(_t('tts_dl'))}</button></div></article>`;
 }
-const ttsRow = (x, i) => `<li class="th-i" data-ap="j:${x.id}" style="--i:${Math.min(i, 10)}"><button class="th-pb" data-apk="j:${x.id}" data-src="${esc(x.url)}" aria-label="▶">${apBtnIc()}</button>
-  <div class="th-t"><b>${esc(x.text)}</b><small class="tnum">${esc(clean(x.voice))} · ${durTxt(x.duration)} · ${esc(_t('tts_chars', fmt(x.chars)))} · ${x.cost ? esc(sum(x.cost)) : esc(_t('tts_free_word'))}${x.at ? ` · ${esc(histDate(x.at))}` : ''}</small></div>
+const HIST_SHOW = 3;   // the list starts short: the newest few, "Show N more" opens the rest; a tap on a text shows it in full
+const ttsRow = (x, i) => `<li class="th-i${i >= HIST_SHOW ? ' th-x' : ''}" data-ap="j:${x.id}" style="--i:${Math.min(i, 10)}"><button class="th-pb" data-apk="j:${x.id}" data-src="${esc(x.url)}" aria-label="▶">${apBtnIc()}</button>
+  <div class="th-t" data-thtext><b>${esc(x.text)}</b><small class="tnum">${esc(clean(x.voice))} · ${durTxt(x.duration)} · ${esc(_t('tts_chars', fmt(x.chars)))} · ${x.cost ? esc(sum(x.cost)) : esc(_t('tts_free_word'))}${x.at ? ` · ${esc(histDate(x.at))}` : ''}</small></div>
   <button class="th-dl" data-ttsdl="${x.id}" aria-label="${esc(_t('tts_dl'))}" title="${esc(_t('tts_dl'))}">${ic('down', 'sm')}</button><i class="th-p"></i></li>`;
 function ttsHistHtml() {
   const h = T.history || [];
   return `<article class="card glass tts-hist"><div class="tts-h"><h3>${ic('clock', 'sm')}${esc(_t('tts_hist_h'))}</h3>${h.length ? `<span class="tag tnum">${h.length}</span>` : ''}</div>
-    ${h.length ? `<ul class="th-list">${h.map(ttsRow).join('')}</ul>` : `<p class="ref-note">${esc(_t('tts_hist_empty'))}</p>`}</article>`;
+    ${h.length ? `<ul class="th-list${T.histAll ? ' all' : ''}">${h.map(ttsRow).join('')}</ul>` : `<p class="ref-note">${esc(_t('tts_hist_empty'))}</p>`}
+    ${h.length > HIST_SHOW ? `<button class="th-more" data-thmore aria-expanded="${!!T.histAll}">${esc(T.histAll ? _t('tts_hist_less') : _t('tts_hist_more', h.length - HIST_SHOW))}${ic('down', 'sm')}</button>` : ''}</article>`;
 }
 const eqBars = (n) => Array.from({ length: n }, (_, k) => `<i style="--k:${k}"></i>`).join('');
 function viewVoice() {
@@ -1809,6 +1811,13 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-tformat]'))) { ttsFormat(x.dataset.tformat); return; }
   if (t.closest('[data-ttsgo]')) { ttsGenerate(); return; }
   if ((x = t.closest('[data-ttsdl]'))) { ttsDownload(Number(x.dataset.ttsdl)); return; }
+  if ((x = t.closest('[data-thmore]'))) {   // open / close the older voices in place (no repaint: a playing voice keeps playing)
+    T.histAll = !T.histAll; const list = x.closest('.tts-hist')?.querySelector('.th-list'); if (list) list.classList.toggle('all', T.histAll);
+    x.setAttribute('aria-expanded', String(T.histAll)); x.firstChild.textContent = T.histAll ? _t('tts_hist_less') : _t('tts_hist_more', (T.history || []).length - HIST_SHOW);
+    if (!T.histAll) x.closest('.tts-hist')?.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' });
+    tg?.HapticFeedback?.selectionChanged(); return;
+  }
+  if ((x = t.closest('[data-thtext]'))) { x.closest('.th-i')?.classList.toggle('open'); return; }
   if (t.closest('[data-ttsclear]')) { const ta = $('#ttsText'); if (ta) { ta.value = ''; ttsInput(ta); ta.focus(); } return; }
   if (t.closest('[data-ttsretry]')) { T.err = ''; render(true); return; }
   if ((x = t.closest('[data-pay]'))) {
