@@ -320,6 +320,8 @@ export async function createDb(conn, opts = {}) {
     )`);
     await query('ALTER TABLE reseller_products ADD COLUMN IF NOT EXISTS price_uzs BIGINT');      // admin's own price (NULL = automatic)
     await query('ALTER TABLE reseller_products ADD COLUMN IF NOT EXISTS price_stars INTEGER');
+    // switched off BY THE SYNC because the supplier ran out (not by the admin): switched back on by itself when it returns
+    await query('ALTER TABLE reseller_products ADD COLUMN IF NOT EXISTS auto_off BOOLEAN NOT NULL DEFAULT FALSE');
     await query(`CREATE TABLE IF NOT EXISTS reseller_orders (
       id          BIGSERIAL PRIMARY KEY,
       external_id TEXT NOT NULL UNIQUE,
@@ -917,12 +919,14 @@ export async function createDb(conn, opts = {}) {
     freeStock: async (productId) => Number((await query(`SELECT count(*) AS n FROM product_stock WHERE product_id = $1 AND ${stockFree()}`, [productId]))[0].n),
     unsoldStock: async (productId) => Number((await query(`SELECT count(*) AS n FROM product_stock WHERE product_id = $1 AND status <> 'sold'`, [productId]))[0].n),
     // ---- reseller API ----
-    resellerMap: async () => (await query('SELECT sid, product_id, enabled, price_uzs, price_stars FROM reseller_products')).map((r) => ({ ...r, price_uzs: r.price_uzs === null ? null : Number(r.price_uzs), price_stars: r.price_stars === null ? null : Number(r.price_stars) })),
+    resellerMap: async () => (await query('SELECT sid, product_id, enabled, auto_off, price_uzs, price_stars FROM reseller_products')).map((r) => ({ ...r, price_uzs: r.price_uzs === null ? null : Number(r.price_uzs), price_stars: r.price_stars === null ? null : Number(r.price_stars) })),
     resellerPrice: (sid, uzs, stars) => query('UPDATE reseller_products SET price_uzs = $2, price_stars = $3, updated_at = now() WHERE sid = $1', [sid, uzs, stars]),
     async resellerUpsert(sid, productId, enabled) {
       await query(`INSERT INTO reseller_products (sid, product_id, enabled) VALUES ($1, $2, $3)
-        ON CONFLICT (sid) DO UPDATE SET product_id = COALESCE(EXCLUDED.product_id, reseller_products.product_id), enabled = EXCLUDED.enabled, updated_at = now()`, [sid, productId, enabled]);
-    },
+        ON CONFLICT (sid) DO UPDATE SET product_id = COALESCE(EXCLUDED.product_id, reseller_products.product_id), enabled = EXCLUDED.enabled, auto_off = FALSE, updated_at = now()`, [sid, productId, enabled]);
+    },   // the admin's own choice: never undone by the automatic switch
+    // the sync's automatic switch: off while the supplier has none (auto_off = TRUE), back on when it returns
+    resellerAuto: (sid, enabled, autoOff) => query('UPDATE reseller_products SET enabled = $2, auto_off = $3, updated_at = now() WHERE sid = $1', [sid, enabled, autoOff]),
     async resellerOrderStart(externalId, productId, sid, cost) {
       return (await query(`INSERT INTO reseller_orders (external_id, product_id, sid, cost) VALUES ($1, $2, $3, $4) RETURNING id`, [externalId, productId, sid, cost]))[0];
     },

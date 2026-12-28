@@ -208,6 +208,28 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
   }
   async function applyAll() { for (const m of st.map.values()) await applyProduct(m).catch((e) => console.error('[reseller apply]', m.product_id, e.message)); }
 
+  // The admin's switch follows the supplier: a picked product the supplier no longer has (not listed / inactive / stock 0) is switched
+  // OFF by itself, and switched back ON when it returns - only those the sync switched off (auto_off); a product the admin switched
+  // off stays off. Runs only on a fresh, non-empty catalog (an API outage never switches anything), and never while items of it
+  // still wait in our own stock (they can still be sold). The admins get one message per sync with what changed.
+  async function autoSwitch() {
+    const off = [], on = [];
+    for (const m of st.map.values()) {
+      if (!m.product_id) continue;
+      const it = st.catalog.get(m.sid);
+      const has = !!it && it.active && it.stock !== 0;
+      if (m.enabled && !has && !((core.product(m.product_id)?.stock?.available || 0) > 0)) { await db.resellerAuto(m.sid, false, true); off.push(m); }
+      else if (!m.enabled && m.auto_off && has) { await db.resellerAuto(m.sid, true, false); on.push(m); }
+    }
+    if (!off.length && !on.length) return;
+    await loadMap();
+    const name = (m) => esc(core.product(m.product_id)?.name || m.sid);
+    core.notifyAdmins([
+      ...(off.length ? [`⏸ <b>Yetkazuvchida tugadi - avtomatik o'chirildi</b>\n${off.map((m) => `• ${name(m)}`).join('\n')}`] : []),
+      ...(on.length ? [`▶️ <b>Yetkazuvchida qaytdi - avtomatik yoqildi</b>\n${on.map((m) => `• ${name(m)}`).join('\n')}`] : []),
+    ].join('\n\n')).catch?.(() => {});
+  }
+
   // ---- sync: catalog + balance + rate, then our rows ----
   async function sync() {
     if (st.syncing) return st.syncing;
@@ -215,6 +237,7 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
       await loadMap();
       if (!key) { st.error = "RESELLER_API_KEY sozlanmagan"; await applyAll(); return; }
       await fetchRate();
+      let fresh = false;
       try {
         const [prods, bal] = await Promise.all([call('products'), call('balance').catch(() => null)]);
         const list = normalizeProducts(prods);
@@ -222,7 +245,9 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
         st.balance = bal === null ? st.balance : normalizeBalance(bal);
         st.syncedAt = now(); st.error = list.length ? '' : "Mahsulotlar ro'yxati bo'sh yoki formati tanilmadi";
         st.sample = Array.isArray(prods) ? prods[0] : listOf(prods, ['products', 'items', 'data', 'result', 'results', 'catalog'])[0] || prods;
+        fresh = list.length > 0;
       } catch (e) { st.error = e.message; console.error('[reseller sync]', e.message); }
+      if (fresh) await autoSwitch().catch((e) => console.error('[reseller auto]', e.message));
       await applyAll();
       await reconcile().catch((e) => console.error('[reseller reconcile]', e.message));
     })().finally(() => { st.syncing = null; });
@@ -333,10 +358,10 @@ export function createReseller({ env, db, core, fetchImpl = (...a) => fetch(...a
       const price = priceFor(m, it); const auto = priceOf(it.cost);
       const p = m?.product_id ? core.product(m.product_id) : null;
       const shown = p ? { name: p.name, tagline: p.tagline, description: p.description, category: p.category, duration: p.duration, features: p.features, hasCover: p.hasCover, mediaVer: p.mediaVer } : null;
-      return { ...it, price, auto, productId: m?.product_id || null, enabled: !!m?.enabled, live: !!m && supplierOk(m.product_id), sold: p?.stock?.sold || 0, shown };
+      return { ...it, price, auto, productId: m?.product_id || null, enabled: !!m?.enabled, autoOff: !!m?.auto_off, live: !!m && supplierOk(m.product_id), sold: p?.stock?.sold || 0, shown };
     }).sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
     // picked products the supplier no longer lists
-    for (const m of st.map.values()) if (!st.catalog.has(m.sid)) items.push({ sid: m.sid, name: core.product(m.product_id)?.name || m.sid, cost: null, price: null, productId: m.product_id, enabled: m.enabled, live: false, missing: true });
+    for (const m of st.map.values()) if (!st.catalog.has(m.sid)) items.push({ sid: m.sid, name: core.product(m.product_id)?.name || m.sid, cost: null, price: null, productId: m.product_id, enabled: m.enabled, autoOff: !!m.auto_off, live: false, missing: true });
     return {
       keySet: !!key, on: isOn(), url: base, error: st.error, syncedAt: st.syncedAt ? Math.floor(st.syncedAt / 1000) : null, balance: st.balance,
       settings: { markup: markup(), rate: manualRate(), autoRate: st.rate, rateUsed: rate(), starUzs: starUzs(), pool: poolMax() },

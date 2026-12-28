@@ -61,7 +61,7 @@ const resellerFetch = async (url, opts = {}) => {
   assert.equal(opts.headers.Authorization, 'Bearer test-key-123', 'Bearer key on every call');
   const action = u.searchParams.get('action');
   sup.calls.push({ action, body: opts.body ? JSON.parse(opts.body) : null });
-  if (action === 'products') return json({ products: sup.products });
+  if (action === 'products') return sup.down ? json({ detail: 'maintenance' }, 503) : json({ products: sup.products });
   if (action === 'balance') return json({ balance: sup.balance.toFixed(2) });
   if (action === 'order') {
     const b = JSON.parse(opts.body);
@@ -411,6 +411,45 @@ const sent = (uid, re) => calls.filter((c) => c.params?.chat_id === uid && re.te
   assert.equal((await A('/reseller')).body.settings.pool, 2, 'nothing saved when one field is invalid');
   assert.equal((await A('/products', { id: 'rs-fake', name: 'X', section: 'ai', delivery: 'text', price_stars: 1, price_uzs: 1000 })).status, 400, '"rs-" ids are reserved');
   ok('admin: blank markup refused (never 0 %), all-or-nothing settings, "rs-" product ids reserved');
+}
+
+// ---------- the admin's switch follows the supplier: off when it runs out / disappears, back on when it returns ----------
+{
+  const row = async (sid) => (await A('/reseller')).body.items.find((x) => x.sid === sid);
+  const told = (re) => calls.filter((c) => c.method === 'sendMessage' && c.params.chat_id === 9001 && re.test(c.params.text || ''));
+  assert.equal((await A('/reseller/product', { sid: 'claude-pro', enabled: true })).status, 200);
+  assert.equal((await row('claude-pro')).enabled, true);
+  // the supplier stops listing it
+  const cp = sup.products.find((x) => x.id === 'claude-pro'); sup.products = sup.products.filter((x) => x !== cp);
+  calls.length = 0; await core.reseller.sync();
+  let r = await row('claude-pro');
+  assert.deepEqual([r.enabled, r.autoOff, r.missing], [false, true, true], 'switched off by itself');
+  assert.equal(told(/Yetkazuvchida tugadi - avtomatik o'chirildi[\s\S]*Claude Pro/).length, 1, 'admins told once');
+  calls.length = 0; await core.reseller.sync(); assert.equal(told(/avtomatik/).length, 0, 'no repeat while nothing changes');
+  // an API outage switches nothing
+  sup.products.push(cp); sup.down = true;
+  await core.reseller.sync(); assert.equal((await row('claude-pro')).enabled, false, 'outage: untouched');
+  sup.down = false;
+  // it comes back
+  calls.length = 0; await core.reseller.sync();
+  r = await row('claude-pro');
+  assert.deepEqual([r.enabled, r.autoOff, r.live], [true, false, true], 'switched back on and on sale');
+  assert.equal(told(/Yetkazuvchida qaytdi - avtomatik yoqildi[\s\S]*Claude Pro/).length, 1);
+  // stock 0 (still listed) works the same way
+  cp.stock = 0; await core.reseller.sync(); assert.deepEqual([(await row('claude-pro')).enabled, (await row('claude-pro')).autoOff], [false, true]);
+  cp.stock = 9; await core.reseller.sync(); assert.equal((await row('claude-pro')).enabled, true);
+  // the admin's own "off" is never undone
+  await A('/reseller/product', { sid: 'claude-pro', enabled: false });
+  cp.stock = 0; await core.reseller.sync(); cp.stock = 9; await core.reseller.sync();
+  r = await row('claude-pro'); assert.deepEqual([r.enabled, r.autoOff], [false, false], 'switched off by the admin: stays off');
+  // the admin switches an auto-off product on by hand while it is still gone: their choice, auto flag cleared
+  await A('/reseller/product', { sid: 'claude-pro', enabled: true });
+  cp.stock = 0; await core.reseller.sync(); assert.equal((await row('claude-pro')).autoOff, true);
+  await A('/reseller/product', { sid: 'claude-pro', enabled: false }); assert.equal((await row('claude-pro')).autoOff, false);
+  cp.stock = 9; await core.reseller.sync(); assert.equal((await row('claude-pro')).enabled, false, 'admin off wins');
+  const adminJs = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.ok(adminJs.includes("avto o'chirildi"), 'admin shows "avto o\'chirildi"');
+  ok('the switch follows the supplier: gone / stock 0 -> off by itself (admins told once), back -> on by itself; API outage changes nothing; the admin\'s own "off" stays');
 }
 
 // ---------- master switch off: hidden, never bought ----------

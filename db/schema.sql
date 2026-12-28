@@ -284,6 +284,8 @@ CREATE TABLE IF NOT EXISTS reseller_products (
   price_stars INTEGER,                                -- NULL = from the so'm price
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- switched off by the sync because the supplier ran out (not by the admin): switched back on by itself when it returns
+ALTER TABLE reseller_products ADD COLUMN IF NOT EXISTS auto_off BOOLEAN NOT NULL DEFAULT FALSE;
 -- one row per purchase from the supplier (external_order_id is unique: a retry never charges twice)
 CREATE TABLE IF NOT EXISTS reseller_orders (
   id          BIGSERIAL PRIMARY KEY,

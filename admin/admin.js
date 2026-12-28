@@ -1541,7 +1541,7 @@ async function resellerPage(el, data) {
         <div><b class="tnum">${fmt(d.stats.ok)}</b><span>yetkazuvchidan olingan${d.stats.failed ? ` · ${fmt(d.stats.failed)} xato` : ''}</span></div>
         <div><b class="tnum">${usd(d.stats.spent)}</b><span>sarflangan</span></div>
       </div>
-      <p class="muted" style="margin:0;font-size:12.5px">Mijoz to'lagan zahoti mahsulot yetkazuvchidan sotib olinadi va avtomatik yuboriladi. Olinmasa - mijozning puli avtomatik qaytariladi. Zaxira har 3 daqiqada tekshiriladi: tugagan mahsulot o'zi yashiriladi, qaytsa o'zi yana sotuvga chiqadi.
+      <p class="muted" style="margin:0;font-size:12.5px">Mijoz to'lagan zahoti mahsulot yetkazuvchidan sotib olinadi va avtomatik yuboriladi. Olinmasa - mijozning puli avtomatik qaytariladi. Zaxira har 3 daqiqada tekshiriladi: yetkazuvchida tugagan mahsulot o'zi o'chiriladi (kalitcha ham), qaytsa o'zi yana yoqiladi va sotuvga chiqadi. Siz qo'lda o'chirganlar o'chiq qoladi.
         ${d.syncedAt ? `Oxirgi yangilanish: ${ago(d.syncedAt)}.` : ''} <button class="btn sm" id="rsSync">${ic('refresh')}Yangilash</button></p>
     </div>
     <form class="card rs-set" id="rsForm" style="margin-top:16px"><div class="card-h"><h3>Narx qoidasi</h3><span class="muted">narx = tannarx × kurs × (1 + ustama)</span></div>
@@ -1568,7 +1568,8 @@ async function resellerPage(el, data) {
               ${x.auto ? `<small class="muted">Avtomatik: ${fmt(x.auto.uzs)} so'm · ⭐ ${fmt(x.auto.stars)}</small>` : ''}
             </form></td>
           <td class="num">${profit(x) !== null ? `<span class="ok">+${fmt(profit(x))}</span>` : '—'}</td>
-          <td>${x.missing ? '<span class="tag bad">yetkazuvchida yo\'q</span>' : !x.enabled ? '<span class="tag">o\'chiq</span>' : x.live ? '<span class="tag ok">sotilmoqda</span>'
+          <td>${x.autoOff && !x.enabled ? `<span class="tag warn" title="Yetkazuvchida tugagani uchun o'zi o'chirildi. Qaytib kelsa o'zi yana yoqiladi va sotuvga chiqadi">${x.missing ? "yetkazuvchida yo'q" : 'zaxira tugagan'} · avto o'chirildi</span>`
+            : x.missing ? '<span class="tag bad">yetkazuvchida yo\'q</span>' : !x.enabled ? '<span class="tag">o\'chiq</span>' : x.live ? '<span class="tag ok">sotilmoqda</span>'
             : x.stock === 0 || x.active === false ? '<span class="tag warn" title="Yetkazuvchida qolmadi: mijozlarga ko\'rinmaydi. Qaytib kelsa o\'zi yana sotuvga chiqadi">zaxira tugagan · yashirildi</span>'
             : d.balance !== null && x.cost && d.balance < x.cost ? '<span class="tag bad" title="API balansini to\'ldiring">API balansi yetmaydi</span>' : '<span class="tag warn">vaqtincha yo\'q</span>'}${x.sold ? ` <span class="muted" style="font-size:12px">${fmt(x.sold)} ta sotilgan</span>` : ''}</td>
           <td class="act-col"><label class="switch"><input type="checkbox" data-rsp="${esc(x.sid)}"${x.enabled ? ' checked' : ''}><i></i></label></td></tr>`).join('') || `<tr><td colspan="7">${emptyState('Topilmadi')}</td></tr>`}
