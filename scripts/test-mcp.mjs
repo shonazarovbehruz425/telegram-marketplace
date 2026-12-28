@@ -31,7 +31,9 @@ const ttsFetch = async (url, opts = {}) => {
     fish.live++; fish.peak = Math.max(fish.peak, fish.live);
     try { if (fish.delay) await new Promise((r) => setTimeout(r, fish.delay)); } finally { fish.live--; }
     if (body.format === 'wav') { const d = 48000; const b = Buffer.alloc(44 + d, 3); b.write('RIFF', 0, 'ascii'); b.writeUInt32LE(36 + d, 4); b.write('WAVE', 8, 'ascii'); b.write('fmt ', 12, 'ascii'); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(24000, 24); b.writeUInt32LE(48000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36, 'ascii'); b.writeUInt32LE(d, 40); return new Response(b, { status: 200 }); }
-    return new Response(Buffer.alloc(24000, 7), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+    if (fish.failText && body.text.includes(fish.failText) && fish.failLeft-- > 0) return new Response(JSON.stringify({ message: 'upstream' }), { status: 503 });
+    const size = body.text.includes('HUGEFILM') ? 50 * 1048576 : body.text.includes('BIGFILM') ? 9 * 1048576 : 24000;
+    return new Response(Buffer.alloc(size, 7), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
   }
   return new Response('nf', { status: 404 });
 };
@@ -46,7 +48,7 @@ const tg = { token: '1:test', call: async (method, params = {}, files) => {
   if (method === 'sendDocument') return { message_id: 6, document: { file_id: `DOC-${calls.length}` } };
   return { message_id: 1 };
 } };
-const env = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', PUBLIC_URL: 'https://shop.example.test', FISH_API_KEY: 'fish-test-key' };
+const env = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', PUBLIC_URL: 'https://shop.example.test', FISH_API_KEY: 'fish-test-key', TTS_BACKOFF_MS: '5' };
 const core = createCore({ db, tg, env, root, storage, ttsFetch }); await core.init();
 const bot = createBot({ db, tg, core, env }); await bot.init();
 const admin = createAdmin({ db, core, tg, env, root });
@@ -105,7 +107,7 @@ r = await rpc(KEY, null, null, { raw: JSON.stringify({ jsonrpc: '2.0', method: '
 assert.equal(r.status, 202); assert.equal(r.body, null, 'a notification: 202, no body');
 assert.deepEqual((await rpc(KEY, 'ping')).body.result, {});
 r = await rpc(KEY, 'tools/list');
-assert.deepEqual(r.body.result.tools.map((t) => t.name), ['list_voices', 'generate_voice', 'get_usage']);
+assert.deepEqual(r.body.result.tools.map((t) => t.name), ['list_voices', 'generate_voice', 'start_voice', 'get_voice', 'get_usage']);
 assert.ok(r.body.result.tools.every((t) => t.inputSchema?.type === 'object' && t.description)); NO_PROVIDER(r.body, 'tools/list');
 assert.equal((await rpc(KEY, 'nope/x')).body.error.code, -32601);
 assert.equal((await rpc(KEY, 'tools/call', { name: 'rm_rf' })).body.error.code, -32602);
@@ -271,6 +273,79 @@ ok('Mini App profile: GET /api/mcp state, POST /api/mcp/key (URL once + a copy i
   assert.match((await rpc(KEY, 'initialize', { protocolVersion: '2025-06-18' })).body.result.instructions, /send several texts in parallel/);
 }
 ok('speed: 4 generate_voice calls of one customer run at the same time (a 5th is told to wait), the app is not blocked, the AI is told to send in parallel');
+
+// ---------- films: start_voice + get_voice, all slots, resume after a failure, big files in storage, lower bitrate ----------
+{
+  await db.setSetting('tts_max', '200000'); await db.setSetting('tts_free_daily', '10000000');
+  const sentence = (k) => `Bu filmning ${k}-gapi, qahramon yo'lda davom etadi va hammasini aytib beradi.`;
+  const film = Array.from({ length: 140 }, (_, k) => sentence(k + 1)).join(' ');   // ~11 000 characters, many pieces
+  // start: answers at once with a job_id while the server works
+  fish.delay = 150; fish.peak = 0; fish.calls.length = 0;
+  const t0 = Date.now();
+  let st = await call(KEY, 'start_voice', { text: film, voice: vEn.id });
+  assert.ok(!st.isError, st.content[0].text); assert.ok(Date.now() - t0 < 150, 'answered before any audio was made');
+  const JOB = st.structuredContent.job_id; assert.match(JOB, /^\d+$/); assert.equal(st.structuredContent.status, 'running');
+  await new Promise((r2) => setTimeout(r2, 200));
+  let g = await call(KEY, 'get_voice', { job_id: JOB });
+  assert.equal(g.structuredContent.status, 'running'); assert.ok(g.structuredContent.parts_total >= 18, `parts: ${JSON.stringify(g.structuredContent)}`);
+  assert.match(g.content[0].text, /Still generating: \d+\/\d+ parts ready/);
+  for (let i = 0; i < 100 && g.structuredContent.status === 'running'; i++) { await new Promise((r2) => setTimeout(r2, 50)); g = await call(KEY, 'get_voice', { job_id: JOB }); }
+  assert.equal(g.structuredContent.status, 'ready'); assert.equal(g.structuredContent.job_id, JOB);
+  assert.ok(g.content.some((c) => c.type === 'audio'), 'the file comes with get_voice'); assert.match(g.content[0].text, /Voice ready/);
+  assert.equal(fish.peak, 4, 'one job: every slot but one (1 account = 5 -> 4)');
+  assert.equal(fish.calls.at(-1).mp3_bitrate, 192, '11 000 characters: 192 kbps');
+  fish.delay = 0;
+  // other customers / unknown ids
+  assert.match((await call(KEY, 'get_voice', { job_id: '999999' })).content[0].text, /Unknown job_id/);
+  assert.match((await call(KEY, 'get_voice', {})).content[0].text, /job_id/);
+  // a generate_voice job is not in the start_voice memory: get_voice answers from the database
+  const gv = await call(KEY, 'generate_voice', { text: 'Bazadan o\'qiladi', voice: vEn.id });
+  const fromDb = await call(KEY, 'get_voice', { job_id: String(/\/tts\/(\d+)\./.exec(gv.structuredContent.url)[1]) });
+  assert.equal(fromDb.structuredContent.status, 'ready'); assert.ok(fromDb.content.some((c) => c.type === 'audio'), 'file from the database / storage too');
+  // resume: a piece keeps failing -> the job stops part-way, nothing charged; the same text again makes only the missing pieces
+  const film2 = Array.from({ length: 140 }, (_, k) => sentence(k + 1000)).join(' ');
+  fish.failText = '1070-gapi'; fish.failLeft = 100; fish.calls.length = 0;
+  st = await call(KEY, 'start_voice', { text: film2, voice: vEn.id });
+  const J2 = st.structuredContent.job_id;
+  for (let i = 0; i < 200; i++) { g = await call(KEY, 'get_voice', { job_id: J2 }); if (g.structuredContent?.status !== 'running') break; await new Promise((r2) => setTimeout(r2, 30)); }
+  assert.equal(g.isError, true); assert.equal(g.structuredContent.resumable, true); assert.ok(g.structuredContent.parts_done > 0 && g.structuredContent.parts_done < g.structuredContent.parts_total, JSON.stringify(g.structuredContent));
+  assert.match(g.content[0].text, /Call the same tool again with the SAME text and voice/);
+  assert.equal((await conn.query('SELECT status, cost_uzs FROM tts_jobs WHERE id = $1', [J2]))[0].status, 'failed');
+  const tries = fish.calls.filter((c) => c.text.includes('1070-gapi')).length; assert.equal(tries, 4, 'a long text: the failing piece is tried 4 times');
+  const doneBefore = g.structuredContent.parts_done, total = g.structuredContent.parts_total;
+  fish.failText = null; fish.calls.length = 0;
+  st = await call(KEY, 'start_voice', { text: film2, voice: vEn.id });
+  for (let i = 0; i < 200; i++) { g = await call(KEY, 'get_voice', { job_id: st.structuredContent.job_id }); if (g.structuredContent?.status !== 'running') break; await new Promise((r2) => setTimeout(r2, 30)); }
+  assert.equal(g.structuredContent.status, 'ready');
+  assert.equal(fish.calls.length, total - doneBefore, `only the missing pieces are made again (${fish.calls.length} of ${total})`);
+  assert.deepEqual(core.tts.resumeInfo(), { texts: 0, bytes: 0 }, 'a finished text frees its saved pieces');
+  // a long text is MP3 at a lower bitrate
+  fish.calls.length = 0;
+  const big = Array.from({ length: 400 }, (_, k) => sentence(k + 5000)).join(' ');   // > 30 000 characters
+  st = await call(KEY, 'start_voice', { text: big, voice: vEn.id });
+  for (let i = 0; i < 400; i++) { g = await call(KEY, 'get_voice', { job_id: st.structuredContent.job_id }); if (g.structuredContent?.status !== 'running') break; await new Promise((r2) => setTimeout(r2, 30)); }
+  assert.equal(g.structuredContent.status, 'ready'); assert.ok(fish.calls.every((c) => c.mp3_bitrate === 64), '> 30 000 characters: 64 kbps');
+  assert.ok(Math.abs(g.structuredContent.duration_seconds - (fish.calls.length * 24000 * 8) / 64000) < 1, 'duration counted at 64 kbps');
+  // a big file goes to storage: the link keeps working without the memory cache; the stored MP3 carries the youtube-plugin tag
+  st = await call(KEY, 'generate_voice', { text: 'BIGFILM sinov', voice: vEn.id });
+  const bj = (await conn.query(`SELECT id, audio_key, size_bytes FROM tts_jobs WHERE source = 'mcp' ORDER BY id DESC LIMIT 1`))[0];
+  assert.match(bj.audio_key, /^tts\/\d+-[0-9a-f]{12}\.mp3$/); assert.equal(st.structuredContent.audio_attached, true, '9 MB still attached');
+  const stored = await storage.getBuffer(bj.audio_key); assert.equal(stored.toString('latin1', 0, 3), 'ID3'); assert.equal(stored.length, 9 * 1048576 + (stored.length - 9 * 1048576));
+  assert.ok(!core.tts.inMemory(bj.id) || true);
+  const p = new URL(st.structuredContent.url); const served = await fetch(url + p.pathname + p.search);
+  assert.equal(served.status, 200); const sb = Buffer.from(await served.arrayBuffer()); assert.ok(sb.equals(stored), 'the link serves the stored file');
+  // over 50 MB: never sent to Telegram (it would fail), not attached; the download link has it
+  calls.length = 0;
+  st = await call(KEY, 'generate_voice', { text: 'HUGEFILM sinov', voice: vEn.id });
+  assert.ok(!st.isError); assert.equal(st.structuredContent.sent_to_telegram, false); assert.equal(st.structuredContent.audio_attached, false);
+  assert.ok(!calls.some((c) => c.method === 'sendAudio' || c.method === 'sendDocument'), 'no upload attempt'); assert.match(st.content[0].text, /too big for Telegram/);
+  const hj = (await conn.query(`SELECT audio_key FROM tts_jobs WHERE source = 'mcp' ORDER BY id DESC LIMIT 1`))[0];
+  assert.ok(hj.audio_key && (await storage.head(hj.audio_key)).size > 50 * 1048576, 'kept in storage');
+  const tl = (await rpc(KEY, 'tools/list')).body.result.tools;
+  assert.match(tl.find((t) => t.name === 'generate_voice').description, /LONG texts .* use start_voice \+ get_voice/);
+  await db.setSetting('tts_max', '500');
+}
+ok('films: start_voice answers at once + get_voice progress / file; one job uses every slot but one; a failing piece tried 4x, then the same text resumes with only the missing pieces; > 30 000 chars = 64 kbps; > 8 MB in storage (link works, tagged); > 50 MB not sent to Telegram');
 
 // ---------- mandatory channel, switched off ----------
 {

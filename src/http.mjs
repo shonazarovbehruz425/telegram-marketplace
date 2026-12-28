@@ -596,10 +596,18 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         if (limited(`tts-a:${uid}`, 240)) return res.writeHead(429, { 'Cache-Control': 'no-store' }).end('Too many requests');   // seeking = many range requests
         const job = await db.ttsGet(Number(m[1]));
         if (!job || String(job.user_id) !== uid || job.status !== 'ok') return nf();
-        let buf = await core.tts.audioOf(job);
+        // a big result (a film) lives in object storage: R2 serves it directly (ranges, any size); the stored file is already final
+        const fmt0 = job.format === 'wav' ? 'wav' : 'mp3';
+        let buf = null;
+        if (job.audio_key && core.storage) {
+          const loc = core.storage.locate(job.audio_key, { expires: 6 * 3600, type: fmt0 === 'wav' ? 'audio/wav' : 'audio/mpeg', ...(url.searchParams.get('dl') === '1' ? { filename: core.tts.fileName(job, fmt0, job.voice_name) } : {}) });
+          if (loc.redirect) return res.writeHead(302, { Location: loc.redirect, 'Cache-Control': 'no-store' }).end();
+          buf = await core.storage.getBuffer(job.audio_key).catch(() => null);   // local storage (development): the stored, final file
+        }
+        buf = buf || await core.tts.audioOf(job);
         if (!buf) return nf();
-        // made from an AI app: the MP3 says youtube-plugin (title = the text) in players and editors
-        if (job.source === 'mcp' && job.format !== 'wav') buf = Buffer.concat([id3Tag(tagTitle(job.text), `${MCP_NAME} · ${job.voice_name || ''}`), buf]);
+        // made from an AI app: the MP3 says youtube-plugin (title = the text) in players and editors (a stored one already does)
+        if (job.source === 'mcp' && job.format !== 'wav' && !job.audio_key) buf = Buffer.concat([id3Tag(tagTitle(job.text), `${MCP_NAME} · ${job.voice_name || ''}`), buf]);
         const size = buf.length;
         const fmt = job.format === 'wav' ? 'wav' : 'mp3';
         const h = { 'Content-Type': fmt === 'wav' ? 'audio/wav' : 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' };

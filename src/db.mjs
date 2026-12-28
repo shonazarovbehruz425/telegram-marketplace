@@ -377,6 +377,7 @@ export async function createDb(conn, opts = {}) {
     await query(`ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3'`);
     // speed report (admin -> Ovoz -> Tezlik): pieces, waited for a free Fish slot, the slowest Fish request, "too many at once" answers
     for (const c of ['pieces', 'wait_ms', 'slow_ms', 'n429']) await query(`ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS ${c} INTEGER`);
+    await query('ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS audio_key TEXT');   // a big result (a film) in object storage (R2)
     // MCP (src/mcp.mjs): AI apps generate voices too -> source 'mcp'; one personal key per customer, only its SHA-256 is stored
     await query(`DO $$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'tts_jobs'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%mcp%') THEN
@@ -1411,10 +1412,10 @@ export async function createDb(conn, opts = {}) {
         });
       } catch (e) { if (e.code === 'P0001') return { error: 'insufficient', cost: null, balance: null }; throw e; }
     },
-    async ttsDone(id, { fileId = null, sizeBytes = null, duration = null, model = null, pieces = null, waitMs = null, slowMs = null, n429 = null } = {}) {
+    async ttsDone(id, { fileId = null, sizeBytes = null, duration = null, model = null, pieces = null, waitMs = null, slowMs = null, n429 = null, audioKey = null } = {}) {
       const int = (v) => (Number.isFinite(Number(v)) && v !== null ? Math.round(Number(v)) : null);
       return (await query(`UPDATE tts_jobs SET status = 'ok', file_id = COALESCE($2, file_id), size_bytes = $3, duration = $4, model = COALESCE($5, model), done_at = now(),
-        pieces = $6, wait_ms = $7, slow_ms = $8, n429 = $9 WHERE id = $1 AND status = 'pending' RETURNING *`, [id, fileId, sizeBytes, duration, model, int(pieces), int(waitMs), int(slowMs), int(n429)]))[0] || null;
+        pieces = $6, wait_ms = $7, slow_ms = $8, n429 = $9, audio_key = $10 WHERE id = $1 AND status = 'pending' RETURNING *`, [id, fileId, sizeBytes, duration, model, int(pieces), int(waitMs), int(slowMs), int(n429), audioKey]))[0] || null;
     },
     // admin -> Ovoz -> Tezlik: how long generations took in the period (request -> file ready), by text length too
     async ttsSpeed(days = 7) {

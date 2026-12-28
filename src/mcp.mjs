@@ -58,7 +58,8 @@ const TOOLS = [
       + 'otherwise present the attached audio. The file is also sent to the user\'s Telegram chat with the youtube-plugin bot. '
       + 'Emotions: put a cue in square brackets before the words it applies to, e.g. "[happy] Hello! [whispering] This is a secret." Common cues: [happy] [excited] [sad] [calm] [angry] [whispering] [laughing] [break]. '
       + 'Uses the user\'s free daily characters; long texts take up to a few minutes. '
-      + 'SPEED: up to 4 generate_voice calls of one user run AT THE SAME TIME - for several texts (or a long text split into parts) send the calls in parallel instead of one after another.',
+      + 'SPEED: up to 4 generate_voice calls of one user run AT THE SAME TIME - for several texts (or a long text split into parts) send the calls in parallel instead of one after another. '
+      + 'LONG texts (over ~3 000 characters: films, audiobooks): use start_voice + get_voice instead - one call this long may time out in your app.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -70,6 +71,32 @@ const TOOLS = [
       additionalProperties: false,
     },
     annotations: { title: 'Generate voice', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'start_voice',
+    title: 'Start a long voice',
+    description: 'Starts turning a LONG text (a film translation, an audiobook - tens of thousands of characters) into speech and answers at once with a job_id; '
+      + 'the server works on it (all voice channels at once, several minutes for a film). Then call get_voice with the job_id about every 20 seconds: '
+      + 'it shows the parts done, and when ready it returns the audio file like generate_voice (attached when small enough, else a download link; long texts are MP3 at a lower bitrate for a smaller file). '
+      + 'If it stops part-way, start_voice again with the SAME text and voice: finished parts are reused. Up to 4 jobs of one user run at the same time. Same [emotion] cues as generate_voice.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', minLength: 1, description: 'The text to read aloud (with optional [emotion] cues).' },
+        voice: { type: 'string', description: 'Voice id or name from list_voices. Without it the user\'s saved voice is used.' },
+        format: { type: 'string', enum: ['mp3', 'wav'], description: 'mp3 (default, small) or wav (uncompressed: an hour is about 170 MB).' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    annotations: { title: 'Start a long voice', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'get_voice',
+    title: 'Get a started voice',
+    description: 'Progress or result of a start_voice job: "running" with the parts done so far (call again in ~20 s), or the finished audio file with its links (as generate_voice returns it), or why it failed.',
+    inputSchema: { type: 'object', properties: { job_id: { type: 'string', description: 'The job_id start_voice returned.' } }, required: ['job_id'], additionalProperties: false },
+    annotations: { title: 'Get a started voice', readOnlyHint: true, openWorldHint: false },
   },
   {
     name: 'get_usage',
@@ -124,6 +151,69 @@ export function createMcp({ db, core, limited = () => false }) {
     }
   }
 
+  // ---- results: the file itself + links (shared by generate_voice / get_voice) ----
+  const jobs = new Map();   // start_voice jobs of this server: id -> { uid, status, done, total, at, d | r }
+  function jobPut(id, e) {
+    const now = Date.now();
+    for (const [k, x] of jobs) { if (now - x.at > 6 * 3600e3) jobs.delete(k); else if (x.d?.audio && x.doneAt && now - x.doneAt > 30 * 60e3) x.d.audio = null; }   // links stay, big buffers go
+    jobs.set(id, e);
+  }
+  async function toChat(r, user) {
+    try { return !!(await tts.sendToChat(Number(user.telegram_id), r, { caption: tr(user.lang).tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration, r.format) })); }
+    catch (e) { console.error('[mcp send]', r.job.id, e.message); return false; }
+  }
+  // a failed / refused generation -> the honest reason (free characters in the customer's language; a long text that broke part-way:
+  // the same call again reuses the finished parts)
+  function genFail(r, user) {
+    if (r.error === 'price' || r.error === 'insufficient') {   // never money: the free characters are what is left
+      const left = Math.max(0, Number(r.quote?.freeLeft) || 0); const need = Number(r.quote?.chars) || 0;
+      const L = NO_CHARS[user.lang] || NO_CHARS.uz;
+      return fail(`${left > 0 ? L.short(left, need) : L.out}${RELAY}`, { error: left > 0 ? 'not_enough_characters' : 'no_characters_left', characters_left_today: left, characters_needed: need, renews: 'tomorrow 00:00 Asia/Tashkent' });
+    }
+    if (r.error === 'failed' && r.resumable?.done) {
+      return fail(`The voice stopped after ${r.resumable.done} of ${r.resumable.total} parts (the voice service did not answer). Nothing was charged. `
+        + `Call the same tool again with the SAME text and voice: the ${r.resumable.done} finished parts are reused, only the rest is made.`, { error: 'failed', parts_done: r.resumable.done, parts_total: r.resumable.total, resumable: true });
+    }
+    return fail(genError(r));
+  }
+  async function deliver(d, user) {
+    const uid = Number(user.telegram_id); const job = d.job; const format = d.format === 'wav' ? 'wav' : 'mp3';
+    const path = tts.audioUrl(job.id, uid, format, 7 * 24 * 3600);
+    const out = {
+      ...(d.jobId ? { job_id: d.jobId, status: 'ready' } : {}),
+      url: abs(path), download_url: abs(`${path}&dl=1`), format, duration_seconds: Math.round((Number(job.duration) || 0) * 10) / 10,
+      characters: job.chars, voice: d.voiceName || aliasOf(d.voiceKey), voice_id: aliasOf(d.voiceKey), link_valid_days: 7, sent_to_telegram: !!d.sent,
+      ...(await usage(uid)),
+    };
+    const dsec = Math.round(out.duration_seconds);
+    const ranOut = !out.unlimited && out.free_characters_left_today === 0 ? `\n\n${(NO_CHARS[user.lang] || NO_CHARS.uz).out}${RELAY}` : '';   // this one used the last characters
+    // the file itself: the same bytes the download link serves (an MP3 says youtube-plugin in its tag)
+    const fileName = tts.fileName(job, format, d.voiceName);
+    const mime = format === 'wav' ? 'audio/wav' : 'audio/mpeg';
+    const size = d.audio ? d.audio.length + (format === 'mp3' ? 512 : 0) : Number(job.size_bytes) || 0;
+    let bytes = null;
+    if (size <= INLINE_MAX) {
+      if (d.audio) bytes = format === 'wav' ? d.audio : Buffer.concat([id3Tag(tagTitle(job.text), `${MCP_NAME} · ${d.voiceName || ''}`), d.audio]);
+      else if (job.audio_key && core.storage) bytes = await core.storage.getBuffer(job.audio_key).catch(() => null);   // stored = final
+      else { const raw = await tts.audioOf(job).catch(() => null); if (raw) bytes = format === 'wav' ? raw : Buffer.concat([id3Tag(tagTitle(job.text), `${MCP_NAME} · ${d.voiceName || ''}`), raw]); }
+    }
+    const proto = VERSIONS.includes(user.proto) ? user.proto : '2025-03-26';   // no header = 2025-03-26 (the spec's rule)
+    const inline = !!bytes && proto >= '2025-03-26' && bytes.length <= INLINE_MAX;   // audio content exists since 2025-03-26
+    const realSize = bytes ? bytes.length : Number(job.size_bytes) || size;
+    Object.assign(out, { file_name: fileName, size_bytes: realSize, mime_type: mime, audio_attached: inline });
+    const mb = realSize >= 1048576 ? `${(realSize / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(realSize / 1024))} KB`;
+    const say = `Voice ready: ${fileName} (${Math.floor(dsec / 60)}:${String(dsec % 60).padStart(2, '0')}, ${out.voice}, ${format.toUpperCase()}, ${mb}).\n`
+      + (inline ? 'The audio file is attached to this result. ' : 'The file is too large to attach; ')
+      + `Deliver the FILE to the user, not just links: if you can write files or run commands on the user's computer, save it to their Downloads folder as "${fileName}" (download: ${out.download_url}) and tell them the full path; otherwise ${inline ? 'present the attached audio' : 'give them the download link'}.\n`
+      + `Play: ${out.url}\nDownload: ${out.download_url}\n`
+      + (d.sent ? "The file was also sent to the user's Telegram chat. " : realSize > 49 * 1048576 ? 'It is too big for Telegram (over 50 MB), so it was not sent to the chat - use the download link. ' : '')
+      + `The links work for 7 days.${ranOut}`;
+    const res = text(say, out);
+    if (inline) res.content.push({ type: 'audio', data: bytes.toString('base64'), mimeType: mime });
+    if (proto >= '2025-06-18') res.content.push({ type: 'resource_link', uri: out.download_url, name: fileName, title: fileName, mimeType: mime, size: realSize, description: `youtube-plugin voice (${out.voice})` });
+    return res;
+  }
+
   async function callTool(name, args, user) {
     const uid = Number(user.telegram_id);
     if (!tts.enabled()) return fail('Voice generation is switched off right now. Try again later.');
@@ -146,7 +236,7 @@ export function createMcp({ db, core, limited = () => false }) {
         : `${u.free_characters_left_today} free characters left today (of ${u.free_characters_per_day} per day). At most ${u.max_characters_per_request} characters per request.`, u);
     }
 
-    if (name === 'generate_voice') {
+    if (name === 'generate_voice' || name === 'start_voice') {
       if (typeof args.text !== 'string' || !args.text.trim()) return fail('"text" is required.');
       if (args.format !== undefined && !['mp3', 'wav'].includes(args.format)) return fail('"format" must be "mp3" or "wav".');
       let voiceId = null;
@@ -157,41 +247,55 @@ export function createMcp({ db, core, limited = () => false }) {
       }
       if (limited(`mcp-gen:${uid}`, 30, 60000)) return fail('Too many requests. Wait a minute.');
       // maxCost 0: an AI never spends the customer's money, only the free allowance
-      const r = await tts.generate(uid, { text: args.text, voiceId, format: args.format || null, source: 'mcp', maxCost: 0 });
-      if (!r.ok) {
-        if (r.error === 'price' || r.error === 'insufficient') {   // never money: the free characters are what is left
-          const left = Math.max(0, Number(r.quote?.freeLeft) || 0); const need = Number(r.quote?.chars) || 0;
-          const L = NO_CHARS[user.lang] || NO_CHARS.uz;
-          return fail(`${left > 0 ? L.short(left, need) : L.out}${RELAY}`, { error: left > 0 ? 'not_enough_characters' : 'no_characters_left', characters_left_today: left, characters_needed: need, renews: 'tomorrow 00:00 Asia/Tashkent' });
-        }
-        return fail(genError(r));
+      const opts = { text: args.text, voiceId, format: args.format || null, source: 'mcp', maxCost: 0 };
+      if (name === 'generate_voice') {
+        const r = await tts.generate(uid, opts);
+        if (!r.ok) return genFail(r, user);
+        const sent = await toChat(r, user);
+        return deliver({ job: r.job, voiceName: r.voice.name, voiceKey: r.voice.id, format: r.format, audio: r.audio, sent }, user);
       }
-      const t = tr(user.lang);
-      try { await tts.sendToChat(uid, r, { caption: t.tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration, r.format) }); }
-      catch (e) { console.error('[mcp send]', r.job.id, e.message); }
-      const path = tts.audioUrl(r.job.id, uid, r.format, 7 * 24 * 3600);
-      const out = {
-        url: abs(path), download_url: abs(`${path}&dl=1`), format: r.format, duration_seconds: Math.round((Number(r.job.duration) || 0) * 10) / 10,
-        characters: r.job.chars, voice: r.voice.name || aliasOf(r.voice.id), voice_id: aliasOf(r.voice.id), link_valid_days: 7, sent_to_telegram: true,
-        ...(await usage(uid)),
-      };
-      const d = Math.round(out.duration_seconds);
-      const ranOut = !out.unlimited && out.free_characters_left_today === 0 ? `\n\n${(NO_CHARS[user.lang] || NO_CHARS.uz).out}${RELAY}` : '';   // this one used the last characters
-      // the file itself: the same bytes the download link serves (an MP3 says youtube-plugin in its tag)
-      const fileName = tts.fileName(r.job, r.format, r.voice.name);
-      const mime = r.format === 'wav' ? 'audio/wav' : 'audio/mpeg';
-      const bytes = r.format === 'wav' ? r.audio : Buffer.concat([id3Tag(tagTitle(r.job.text), `${MCP_NAME} · ${r.voice.name || ''}`), r.audio]);
-      const proto = VERSIONS.includes(user.proto) ? user.proto : '2025-03-26';   // no header = 2025-03-26 (the spec's rule)
-      const inline = proto >= '2025-03-26' && bytes.length <= INLINE_MAX;   // audio content exists since 2025-03-26
-      Object.assign(out, { file_name: fileName, size_bytes: bytes.length, mime_type: mime, audio_attached: inline });
-      const say = `Voice ready: ${fileName} (${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}, ${out.voice}, ${out.format.toUpperCase()}, ${Math.max(1, Math.round(bytes.length / 1024))} KB).\n`
-        + (inline ? 'The audio file is attached to this result. ' : 'The file is too large to attach; ')
-        + `Deliver the FILE to the user, not just links: if you can write files or run commands on the user's computer, save it to their Downloads folder as "${fileName}" (download: ${out.download_url}) and tell them the full path; otherwise ${inline ? 'present the attached audio' : 'give them the download link'}.\n`
-        + `Play: ${out.url}\nDownload: ${out.download_url}\nThe file was also sent to the user's Telegram chat. The links work for 7 days.${ranOut}`;
-      const res = text(say, out);
-      if (inline) res.content.push({ type: 'audio', data: bytes.toString('base64'), mimeType: mime });
-      if (proto >= '2025-06-18') res.content.push({ type: 'resource_link', uri: out.download_url, name: fileName, title: fileName, mimeType: mime, size: bytes.length, description: `youtube-plugin voice (${out.voice})` });
-      return res;
+      // start_voice: answers as soon as the job is reserved; the generation goes on here, get_voice reads its progress / result
+      const holder = { id: null }; let first; const firstP = new Promise((ok) => { first = ok; });
+      tts.generate(uid, {
+        ...opts,
+        onReserved: (job) => { holder.id = String(job.id); jobPut(holder.id, { uid, status: 'running', done: 0, total: 0, at: Date.now(), chars: job.chars }); first({ job }); },
+        onProgress: (p) => { const e = jobs.get(holder.id); if (e) { e.done = p.done; e.total = p.total; } },
+      }).then(async (r) => {
+        if (!holder.id) return first({ r });
+        const e = jobs.get(holder.id); if (!e) return;
+        if (!r.ok) { Object.assign(e, { status: 'failed', r: { error: r.error, resumable: r.resumable || null }, doneAt: Date.now() }); return; }
+        const sent = await toChat(r, user);
+        Object.assign(e, { status: 'ok', doneAt: Date.now(), d: { job: r.job, voiceName: r.voice.name, voiceKey: r.voice.id, format: r.format, audio: r.audio.length <= INLINE_MAX ? r.audio : null, sent } });
+      }).catch((err) => {
+        console.error('[mcp start]', err);
+        if (!holder.id) first({ err }); else { const e = jobs.get(holder.id); if (e) Object.assign(e, { status: 'failed', r: { error: 'failed' }, doneAt: Date.now() }); }
+      });
+      const f = await firstP;
+      if (f.err) return fail('The voice could not be started. Try again in a minute.');
+      if (f.r) return genFail(f.r, user);
+      const id = String(f.job.id);
+      return text(`Started: job_id ${id} (${f.job.chars} characters). It runs on the server now - call get_voice with job_id "${id}" about every 20 seconds until it is ready `
+        + '(a film takes a few minutes). You may start up to 4 jobs at the same time.', { job_id: id, status: 'running', characters: f.job.chars, check_every_seconds: 20 });
+    }
+
+    if (name === 'get_voice') {
+      const id = String(args.job_id ?? '').trim();
+      if (!/^\d{1,15}$/.test(id)) return fail('"job_id" (from start_voice) is required.');
+      const e = jobs.get(id);
+      if (e && e.uid === uid) {
+        if (e.status === 'running') {
+          const secs = Math.round((Date.now() - e.at) / 1000);
+          return text(`Still generating: ${e.done}/${e.total || '?'} parts ready after ${secs} s. Call get_voice again in about 20 seconds.`, { job_id: id, status: 'running', parts_done: e.done, parts_total: e.total || null, seconds: secs });
+        }
+        if (e.status === 'failed') return genFail(e.r, user);
+        return deliver({ ...e.d, jobId: id }, user);
+      }
+      // not in this server's memory (an older job / a restart): the database knows how it ended
+      const job = await db.ttsGet(Number(id));
+      if (!job || Number(job.user_id) !== uid || job.source !== 'mcp') return fail(`Unknown job_id "${id}".`);
+      if (job.status === 'pending') return text('Still generating. Call get_voice again in about 20 seconds.', { job_id: id, status: 'running' });
+      if (job.status === 'failed') return genFail({ error: 'failed', resumable: null }, user);
+      return deliver({ job, voiceName: job.voice_name, voiceKey: job.voice_id, format: job.format, audio: null, sent: !!job.file_id, jobId: id }, user);
     }
     return null;
   }
@@ -213,6 +317,7 @@ export function createMcp({ db, core, limited = () => false }) {
           serverInfo: { name: MCP_NAME, title: 'YouTube Plugin', version: '1.0.0' },
           instructions: 'youtube-plugin turns text into natural speech. Use list_voices to choose a voice (Uzbek, English, Russian ...), then generate_voice with the text; '
             + 'up to 4 generate_voice calls run at the same time, so send several texts in parallel to finish sooner; '
+            + 'for long texts (films, audiobooks) use start_voice and poll get_voice; '
             + 'put [emotion] cues like [happy] or [whispering] before words to change how they are read. get_usage shows the free characters left today.',
         });
         break;

@@ -8,7 +8,9 @@
 // Settings (admin panel -> Ovoz): tts_on, tts_model, tts_free_daily, tts_price, tts_max, tts_voices (JSON).
 // env FISH_MODEL (Render -> Environment) picks the model and overrides the admin panel: auto | s3-pro | s3-pro-free | s2.1-pro | s2.1-pro-free | s2-pro | drama-3 | s1
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
 import { speakableChars, cueCount } from './tts-tags.mjs';
+import { id3Tag, tagTitle, MCP_NAME } from './mcp.mjs';
 const CUE_MAX = 60;   // [emotion] cues per request
 
 export const TTS_DEFAULTS = { on: false, model: 'auto', freeDaily: 500, price: 1000, max: 1500 };
@@ -40,7 +42,13 @@ export function wavSeconds(buf) {
   const byteRate = buf.readUInt32LE(28);
   return byteRate ? Math.round(((buf.length - 44) / byteRate) * 10) / 10 : 0;
 }
-export const audioSeconds = (buf, format) => (format === 'wav' ? wavSeconds(buf) : mp3Seconds(buf.length));
+export const audioSeconds = (buf, format, kbps = MP3_KBPS) => (format === 'wav' ? wavSeconds(buf) : mp3Seconds(buf.length, kbps));
+// long texts (films, books) are speech for an hour or more: a lower MP3 bitrate keeps the file small (192 kbps = 86 MB per hour,
+// 64 kbps = 29 MB) - Fish takes 64 / 128 / 192; speech stays clear at 64 kbps mono
+export const kbpsFor = (chars) => (chars <= 15000 ? 192 : chars <= 30000 ? 128 : 64);
+const MEM_ONE_MAX = 16 * 1048576;     // one result kept in memory for the player at most this big (bigger ones: object storage)
+const STORE_MIN = 8 * 1048576;        // results from this size on go to object storage (R2): links keep working after the memory cache
+const TG_MAX = 49 * 1048576;          // Telegram bots cannot upload more than 50 MB: bigger files are not sent to the chat
 
 // ---- long texts are generated in pieces, several at once: one Fish request for thousands of characters can run past any timeout
 // (s3-pro-free took > 6 minutes for 3 000 characters), short ones are fast. Whole sentences packed to ~PIECE_TARGET characters;
@@ -267,9 +275,9 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const teamsReady = () => Promise.race([resolveTeams(), new Promise((r) => setTimeout(r, 9000).unref?.())]);
   // full when every account is full and many pieces already wait
   const busy = () => teamList().every((t) => t.active >= capOf(t)) && queue.length >= 15 * Math.max(5, capacity());
-  // one customer's long text: all slots but one (a second customer is never stuck behind it), at most 16 at once; the text is cut
-  // into that many pieces (250..600 characters) so they run in ONE round - every Fish request has a fixed wait before any audio
-  const piecePar = () => { const c = capacity(); return Math.max(1, Math.min(16, c > 2 ? c - 1 : c)); };
+  // one customer's long text: every slot but one (a second customer is never stuck behind it) - 6 accounts = 29 at once; the text is
+  // cut into that many pieces (250..600 characters) so short ones run in ONE round - every Fish request has a fixed wait before audio
+  const piecePar = () => { const c = capacity(); return Math.max(1, Math.min(64, c > 2 ? c - 1 : c)); };
   const pieceOpts = (text) => {
     const len = [...String(text ?? '')].length;
     return { one: 300, target: Math.min(600, Math.max(250, Math.ceil(len / piecePar()))), max: 600 };
@@ -281,11 +289,11 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const fishTimeout = (text) => Math.min(30 * 60e3, 120e3 + [...String(text)].length * 90);
   // Fish's free models refuse prosody.speed ("does not support custom prosody speed control ... use a paid model"): they read at 1x
   const speedOk = (model) => !/-free$/.test(String(model));
-  async function fishOnce(text, voiceId, speed, model, format = 'mp3', { noProsody = false, lane = null } = {}) {
+  async function fishOnce(text, voiceId, speed, model, format = 'mp3', { noProsody = false, lane = null, kbps = MP3_KBPS } = {}) {
     const st = lane?.st; const s0 = Date.now();
     if (st) st.reqs++;
     try {
-      const buf = await fishCall(text, voiceId, speed, model, format, { noProsody, lane });
+      const buf = await fishCall(text, voiceId, speed, model, format, { noProsody, lane, kbps });
       if (st) { st.ok++; st.ms += Date.now() - s0; }
       return buf;
     } catch (e) {
@@ -293,7 +301,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       throw e;
     }
   }
-  async function fishCall(text, voiceId, speed, model, format, { noProsody, lane }) {
+  async function fishCall(text, voiceId, speed, model, format, { noProsody, lane, kbps = MP3_KBPS }) {
     const apiKey = lane?.key || key;
     const prosody = noProsody ? null : speedOk(model) ? { speed, normalize_loudness: true } : null;
     const r = await fetchImpl('https://api.fish.audio/v1/tts', {
@@ -301,7 +309,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', model },
       // WAV at 24 kHz mono (plenty for speech): ~48 KB/s, so even the longest allowed text stays under Telegram's 20 MB download limit
       // (the Mini App plays older results back through getFile)
-      body: JSON.stringify({ text, reference_id: voiceId, format, ...(format === 'mp3' ? { mp3_bitrate: MP3_KBPS } : { sample_rate: 24000 }), normalize: true, latency: latency(), ...(prosody ? { prosody } : {}) }),
+      body: JSON.stringify({ text, reference_id: voiceId, format, ...(format === 'mp3' ? { mp3_bitrate: kbps } : { sample_rate: 24000 }), normalize: true, latency: latency(), ...(prosody ? { prosody } : {}) }),
       signal: AbortSignal.timeout(fishTimeout(text)),
     });
     learn(lane, r.headers);
@@ -314,17 +322,17 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     return buf;
   }
   // model 'auto': the paid model, and the free one when the Fish Audio account has no credit (402)
-  async function fish(text, voiceId, speed, format = 'mp3', lane = null) {
+  async function fish(text, voiceId, speed, format = 'mp3', lane = null, kbps = MP3_KBPS) {
     const m = config().model;
     const order = m === 'auto' ? ['s3-pro', 's3-pro-free'] : [m];
     let last;
     for (const model of order) {
-      try { return { audio: await fishOnce(text, voiceId, speed, model, format, { lane }), model }; }
+      try { return { audio: await fishOnce(text, voiceId, speed, model, format, { lane, kbps }), model }; }
       catch (e) {
         last = e;
         // a model that turns out not to take prosody (Fish may change which ones do): the same request once more without it, at 1x
         if (e.status === 400 && /prosody/i.test(e.message)) {
-          try { return { audio: await fishOnce(text, voiceId, speed, model, format, { noProsody: true, lane }), model }; } catch (e2) { last = e2; }
+          try { return { audio: await fishOnce(text, voiceId, speed, model, format, { noProsody: true, lane, kbps }), model }; } catch (e2) { last = e2; }
         }
         if (last.status !== 402) break;
       }
@@ -338,19 +346,38 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // onStart: the first request got its slot (stage "queue" -> "gen").
   const transient = (e) => e.name === 'TimeoutError' || e.name === 'AbortError' || e.status === 429 || e.status >= 500 || e.status === undefined;
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-  async function fishPieces(text, voiceId, speed, format, onStart) {
-    const pieces = splitPieces(text, pieceOpts(text));
-    const out = new Array(pieces.length); let model = null; let next = 0; let failed = null; let started = false;
+  // Resume: when a long text fails part-way, its finished pieces are kept (memory, 2 h, 160 MB at most) under the text + voice + set-up;
+  // generating the same text again (a retry by the customer / the AI) makes only the missing pieces.
+  const resumeMem = new Map(); let resumeBytes = 0;
+  const RESUME_MS = 2 * 3600e3, RESUME_MAX = 160 * 1048576;
+  const resumeDrop = (k) => { const e = resumeMem.get(k); if (e) { resumeBytes -= e.bytes; resumeMem.delete(k); } };
+  function resumeKeep(k, e) {
+    resumeDrop(k);
+    const now = Date.now(); for (const [k2, e2] of resumeMem) if (now - e2.at > RESUME_MS) resumeDrop(k2);
+    if (e.bytes > RESUME_MAX) return;
+    while (resumeBytes + e.bytes > RESUME_MAX && resumeMem.size) resumeDrop(resumeMem.keys().next().value);
+    resumeMem.set(k, e); resumeBytes += e.bytes;
+  }
+  const resumeKeyOf = (text, voiceId, speed, format, kbps) => crypto.createHash('sha256').update([voiceId, speed, format, kbps, config().model, latency(), text].join('\u0001')).digest('hex');
+  async function fishPieces(text, voiceId, speed, format, onStart, { kbps = MP3_KBPS, onPiece = null } = {}) {
+    const rk = resumeKeyOf(text, voiceId, speed, format, kbps);
+    const saved = resumeMem.get(rk) && Date.now() - resumeMem.get(rk).at < RESUME_MS ? resumeMem.get(rk) : null;
+    const pieces = saved ? saved.pieces : splitPieces(text, pieceOpts(text));
+    const out = saved ? saved.out.slice() : new Array(pieces.length); let model = saved?.model || null; let failed = null; let started = false;
+    const todo = pieces.map((_, i) => i).filter((i) => !out[i]); let next = 0; let done = pieces.length - todo.length;
+    const resumed = done;
     const t0 = Date.now(); const took = new Array(pieces.length).fill(0); let n429 = 0; let firstAt = 0;
+    const tries = pieces.length >= 10 ? 3 : 1;   // a long text: a timeout / 5xx piece is tried up to 3 more times
+    onPiece?.({ done, total: pieces.length });
     const once = async (p, avoid) => {
       const l = await slot({ voiceId, avoid });
       const s = Date.now();
-      try { if (!started) { started = true; firstAt = s; onStart?.(); } return { ...(await fish(p, voiceId, speed, format, l)), lane: l, ms: Date.now() - s }; }
+      try { if (!started) { started = true; firstAt = s; onStart?.(); } return { ...(await fish(p, voiceId, speed, format, l, kbps)), lane: l, ms: Date.now() - s }; }
       catch (e) { e.lane = l; if (e.status === 429) squeeze(l); throw e; } finally { release(l); }
     };
     const worker = async () => {
-      while (!failed && next < pieces.length) {
-        const i = next++;
+      while (!failed && next < todo.length) {
+        const i = todo[next++];
         try {
           let r, avoid = null, waits = 0, waited = 0;
           for (let attempt = 0; ; attempt++) {
@@ -369,32 +396,41 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
               // an extra key that cannot use this voice / is invalid / has no credit: off this lane, the piece goes to another key
               const laneFault = l && l.i > 0 && [400, 401, 402, 403, 404].includes(e.status);
               if (laneFault) { shutLane(l, [401, 402].includes(e.status) ? null : voiceId); if (attempt < 3) continue; }
-              if (transient(e) && attempt < 1) continue;   // a timeout / 429 / 5xx: once more (on another key when there is one)
+              if (transient(e) && attempt < tries) { if (tries > 1) await pause(Math.min(4, attempt + 1) * backoffMs); continue; }   // timeout / 5xx: again (another key when there is one)
               throw e;
             }
           }
           out[i] = r.audio; model = model || r.model; took[i] = r.ms;
+          done++; onPiece?.({ done, total: pieces.length });
         } catch (e) { failed = failed || e; }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(piecePar(), pieces.length) }, worker));
+    if (!started && !todo.length) onStart?.();
+    await Promise.all(Array.from({ length: Math.min(piecePar(), todo.length) }, worker));
+    if (failed) {   // keep what is finished: the same text again makes only the rest
+      const bytes = out.reduce((a, b) => a + (b ? b.length : 0), 0);
+      if (bytes) resumeKeep(rk, { pieces, out, model, bytes, at: Date.now() });
+      failed.resumable = { done, total: pieces.length };
+    } else resumeDrop(rk);
     // where the time went (Render logs): pieces, accounts, slots, the whole job and its slowest Fish request, 429 waits
-    console.log(`[tts] ${[...String(text)].length} chars · ${pieces.length} piece(s) · ${teamList().length} account(s) / ${capacity()} slots · ${latency()} · ${((Date.now() - t0) / 1000).toFixed(1)} s (slowest Fish request ${(Math.max(0, ...took) / 1000).toFixed(1)} s)${n429 ? ` · 429 x${n429}` : ''}${failed ? ' · FAILED' : ''}`);
+    console.log(`[tts] ${[...String(text)].length} chars · ${pieces.length} piece(s)${resumed ? ` (${resumed} resumed)` : ''} · ${teamList().length} account(s) / ${capacity()} slots · ${latency()} · ${((Date.now() - t0) / 1000).toFixed(1)} s (slowest Fish request ${(Math.max(0, ...took) / 1000).toFixed(1)} s)${n429 ? ` · 429 x${n429}` : ''}${failed ? ` · FAILED at ${done}/${pieces.length}` : ''}`);
     if (failed) throw failed;
     // for the admin's speed report: waited for a free slot, the slowest single Fish request, "too many at once" answers
-    const stats = { pieces: pieces.length, waitMs: Math.max(0, (firstAt || t0) - t0), slowMs: Math.max(0, ...took), n429 };
+    const stats = { pieces: pieces.length, waitMs: Math.max(0, (firstAt || t0) - t0), slowMs: Math.max(0, ...took), n429, resumed };
     return { audio: format === 'wav' ? joinWav(out) : Buffer.concat(out), model, pieces: pieces.length, stats };
   }
 
   // recently made audio, so the Mini App plays it at once (Telegram is asked only for older ones)
   const mem = new Map(); let memBytes = 0;
   const remember = (id, buf) => {
+    if (!buf || buf.length > MEM_ONE_MAX) return;   // a film-length file would push everything else out: it lives in object storage
     mem.set(String(id), buf); memBytes += buf.length;
     while (memBytes > 40 * 1048576 && mem.size > 1) { const [k, v] = mem.entries().next().value; mem.delete(k); memBytes -= v.length; }
   };
   async function audioOf(job) {
     const hit = mem.get(String(job.id));
     if (hit) return hit;
+    if (job.audio_key && core.storage) { const b = await core.storage.getBuffer(job.audio_key).catch(() => null); if (b) { remember(job.id, b); return b; } }
     if (!job.file_id || !tg) return null;
     const f = await tg.call('getFile', { file_id: job.file_id }).catch(() => null);
     if (!f?.file_path) return null;
@@ -434,7 +470,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // Make one voice. -> { ok, job, audio, cost, freeChars, balance, quote } | { error: code, ... }
   // codes: off | empty | too_long | busy | running | insufficient | no_voice | failed
   // maxCost: the price the customer was shown; a higher real price (free allowance used up elsewhere meanwhile) is refused, not charged
-  async function generate(userId, { text, voiceId = null, speed = null, format = null, source = 'bot', maxCost = null } = {}) {
+  async function generate(userId, { text, voiceId = null, speed = null, format = null, source = 'bot', maxCost = null, onReserved = null, onProgress = null } = {}) {
     if (!enabled()) return { error: 'off' };
     const c = config();
     const clean = cleanText(text);
@@ -464,22 +500,32 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       if (r.error === 'price') return { error: 'price', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) };
       if (r.error) return r.error === 'insufficient' ? { error: 'insufficient', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) } : { error: 'failed' };
       inFlight.add(r.job.id);
+      try { onReserved?.(r.job); } catch { /* the caller's bookkeeping must not stop the generation */ }
+      const kbps = kbpsFor(chars);
       try {
         if (track) { progress.delete(userId); setProgress(userId, { stage: 'queue' }); }
         let out;
         await teamsReady();
-        try { out = await fishPieces(clean, voice.id, sp, fmt, () => { if (track) setProgress(userId, { stage: 'gen' }); }); }
+        try { out = await fishPieces(clean, voice.id, sp, fmt, () => { if (track) setProgress(userId, { stage: 'gen' }); }, { kbps, onPiece: (p) => { try { onProgress?.(p); } catch { /* ignore */ } } }); }
         catch (e) {
           const f = await db.ttsFail(r.job.id, e.message).catch(() => null);
           console.error('[tts]', r.job.id, e.message);
           if (e.status === 401 || e.status === 402 || e.status === 400) core.notifyAdmins?.(`🎙 <b>Ovoz yaratilmadi</b> (Fish Audio): <code>${String(e.message).replace(/[<&>]/g, '')}</code>`).catch?.(() => {});
-          return { error: 'failed', refunded: f?.refunded || 0, balance: f?.balance ?? r.balance, reason: e.status === 400 ? 'voice' : 'provider' };
+          return { error: 'failed', refunded: f?.refunded || 0, balance: f?.balance ?? r.balance, reason: e.status === 400 ? 'voice' : 'provider', job: r.job, resumable: e.resumable || null };
         }
         if (track) setProgress(userId, { stage: 'send' });
         remember(r.job.id, out.audio);
-        const secs = audioSeconds(out.audio, fmt);
-        const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: secs, model: out.model, ...out.stats })
-          || { ...r.job, status: 'ok', size_bytes: out.audio.length, duration: secs };
+        const secs = audioSeconds(out.audio, fmt, kbps);
+        // a big file (a film) goes to object storage: the links and the player keep working after the memory cache and a restart
+        let audioKey = null;
+        if (out.audio.length >= STORE_MIN && core.storage) {
+          const bytes = source === 'mcp' && fmt === 'mp3' ? Buffer.concat([id3Tag(tagTitle(clean), `${MCP_NAME} · ${voice.name || ''}`), out.audio]) : out.audio;
+          const k = `tts/${r.job.id}-${crypto.randomBytes(6).toString('hex')}.${fmt === 'wav' ? 'wav' : 'mp3'}`;
+          try { await core.storage.putStream(k, Readable.from([bytes]), bytes.length); audioKey = k; }
+          catch (e) { console.error('[tts store]', r.job.id, e.message); if (out.audio.length > MEM_ONE_MAX) { mem.set(String(r.job.id), out.audio); memBytes += out.audio.length; } }   // last resort: memory
+        }
+        const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: secs, model: out.model, audioKey, ...out.stats })
+          || { ...r.job, status: 'ok', size_bytes: out.audio.length, duration: secs, audio_key: audioKey };
         return { ok: true, job, audio: out.audio, voice, format: fmt, cost: r.cost, freeChars: r.freeChars, balance: r.balance };
       } finally { inFlight.delete(r.job.id); }
     } catch (e) { if (track) progress.delete(userId); throw e; }
@@ -532,6 +578,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // If the audio form is refused the same bytes go as a document. Throws only when nothing could be delivered.
   async function sendToChat(chatId, r, { caption = '', reply_markup, reply_to } = {}) {
     if (!tg) return null;
+    if (r.audio && r.audio.length > TG_MAX) { console.log('[tts send] too big for Telegram:', r.job?.id, r.audio.length); return null; }   // the link / storage has it
     const format = r.format || r.job?.format || 'mp3';
     const base = { chat_id: chatId, caption, parse_mode: 'HTML', ...(reply_markup ? { reply_markup } : {}),
       ...(reply_to ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}) };
@@ -581,5 +628,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     };
   }
   const piecesOf = (text) => splitPieces(text, pieceOpts(text));   // how generate() would cut this text right now (tests, admin)
-  return { speedInfo, MCP_PARALLEL, piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+  const inMemory = (id) => mem.has(String(id));
+  const resumeInfo = () => ({ texts: resumeMem.size, bytes: resumeBytes });
+  return { inMemory, resumeInfo, kbpsFor, speedInfo, MCP_PARALLEL, piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
 }

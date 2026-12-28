@@ -460,6 +460,31 @@ ok('several Fish keys: pieces spread over FISH_API_KEY / _2.. / FISH_API_KEYS, p
 }
 ok('Fish limit per account: keys grouped by /apikey/self team_id (5 slots per account), ratelimit-limit-concurrency learned, 429 waited out; speed report per job + per key (names only)');
 
+// ---------- one long text uses every slot but one, beyond the old cap of 16 (4 accounts = 20 slots -> 19 at once) ----------
+{
+  let live = 0, peak = 0; const seenKbps = new Set();
+  const wide = async (url, opts = {}) => {
+    const u = new URL(url);
+    if (u.pathname === '/apikey/self') return new Response(JSON.stringify({ team_id: 'T-' + opts.headers.Authorization.slice(-2) }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (u.pathname !== '/v1/tts') return ttsFetch(url, opts);
+    seenKbps.add(JSON.parse(opts.body).mp3_bitrate);
+    live++; peak = Math.max(peak, live); await sleep(40); live--;
+    return new Response(Buffer.alloc(1000, 1), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+  };
+  const t7 = createTts({ env: { ...env, FISH_API_KEY_2: 'fish-kk2', FISH_API_KEY_3: 'fish-kk3', FISH_API_KEY_4: 'fish-kk4', TTS_BACKOFF_MS: '5' }, db, core, tg, fetchImpl: wide });
+  await t7.teamsReady(); assert.equal(t7.config().slots, 20);
+  await db.setSetting('tts_max', '50000');
+  const UW = 7071; await db.touchUser({ id: UW, first_name: 'W', username: 'w7071', language_code: 'uz' }); await db.creditBalance(UW, 100000000, 'admin', 'test');
+  const text = Array.from({ length: 300 }, (_, k) => `Film ${k + 1}-gapi, uzunroq jumla bo'lib davom etadi.`).join(' ');
+  assert.ok(t7.piecesOf(text).length >= 19);
+  const r = await t7.generate(UW, { text, format: 'mp3' }); t7.clearProgress(UW);
+  assert.equal(r.ok, true); assert.equal(peak, 19, 'one job: 19 of 20 slots at once');
+  assert.deepEqual([...seenKbps], [192], 'up to 15 000 characters: 192 kbps');
+  assert.deepEqual([t7.kbpsFor(15000), t7.kbpsFor(15001), t7.kbpsFor(30000), t7.kbpsFor(30001)], [192, 128, 128, 64]);
+  await db.setSetting('tts_max', '1500');
+}
+ok('one long text uses every slot but one (20 slots -> 19 at once, beyond the old 16); bitrate 192 / 128 / 64 kbps by length');
+
 // CORE_TESTS_END
 
 console.log(`\nALL ${n} TTS CHECKS PASSED`);

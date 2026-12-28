@@ -350,6 +350,7 @@ ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS pieces INTEGER;
 ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS wait_ms INTEGER;
 ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS slow_ms INTEGER;
 ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS n429 INTEGER;
+ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS audio_key TEXT;   -- a big result (a film) kept in object storage (R2)
 -- MCP (src/mcp.mjs): voices made from AI apps have source 'mcp' (older databases get the wider check here)
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'tts_jobs'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%mcp%') THEN
