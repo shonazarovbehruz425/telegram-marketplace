@@ -77,7 +77,7 @@ const TOOLS = [
     title: 'Start a long voice',
     description: 'Starts turning a LONG text (a film translation, an audiobook - tens of thousands of characters) into speech and answers at once with a job_id; '
       + 'the server works on it (all voice channels at once, several minutes for a film). Then call get_voice with the job_id about every 20 seconds: '
-      + 'it shows the parts done, and when ready it returns the audio file like generate_voice (attached when small enough, else a download link; long texts are MP3 at a lower bitrate for a smaller file). '
+      + 'it shows the parts done, and when ready it returns the audio file like generate_voice (attached when small enough, else a download link; always the best MP3 quality, 192 kbps). '
       + 'If it stops part-way, start_voice again with the SAME text and voice: finished parts are reused. Up to 4 jobs of one user run at the same time. Same [emotion] cues as generate_voice.',
     inputSchema: {
       type: 'object',
@@ -159,7 +159,7 @@ export function createMcp({ db, core, limited = () => false }) {
     jobs.set(id, e);
   }
   async function toChat(r, user) {
-    try { return !!(await tts.sendToChat(Number(user.telegram_id), r, { caption: tr(user.lang).tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration, r.format) })); }
+    try { const m = await tts.sendToChat(Number(user.telegram_id), r, { caption: tr(user.lang).tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration, r.format) }); return m ? (m.linkOnly ? 'link' : true) : false; }
     catch (e) { console.error('[mcp send]', r.job.id, e.message); return false; }
   }
   // a failed / refused generation -> the honest reason (free characters in the customer's language; a long text that broke part-way:
@@ -182,7 +182,7 @@ export function createMcp({ db, core, limited = () => false }) {
     const out = {
       ...(d.jobId ? { job_id: d.jobId, status: 'ready' } : {}),
       url: abs(path), download_url: abs(`${path}&dl=1`), format, duration_seconds: Math.round((Number(job.duration) || 0) * 10) / 10,
-      characters: job.chars, voice: d.voiceName || aliasOf(d.voiceKey), voice_id: aliasOf(d.voiceKey), link_valid_days: 7, sent_to_telegram: !!d.sent,
+      characters: job.chars, voice: d.voiceName || aliasOf(d.voiceKey), voice_id: aliasOf(d.voiceKey), link_valid_days: 7, sent_to_telegram: d.sent === 'link' ? 'download_link' : !!d.sent,
       ...(await usage(uid)),
     };
     const dsec = Math.round(out.duration_seconds);
@@ -206,7 +206,7 @@ export function createMcp({ db, core, limited = () => false }) {
       + (inline ? 'The audio file is attached to this result. ' : 'The file is too large to attach; ')
       + `Deliver the FILE to the user, not just links: if you can write files or run commands on the user's computer, save it to their Downloads folder as "${fileName}" (download: ${out.download_url}) and tell them the full path; otherwise ${inline ? 'present the attached audio' : 'give them the download link'}.\n`
       + `Play: ${out.url}\nDownload: ${out.download_url}\n`
-      + (d.sent ? "The file was also sent to the user's Telegram chat. " : realSize > 49 * 1048576 ? 'It is too big for Telegram (over 50 MB), so it was not sent to the chat - use the download link. ' : '')
+      + (d.sent === 'link' ? "It is over 50 MB (Telegram's limit for bots), so the user's Telegram chat got a website download button instead of the file. " : d.sent ? "The file was also sent to the user's Telegram chat. " : realSize > 49 * 1048576 ? 'It is too big for Telegram (over 50 MB) - use the download link. ' : '')
       + `The links work for 7 days.${ranOut}`;
     const res = text(say, out);
     if (inline) res.content.push({ type: 'audio', data: bytes.toString('base64'), mimeType: mime });

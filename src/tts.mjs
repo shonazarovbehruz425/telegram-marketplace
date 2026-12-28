@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { speakableChars, cueCount } from './tts-tags.mjs';
 import { id3Tag, tagTitle, MCP_NAME } from './mcp.mjs';
+import { tr } from './i18n.mjs';
 const CUE_MAX = 60;   // [emotion] cues per request
 
 export const TTS_DEFAULTS = { on: false, model: 'auto', freeDaily: 500, price: 1000, max: 1500 };
@@ -18,7 +19,7 @@ export const SPEEDS = [0.75, 0.9, 1, 1.15, 1.3, 1.5];
 // the file the customer gets: MP3 (small, plays everywhere; Telegram's music player) or WAV (uncompressed, for video editing)
 export const FORMATS = ['mp3', 'wav'];
 export const MIME = { mp3: 'audio/mpeg', wav: 'audio/wav' };
-const MP3_KBPS = 192;
+const MP3_KBPS = 192;   // the best MP3 Fish makes, for every text (owner's choice: quality first; an hour is ~86 MB, kept in R2)
 // the model header values Fish Audio accepts (https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech); 'auto' = s3-pro, then s3-pro-free without credit
 export const MODELS = ['s3-pro', 's3-pro-free', 's2.1-pro', 's2.1-pro-free', 's2-pro', 'drama-3', 's1'];
 const modelOk = (m) => m === 'auto' || MODELS.includes(m);
@@ -43,9 +44,6 @@ export function wavSeconds(buf) {
   return byteRate ? Math.round(((buf.length - 44) / byteRate) * 10) / 10 : 0;
 }
 export const audioSeconds = (buf, format, kbps = MP3_KBPS) => (format === 'wav' ? wavSeconds(buf) : mp3Seconds(buf.length, kbps));
-// long texts (films, books) are speech for an hour or more: a lower MP3 bitrate keeps the file small (192 kbps = 86 MB per hour,
-// 64 kbps = 29 MB) - Fish takes 64 / 128 / 192; speech stays clear at 64 kbps mono
-export const kbpsFor = (chars) => (chars <= 15000 ? 192 : chars <= 30000 ? 128 : 64);
 const MEM_ONE_MAX = 16 * 1048576;     // one result kept in memory for the player at most this big (bigger ones: object storage)
 const STORE_MIN = 8 * 1048576;        // results from this size on go to object storage (R2): links keep working after the memory cache
 const TG_MAX = 49 * 1048576;          // Telegram bots cannot upload more than 50 MB: bigger files are not sent to the chat
@@ -501,7 +499,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       if (r.error) return r.error === 'insufficient' ? { error: 'insufficient', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) } : { error: 'failed' };
       inFlight.add(r.job.id);
       try { onReserved?.(r.job); } catch { /* the caller's bookkeeping must not stop the generation */ }
-      const kbps = kbpsFor(chars);
+      const kbps = MP3_KBPS;
       try {
         if (track) { progress.delete(userId); setProgress(userId, { stage: 'queue' }); }
         let out;
@@ -578,7 +576,17 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // If the audio form is refused the same bytes go as a document. Throws only when nothing could be delivered.
   async function sendToChat(chatId, r, { caption = '', reply_markup, reply_to } = {}) {
     if (!tg) return null;
-    if (r.audio && r.audio.length > TG_MAX) { console.log('[tts send] too big for Telegram:', r.job?.id, r.audio.length); return null; }   // the link / storage has it
+    // Telegram bots cannot upload more than 50 MB: a message with a download button from the website instead (the file is in R2)
+    if (r.audio && r.audio.length > TG_MAX) {
+      const fmt0 = r.format || r.job?.format || 'mp3'; const base = core.httpsUrl?.() || '';
+      const t = tr((await db.getUser(chatId).catch(() => null))?.lang);
+      const link = base ? `${base}${audioUrl(r.job.id, chatId, fmt0, 30 * 86400)}&dl=1` : '';
+      const mb = Math.round(r.audio.length / 1048576);
+      const m = await tg.call('sendMessage', { chat_id: chatId, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, text: `${caption ? `${caption}\n\n` : ''}${t.tts_too_big(mb)}`,
+        ...(link ? { reply_markup: { inline_keyboard: [[{ text: t.btn_tts_dl_site(mb), url: link }], ...(reply_markup?.inline_keyboard || [])] } } : reply_markup ? { reply_markup } : {}),
+        ...(reply_to ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}) });
+      return m ? { ...m, linkOnly: true } : null;
+    }
     const format = r.format || r.job?.format || 'mp3';
     const base = { chat_id: chatId, caption, parse_mode: 'HTML', ...(reply_markup ? { reply_markup } : {}),
       ...(reply_to ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}) };
@@ -630,5 +638,5 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const piecesOf = (text) => splitPieces(text, pieceOpts(text));   // how generate() would cut this text right now (tests, admin)
   const inMemory = (id) => mem.has(String(id));
   const resumeInfo = () => ({ texts: resumeMem.size, bytes: resumeBytes });
-  return { inMemory, resumeInfo, kbpsFor, speedInfo, MCP_PARALLEL, piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+  return { inMemory, resumeInfo, speedInfo, MCP_PARALLEL, piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
 }

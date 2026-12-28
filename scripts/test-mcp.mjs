@@ -324,8 +324,8 @@ ok('speed: 4 generate_voice calls of one customer run at the same time (a 5th is
   const big = Array.from({ length: 400 }, (_, k) => sentence(k + 5000)).join(' ');   // > 30 000 characters
   st = await call(KEY, 'start_voice', { text: big, voice: vEn.id });
   for (let i = 0; i < 400; i++) { g = await call(KEY, 'get_voice', { job_id: st.structuredContent.job_id }); if (g.structuredContent?.status !== 'running') break; await new Promise((r2) => setTimeout(r2, 30)); }
-  assert.equal(g.structuredContent.status, 'ready'); assert.ok(fish.calls.every((c) => c.mp3_bitrate === 64), '> 30 000 characters: 64 kbps');
-  assert.ok(Math.abs(g.structuredContent.duration_seconds - (fish.calls.length * 24000 * 8) / 64000) < 1, 'duration counted at 64 kbps');
+  assert.equal(g.structuredContent.status, 'ready'); assert.ok(fish.calls.every((c) => c.mp3_bitrate === 192), 'even > 30 000 characters: the best MP3, 192 kbps');
+  assert.ok(Math.abs(g.structuredContent.duration_seconds - (fish.calls.length * 24000 * 8) / 192000) < 1, 'duration counted at 192 kbps');
   // a big file goes to storage: the link keeps working without the memory cache; the stored MP3 carries the youtube-plugin tag
   st = await call(KEY, 'generate_voice', { text: 'BIGFILM sinov', voice: vEn.id });
   const bj = (await conn.query(`SELECT id, audio_key, size_bytes FROM tts_jobs WHERE source = 'mcp' ORDER BY id DESC LIMIT 1`))[0];
@@ -337,15 +337,23 @@ ok('speed: 4 generate_voice calls of one customer run at the same time (a 5th is
   // over 50 MB: never sent to Telegram (it would fail), not attached; the download link has it
   calls.length = 0;
   st = await call(KEY, 'generate_voice', { text: 'HUGEFILM sinov', voice: vEn.id });
-  assert.ok(!st.isError); assert.equal(st.structuredContent.sent_to_telegram, false); assert.equal(st.structuredContent.audio_attached, false);
-  assert.ok(!calls.some((c) => c.method === 'sendAudio' || c.method === 'sendDocument'), 'no upload attempt'); assert.match(st.content[0].text, /too big for Telegram/);
+  assert.ok(!st.isError); assert.equal(st.structuredContent.sent_to_telegram, 'download_link'); assert.equal(st.structuredContent.audio_attached, false);
+  assert.ok(!calls.some((c) => c.method === 'sendAudio' || c.method === 'sendDocument'), 'no upload attempt'); assert.match(st.content[0].text, /website download button instead of the file/);
+  // the chat gets a message with a "download from the website" button (a signed link, 30 days)
+  const tooBig = calls.find((c) => c.method === 'sendMessage' && c.params.chat_id === U1 && /50 MB/.test(c.params.text || ''));
+  assert.ok(tooBig && /Ovoz tayyor, lekin fayl katta \(50 MB\)/.test(tooBig.params.text), 'told in the customer\'s language');
+  const dlBtn = tooBig.params.reply_markup.inline_keyboard[0][0];
+  assert.match(dlBtn.text, /Saytdan yuklab olish \(50 MB\)/); assert.match(dlBtn.url, /^https:\/\/shop\.example\.test\/tts\/\d+\.mp3\?u=7301&e=\d+&s=[\w-]+&dl=1$/);
+  const exp = Number(/e=(\d+)/.exec(dlBtn.url)[1]); assert.ok(exp - Date.now() / 1000 > 29 * 86400, 'valid 30 days');
+  const bp = new URL(dlBtn.url); const dlr = await fetch(url + bp.pathname + bp.search);
+  assert.equal(dlr.status, 200); assert.match(dlr.headers.get('content-disposition') || '', /attachment/); await dlr.arrayBuffer();
   const hj = (await conn.query(`SELECT audio_key FROM tts_jobs WHERE source = 'mcp' ORDER BY id DESC LIMIT 1`))[0];
   assert.ok(hj.audio_key && (await storage.head(hj.audio_key)).size > 50 * 1048576, 'kept in storage');
   const tl = (await rpc(KEY, 'tools/list')).body.result.tools;
   assert.match(tl.find((t) => t.name === 'generate_voice').description, /LONG texts .* use start_voice \+ get_voice/);
   await db.setSetting('tts_max', '500');
 }
-ok('films: start_voice answers at once + get_voice progress / file; one job uses every slot but one; a failing piece tried 4x, then the same text resumes with only the missing pieces; > 30 000 chars = 64 kbps; > 8 MB in storage (link works, tagged); > 50 MB not sent to Telegram');
+ok('films: start_voice answers at once + get_voice progress / file; one job uses every slot but one; a failing piece tried 4x, then the same text resumes with only the missing pieces; always 192 kbps; > 8 MB in storage (link works, tagged); > 50 MB: a website download button in the chat');
 
 // ---------- mandatory channel, switched off ----------
 {

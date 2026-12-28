@@ -479,11 +479,10 @@ ok('Fish limit per account: keys grouped by /apikey/self team_id (5 slots per ac
   assert.ok(t7.piecesOf(text).length >= 19);
   const r = await t7.generate(UW, { text, format: 'mp3' }); t7.clearProgress(UW);
   assert.equal(r.ok, true); assert.equal(peak, 19, 'one job: 19 of 20 slots at once');
-  assert.deepEqual([...seenKbps], [192], 'up to 15 000 characters: 192 kbps');
-  assert.deepEqual([t7.kbpsFor(15000), t7.kbpsFor(15001), t7.kbpsFor(30000), t7.kbpsFor(30001)], [192, 128, 128, 64]);
+  assert.deepEqual([...seenKbps], [192], 'always the best MP3: 192 kbps');
   await db.setSetting('tts_max', '1500');
 }
-ok('one long text uses every slot but one (20 slots -> 19 at once, beyond the old 16); bitrate 192 / 128 / 64 kbps by length');
+ok('one long text uses every slot but one (20 slots -> 19 at once, beyond the old 16); always 192 kbps');
 
 // CORE_TESTS_END
 
