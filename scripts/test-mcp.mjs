@@ -171,15 +171,52 @@ ok('the MP3 of an MCP job carries an ID3 tag: youtube-plugin, title = the text (
   await db.creditBalance(U1, 100000, 'admin', 'test');
   const before = Number((await db.getUser(U1)).balance_uzs); const f0 = fish.calls.length;
   res = await call(KEY, 'generate_voice', { text: 'x'.repeat(200) });
-  assert.equal(res.isError, true); assert.match(res.content[0].text, /free characters for today are used up/);
+  assert.equal(res.isError, true); assert.match(res.content[0].text, /^Hisobingizda belgilar yetmaydi: 80 ta belgi qoldi, bu matnga 200 ta kerak\./, 'the truth, in the customer\'s language');
+  assert.match(res.content[0].text, /Tell the user this message as it is/);
+  assert.deepEqual(res.structuredContent, { error: 'not_enough_characters', characters_left_today: 80, characters_needed: 200, renews: 'tomorrow 00:00 Asia/Tashkent' });
   assert.equal(fish.calls.length, f0, 'nothing generated'); assert.equal(Number((await db.getUser(U1)).balance_uzs), before, 'nothing charged');
+  // the last 80 characters: the voice is made and the answer says they are now used up
+  res = await call(KEY, 'generate_voice', { text: 'z'.repeat(80) });
+  assert.ok(!res.isError); assert.equal(res.structuredContent.free_characters_left_today, 0); assert.match(res.content[0].text, /Hisobingizda belgilar tugadi\./);
+  res = await call(KEY, 'generate_voice', { text: 'salom' });
+  assert.equal(res.isError, true); assert.match(res.content[0].text, /^Hisobingizda belgilar tugadi\. Bugungi bepul belgilaringizning hammasi ishlatildi\./);
+  assert.equal(res.structuredContent.error, 'no_characters_left');
+  assert.match((await call(KEY, 'get_usage')).content[0].text, /^Hisobingizda belgilar tugadi/);
+  await db.setLang(U1, 'ru'); assert.match((await call(KEY, 'generate_voice', { text: 'salom' })).content[0].text, /^На вашем счёте закончились символы/);
+  await db.setLang(U1, 'en'); assert.match((await call(KEY, 'generate_voice', { text: 'salom' })).content[0].text, /^Your account has run out of characters/);
+  await db.setLang(U1, 'uz');
+  assert.equal(Number((await db.getUser(U1)).balance_uzs), before, 'still nothing charged');
+  await db.setSetting('tts_free_daily', '100000');
   res = await call(KEY, 'generate_voice', { text: 'y'.repeat(600) });
   assert.match(res.content[0].text, /too long: 600 characters, at most 500/);
   assert.match((await call(KEY, 'generate_voice', { text: 'salom', voice: 'nobody' })).content[0].text, /Unknown voice/);
   assert.match((await call(KEY, 'generate_voice', { text: 'salom', format: 'ogg' })).content[0].text, /mp3/);
   assert.match((await call(KEY, 'generate_voice', {})).content[0].text, /text/);
 }
-ok('free only: over the daily allowance -> refused, no generation, the balance untouched; too long / unknown voice / bad format explained');
+ok('free only: "Hisobingizda belgilar yetmaydi / tugadi" (uz / ru / en, honest numbers), the last characters announced, no generation, the balance untouched; too long / unknown voice / bad format explained');
+
+// ---------- Mini App profile: the same key (GET /api/mcp, POST /api/mcp/key | delete) ----------
+{
+  const A = async (id, p, body) => { const r = await fetch(url + p, { method: body === undefined ? 'GET' : 'POST', headers: { 'x-dev-user': String(id), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const U3 = 7303; await db.touchUser(from(U3)); await db.setLang(U3, 'uz');
+  let s = await A(U3, '/api/mcp');
+  assert.equal(s.status, 200); assert.deepEqual([s.body.on, s.body.has, s.body.uses], [true, false, 0]); assert.equal(s.body.base, 'https://shop.example.test/mcp');
+  calls.length = 0;
+  s = await A(U3, '/api/mcp/key', {});
+  assert.equal(s.status, 200); assert.equal(s.body.has, true); assert.equal(s.body.sent, true);
+  const k = /\/mcp\/(ytp_[\w-]{32})$/.exec(s.body.url)[1];
+  assert.ok(sentTo(U3).some((c) => c.params.text.includes(s.body.url) && /Shaxsiy kalitingiz/.test(c.params.text)), 'a copy in the bot chat');
+  assert.equal((await rpc(k, 'ping')).status, 200, 'the key from the app works');
+  assert.equal((await A(U3, '/api/mcp')).body.uses, 1);
+  assert.ok(!('url' in (await A(U3, '/api/mcp')).body), 'the key is never shown again');
+  const s2 = await A(U3, '/api/mcp/key', {}); assert.notEqual(s2.body.url, s.body.url); assert.equal((await rpc(k, 'ping')).status, 401, 'replaced');
+  s = await A(U3, '/api/mcp/delete', {}); assert.equal(s.body.has, false);
+  assert.equal((await rpc(/\/mcp\/(ytp_[\w-]{32})$/.exec(s2.body.url)[1], 'ping')).status, 401, 'deleted');
+  const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+  assert.ok(appJs.includes("['ai', _t('ptab_mcp')]") && appJs.includes("api(del ? '/api/mcp/delete' : '/api/mcp/key', {})") && appJs.includes('data-mcpcopy'), 'profile tab 🤖 AI with get / new / delete / copy');
+  const { default: _ } = { default: null }; void _;
+}
+ok('Mini App profile: GET /api/mcp state, POST /api/mcp/key (URL once + a copy in the bot chat, replaces the old key), POST /api/mcp/delete');
 
 // ---------- mandatory channel, switched off ----------
 {

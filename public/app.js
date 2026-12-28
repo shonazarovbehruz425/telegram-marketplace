@@ -429,10 +429,54 @@ function viewProfile() {
       <p class="ref-note ref-new">${_t('ref_new_only')}</p>
       <div class="ref-link"><code>${esc(String(r.link || '').replace(/^https?:\/\//, ''))}</code><button data-copy aria-label="${esc(_t('ref_aria'))}">${ic('copy', 'sm')}</button></div>
       <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}${_t('ref_share')}</button></article>`;
-  const tabs = [['acc', _t('ptab_acc')], ['hist', `${_t('ptab_hist')}${(state.history || []).length ? ` (${state.history.length})` : ''}`], ['ref', _t('ptab_ref')], ['help', _t('ptab_help')]];
+  const tabs = [['acc', _t('ptab_acc')], ['hist', `${_t('ptab_hist')}${(state.history || []).length ? ` (${state.history.length})` : ''}`], ['ref', _t('ptab_ref')], ...(ttsOn() ? [['ai', _t('ptab_mcp')]] : []), ['help', _t('ptab_help')]];
   const cur = tabs.some(([k]) => k === state.ptab) ? state.ptab : 'acc';
-  const body = { acc: accHtml, hist: historyHtml(true), ref: refHtml, help: faqHtml() }[cur];
+  const body = { acc: accHtml, hist: historyHtml(true), ref: refHtml, ai: cur === 'ai' ? mcpHtml() : '', help: faqHtml() }[cur];
   return `<nav class="chips ptabs" aria-label="${esc(_t('ptabs_aria'))}">${tabs.map(([k, l]) => `<button data-ptab="${k}" class="${k === cur ? 'on' : ''}">${l}</button>`).join('')}</nav><div class="pbody" id="pbody">${body}</div>`;
+}
+
+// ---------- MCP: the customer's personal key for AI apps (Claude, Cursor ...); the same as /mcp in the bot ----------
+// The key is shown once (right after it is made, and as a copy in the bot chat); the server keeps only its hash.
+const MC = { loaded: false, loading: null, on: false, has: false, uses: 0, url: '', busy: false, err: '' };
+function mcpLoad() {
+  MC.loading ||= api('/api/mcp').then((d) => { Object.assign(MC, { loaded: true, err: '', on: !!d.on, has: !!d.has, uses: d.uses || 0 }); })
+    .catch((e) => { MC.loaded = true; MC.err = e.message; })
+    .finally(() => { MC.loading = null; if (state.tab === 'profile' && state.ptab === 'ai') render(true); });
+  return MC.loading;
+}
+const mcpCmd = () => `claude mcp add --transport http youtube-plugin ${MC.url || '<URL>'}`;
+function mcpHtml() {
+  if (!MC.loaded) { mcpLoad(); return `<article class="card glass mcp-card"><p class="ref-note">${esc(_t('mcp_loading'))}</p></article>`; }
+  const head = `<div class="ref-h"><h3>🤖 ${esc(_t('mcp_h'))}</h3><span class="tag ref-tag">${esc(_t('mcp_free'))}</span></div><p class="ref-note">${esc(_t('mcp_p'))}</p>`;
+  if (MC.err) return `<article class="card glass mcp-card">${head}<p class="ref-note">${esc(MC.err)}</p></article>`;
+  if (!MC.on) return `<article class="card glass mcp-card">${head}<p class="ref-note">${esc(_t('mcp_off'))}</p></article>`;
+  return `<article class="card glass mcp-card">${head}
+    <div class="mcp-st${MC.has ? ' on' : ''}">${ic('key', 'sm')}<span>${esc(MC.has ? _t('mcp_active', fmt(MC.uses)) : _t('mcp_none'))}</span></div>
+    ${MC.url ? `<div class="mcp-new"><b>${esc(_t('mcp_url_h'))}</b><div class="ref-link"><code>${esc(MC.url)}</code><button data-mcpcopy="url" aria-label="${esc(_t('copy'))}">${ic('copy', 'sm')}</button></div><p class="ref-note">${esc(_t('mcp_once'))}</p></div>`
+      : MC.has ? `<p class="ref-note">${esc(_t('mcp_lost'))}</p>` : ''}
+    <ol class="mcp-steps">
+      <li><b>Claude</b> · ${esc(_t('mcp_s_claude'))}</li>
+      <li><b>Claude Code</b><div class="ref-link"><code>${esc(mcpCmd())}</code>${MC.url ? `<button data-mcpcopy="cmd" aria-label="${esc(_t('copy'))}">${ic('copy', 'sm')}</button>` : ''}</div></li>
+      <li><b>Cursor</b> · ${esc(_t('mcp_s_cursor'))}</li>
+    </ol>
+    <div class="mcp-act"><button class="btn-ink btn-sm btn-block" data-mcpkey${MC.busy ? ' disabled' : ''}>${ic('key', 'sm')}${esc(_t(MC.has ? 'mcp_new' : 'mcp_get'))}</button>
+      ${MC.has ? `<button class="btn-sm btn-block mcp-del" data-mcpdel${MC.busy ? ' disabled' : ''}>${ic('x', 'sm')}${esc(_t('mcp_del'))}</button>` : ''}</div>
+    <p class="ref-note mcp-warn">⚠️ ${esc(_t('mcp_warn'))}</p></article>`;
+}
+// Telegram's own confirm dialog (a plain confirm() outside Telegram)
+const askYes = (msg) => new Promise((r) => { if (tg?.showConfirm) { try { tg.showConfirm(msg, (ok) => r(!!ok)); return; } catch { /* old client */ } } r(window.confirm(msg)); });
+async function mcpKey(del) {
+  if (MC.busy) return;
+  if ((del || MC.has) && !(await askYes(_t(del ? 'mcp_del_q' : 'mcp_new_q')))) return;
+  MC.busy = true; render(true);
+  try {
+    const d = await api(del ? '/api/mcp/delete' : '/api/mcp/key', {});
+    Object.assign(MC, { has: !!d.has, uses: d.uses || 0, url: del ? '' : d.url || '' });
+    track(del ? 'mcp_del' : 'mcp_key');
+    toast(_t(del ? 'mcp_deleted' : d.sent ? 'mcp_ready_sent' : 'mcp_ready'));
+    tg?.HapticFeedback?.notificationOccurred('success');
+  } catch (e) { toast(e.message, true); }
+  finally { MC.busy = false; render(true); }
 }
 
 // ---------- language ----------
@@ -1851,6 +1895,9 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-refch]'))) { refJoinOpen(Number(x.dataset.refch)); return; }
   if (t.closest('[data-refcheck]')) { refJoinCheck(); return; }
   if (t.closest('[data-reflater]')) { try { sessionStorage.setItem('refLater', '1'); } catch {} track('ref_later'); refJoinClose(); return; }
+  if (t.closest('[data-mcpkey]')) { mcpKey(false); return; }
+  if (t.closest('[data-mcpdel]')) { mcpKey(true); return; }
+  if ((x = t.closest('[data-mcpcopy]'))) { const ok = await copyText(x.dataset.mcpcopy === 'cmd' ? mcpCmd() : MC.url); toast(_t(ok ? 'ok_copied' : 'copy_fail'), !ok); return; }
   if ((x = t.closest('[data-ptab]'))) {
     if (x.dataset.ptab === state.ptab) return;
     state.ptab = x.dataset.ptab; track('view', placeNow());

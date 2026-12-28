@@ -7,12 +7,12 @@ import { pipeline } from 'node:stream/promises';
 import { tr, isLang } from './i18n.mjs';
 import { esc, fmt } from './util.mjs';
 import { tagCatalog } from './tts-tags.mjs';
-import { createMcp, id3Tag, MCP_NAME } from './mcp.mjs';
+import { createMcp, id3Tag, MCP_NAME, newMcpKey, mcpKeyHash } from './mcp.mjs';
 
 // what the Mini App may report (anything else is ignored)
 const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
   'lang_gate', 'share', 'ref_copy', 'phone', 'fullscreen', 'faq', 'hist_all', 'dl', 'send_bot', 'id_copy', 'section', 'item_view', 'item_copy',
-  'tts_gen', 'tts_voice', 'tts_play', 'tts_dl', 'tts_tag', 'tts_vlang', 'ref_join', 'ref_join_ok', 'ref_open', 'ref_later', 'gate_show', 'gate_ok', 'gate_open']);
+  'tts_gen', 'tts_voice', 'tts_play', 'tts_dl', 'tts_tag', 'tts_vlang', 'ref_join', 'ref_join_ok', 'ref_open', 'ref_later', 'gate_show', 'gate_ok', 'gate_open', 'mcp_key', 'mcp_del']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -126,6 +126,11 @@ export function createHttp({ db, core, bot, env, root, admin }) {
   };
   setInterval(() => { const now = Date.now(); for (const [k, b] of buckets) if (now - b.t > 120000) buckets.delete(k); }, 60000).unref();
   const mcp = createMcp({ db, core, limited });
+  const mcpBase = () => { const b = core.httpsUrl(); return b ? `${b}/mcp` : ''; };
+  async function mcpState(uid) {
+    const k = await db.mcpKeyInfo(uid);
+    return { on: !!mcpBase() && core.tts.enabled(), has: !!k, uses: k?.uses || 0, created: Number(k?.created) || 0, used: Number(k?.used) || 0, base: mcpBase() };
+  }
 
   function authUser(req) {
     const h = req.headers['x-tg-init'];
@@ -267,6 +272,8 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       return jsonZ(req, res, 200, { ...state, sig });
     }
     if (route === 'GET /api/tts/progress') return json(res, 200, { progress: core.tts.progressOf(user.id) });   // polled while generating
+    // MCP key for AI apps (src/mcp.mjs), the same as /mcp in the bot: the key itself is shown once, only its hash is kept
+    if (route === 'GET /api/mcp') return json(res, 200, await mcpState(user.id));
     if (route === 'GET /api/tts') {
       const tts = core.tts; const c = tts.config();
       // a logo uploaded in the admin panel is served by this very server: hand it out as a same-origin path, so a PUBLIC_URL that differs from
@@ -284,6 +291,18 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     }
     if (req.method !== 'POST') return json(res, 404, { error: 'not found' });
     const body = await readJson(req, url.pathname === '/api/tts' ? 8 * 1048576 : 65536);   // a long text to voice (no length limit by the admin's choice)
+
+    if (url.pathname === '/api/mcp/key' || url.pathname === '/api/mcp/delete') {
+      const base = mcpBase();
+      if (!base || !core.tts.enabled()) return json(res, 409, { error: t.mcp_off });
+      if (limited(`mcpk${user.id}`, 10, 60000)) return json(res, 429, { error: t.e_many });
+      if (url.pathname === '/api/mcp/delete') { await db.mcpKeyDel(user.id); return json(res, 200, await mcpState(user.id)); }
+      const k = newMcpKey(); await db.mcpKeySet(user.id, mcpKeyHash(k));
+      const link = `${base}/${k}`;
+      // a copy in the bot chat, so the key is not lost when the app is closed
+      const sent = !!(await core.tgSafe('sendMessage', { chat_id: user.id, text: t.mcp_key(link), parse_mode: 'HTML', link_preview_options: { is_disabled: true } }).catch(() => null));
+      return json(res, 200, { ...(await mcpState(user.id)), url: link, sent });
+    }
 
     if (url.pathname === '/api/tts') {
       // a generation costs a Fish Audio call: a few per minute is plenty for a person (the per-customer lock in tts.generate stops double taps)

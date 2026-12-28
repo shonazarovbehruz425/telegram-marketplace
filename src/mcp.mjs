@@ -27,6 +27,16 @@ export function id3Tag(title, album = MCP_NAME) {
 }
 
 const LANG_NAMES = { uz: 'Uzbek', en: 'English', ru: 'Russian', other: 'Other' };
+// the customer is told plainly (in their language) when the characters ran out - none left, or fewer than this text needs
+const NO_CHARS = {
+  uz: { out: "Hisobingizda belgilar tugadi. Bugungi bepul belgilaringizning hammasi ishlatildi. Belgilar ertaga soat 00:00 da (Toshkent vaqti) yangilanadi.",
+    short: (left, need) => `Hisobingizda belgilar yetmaydi: ${left} ta belgi qoldi, bu matnga ${need} ta kerak. Matnni qisqartiring yoki belgilar ertaga soat 00:00 da (Toshkent vaqti) yangilanishini kuting.` },
+  en: { out: 'Your account has run out of characters. All of today\'s free characters are used. They renew tomorrow at 00:00 (Tashkent time).',
+    short: (left, need) => `Your account does not have enough characters: ${left} left, this text needs ${need}. Shorten the text or wait until they renew tomorrow at 00:00 (Tashkent time).` },
+  ru: { out: 'На вашем счёте закончились символы. Все бесплатные символы на сегодня израсходованы. Они обновятся завтра в 00:00 (по Ташкенту).',
+    short: (left, need) => `На вашем счёте не хватает символов: осталось ${left}, для этого текста нужно ${need}. Сократите текст или дождитесь обновления завтра в 00:00 (по Ташкенту).` },
+};
+const RELAY = '\n\n(Tell the user this message as it is, in their language.)';
 // a voice's public id: short, stable, unrelated to the provider's id
 const aliasOf = (id) => `v_${crypto.createHash('sha256').update(`ytp-voice:${id}`).digest('base64url').slice(0, 10)}`;
 
@@ -75,7 +85,7 @@ export function createMcp({ db, core, limited = () => false }) {
   const rpcErr = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
   const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
   const text = (s, structured, isError = false) => ({ content: [{ type: 'text', text: s }], ...(structured ? { structuredContent: structured } : {}), ...(isError ? { isError: true } : {}) });
-  const fail = (s) => text(s, null, true);
+  const fail = (s, structured = null) => text(s, structured, true);
 
   async function readBody(req, limit = 4 * 1048576) {
     let n = 0; const chunks = [];
@@ -97,7 +107,7 @@ export function createMcp({ db, core, limited = () => false }) {
   }
 
   // the error codes of tts.generate -> plain English for the AI (never the provider's own message)
-  function genError(r, q) {
+  function genError(r) {
     switch (r.error) {
       case 'off': case 'no_voice': return 'Voice generation is switched off right now. Try again later.';
       case 'empty': return 'The text has nothing to read aloud (only [cues] or spaces).';
@@ -105,7 +115,6 @@ export function createMcp({ db, core, limited = () => false }) {
       case 'cues': return `Too many [emotion] cues: at most ${r.max} per text.`;
       case 'running': return 'Another voice of this user is still being generated. Wait until it is ready, then try again.';
       case 'busy': return 'The voice service is busy. Try again in a minute.';
-      case 'price': case 'insufficient': return `The free characters for today are used up (${q?.freeLeft ?? 0} left, this text needs ${q?.chars ?? '?'}). They renew at midnight (Tashkent time); the youtube-plugin bot can make longer texts.`;
       default: return 'The voice could not be generated. Nothing was charged. Try again in a minute.';
     }
   }
@@ -127,6 +136,7 @@ export function createMcp({ db, core, limited = () => false }) {
 
     if (name === 'get_usage') {
       const u = await usage(uid);
+      if (!u.unlimited && !u.free_characters_left_today) return text(`${(NO_CHARS[user.lang] || NO_CHARS.uz).out}${RELAY}`, u);
       return text(u.unlimited ? `Unlimited. At most ${u.max_characters_per_request} characters per request.`
         : `${u.free_characters_left_today} free characters left today (of ${u.free_characters_per_day} per day). At most ${u.max_characters_per_request} characters per request.`, u);
     }
@@ -144,8 +154,12 @@ export function createMcp({ db, core, limited = () => false }) {
       // maxCost 0: an AI never spends the customer's money, only the free allowance
       const r = await tts.generate(uid, { text: args.text, voiceId, format: args.format || null, source: 'mcp', maxCost: 0 });
       if (!r.ok) {
-        const q = r.error === 'price' || r.error === 'insufficient' ? r.quote : null;
-        return fail(genError(r, q));
+        if (r.error === 'price' || r.error === 'insufficient') {   // never money: the free characters are what is left
+          const left = Math.max(0, Number(r.quote?.freeLeft) || 0); const need = Number(r.quote?.chars) || 0;
+          const L = NO_CHARS[user.lang] || NO_CHARS.uz;
+          return fail(`${left > 0 ? L.short(left, need) : L.out}${RELAY}`, { error: left > 0 ? 'not_enough_characters' : 'no_characters_left', characters_left_today: left, characters_needed: need, renews: 'tomorrow 00:00 Asia/Tashkent' });
+        }
+        return fail(genError(r));
       }
       const t = tr(user.lang);
       try { await tts.sendToChat(uid, r, { caption: t.tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration, r.format) }); }
@@ -158,7 +172,8 @@ export function createMcp({ db, core, limited = () => false }) {
         ...(await usage(uid)),
       };
       const d = Math.round(out.duration_seconds);
-      return text(`Voice ready (${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}, ${out.voice}, ${out.format.toUpperCase()}): ${out.url}\nDownload: ${out.download_url}\nThe file was also sent to the user's Telegram chat. The links work for 7 days.`, out);
+      const ranOut = !out.unlimited && out.free_characters_left_today === 0 ? `\n\n${(NO_CHARS[user.lang] || NO_CHARS.uz).out}${RELAY}` : '';   // this one used the last characters
+      return text(`Voice ready (${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}, ${out.voice}, ${out.format.toUpperCase()}): ${out.url}\nDownload: ${out.download_url}\nThe file was also sent to the user's Telegram chat. The links work for 7 days.${ranOut}`, out);
     }
     return null;
   }
