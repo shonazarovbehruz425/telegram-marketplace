@@ -57,11 +57,11 @@ async function boot(env) {
     const type = r.headers.get('content-type') || '';
     return { status: r.status, type, headers: r.headers, body: type.startsWith('application/json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   };
-  return { db, core, server, url, cookie, A };
+  return { db, core, server, url, cookie, A, conn };
 }
 
 const ENV = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', PUBLIC_URL: 'https://shop.example.test', FISH_API_KEY: 'fish-test-key' };
-const { db, core, server, url, cookie, A } = await boot(ENV);
+const { db, core, server, url, cookie, A, conn } = await boot(ENV);
 
 // ---------- auth + CSRF ----------
 {
@@ -270,7 +270,14 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
   assert.equal(first.status, 'ok'); assert.equal(first.text, 'Salom dunyo'); assert.equal(Number(first.user_id), U); assert.equal(first.first_name, 'Dilnoza'); assert.equal(first.voice_name, 'Anna', 'no saved choice -> the owner\'s default voice language (English) when one exists, not the "Asosiy" Uzbek voice');
   assert.equal((await db.getTtsPrefs(U))?.tts_vlang ?? null, null, 'generating does not save a language for the customer');
   assert.equal(typeof Number(first.created_at), 'number'); assert.ok(Number(first.created_at) > 1.7e9, 'epoch seconds');
-  ok('stats: generations / failures / characters / bytes / users + recent jobs with customer, text, voice, status, time');
+  // generation time: done - created in whole seconds (a running job: seconds so far)
+  assert.ok(Number.isInteger(first.took) && first.took >= 0 && first.took < 60, `took ${first.took}`); assert.ok(Number.isInteger(last.took));
+  await conn.query(`UPDATE tts_jobs SET created_at = done_at - interval '134 seconds' WHERE id = $1`, [first.id]);
+  assert.equal((await A('/tts?days=1')).body.stats.recent.find((x) => x.id === first.id).took, 134);
+  const ajs = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.match(ajs, /<th class="num">Davomiylik<\/th>/); assert.match(ajs, /\$\{ttTook\(r\)\}/);
+  assert.ok(ajs.includes('const ttSecs = (n) =>'));
+  ok('stats: generations / failures / characters / bytes / users + recent jobs with customer, text, voice, status, time, generation seconds');
 }
 
 // ---------- no FISH_API_KEY on the server ----------

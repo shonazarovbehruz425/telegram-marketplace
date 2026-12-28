@@ -1433,7 +1433,10 @@ export async function createDb(conn, opts = {}) {
         COALESCE(sum(cost_uzs) FILTER (WHERE status = 'ok'), 0) AS revenue, count(DISTINCT user_id) FILTER (WHERE status = 'ok') AS users
         FROM tts_jobs WHERE created_at >= $1`, [since]))[0];
       const recent = await query(`SELECT j.id, j.user_id, u.first_name, u.username, j.source, left(j.text, 120) AS text, j.chars, j.cost_uzs, j.voice_name, j.status, j.error,
-        extract(epoch from j.created_at)::bigint AS created_at FROM tts_jobs j LEFT JOIN users u ON u.telegram_id = j.user_id ORDER BY j.id DESC LIMIT 25`);
+        extract(epoch from j.created_at)::bigint AS created_at, j.duration,
+        -- how long the generation took (request -> file ready / failed); still running: seconds so far
+        round(extract(epoch from (COALESCE(j.done_at, now()) - j.created_at)))::int AS took
+        FROM tts_jobs j LEFT JOIN users u ON u.telegram_id = j.user_id ORDER BY j.id DESC LIMIT 25`);
       return { days, ok: Number(r.ok), failed: Number(r.failed), chars: Number(r.chars), bytes: Number(r.bytes), revenue: Number(r.revenue), users: Number(r.users), recent };
     },
     // ---- automatic broadcasts (src/schedule.mjs decides the times; src/admin.mjs sends) ----

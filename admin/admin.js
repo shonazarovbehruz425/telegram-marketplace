@@ -1726,6 +1726,14 @@ const TT_MODEL = {
 const ttModelLock = (c) => (c.modelEnv ? `<p class="tt-hint" style="color:var(--warn)">🔒 Model Render → Environment → <b>FISH_MODEL</b> = <code>${esc(c.modelEnv)}</code> orqali tanlangan. O'zgartirish uchun Render'da qiymatni o'zgartiring (yoki o'chirib, shu yerdan tanlang).</p>` : '')
   + (c.modelEnvBad ? `<p class="tt-hint" style="color:var(--bad)">⚠️ Render'dagi <b>FISH_MODEL</b> = <code>${esc(c.modelEnvBad)}</code> noto'g'ri, e'tiborsiz qoldirildi. To'g'ri qiymatlar: ${Object.keys(TT_MODEL).map((k) => `<code>${esc(k)}</code>`).join(', ')}.</p>` : '');
 const TT_SRC = { bot: ['Bot', 'info'], app: ['Mini App', 'acc'], admin: ['Admin', ''] };
+// generation time: "38 s" / "2 daq 14 s"; green under 30 s, amber under 2 min, red above; still running = seconds so far
+const ttSecs = (n) => { n = Math.max(0, Math.round(Number(n) || 0)); return n < 60 ? `${n} s` : `${Math.floor(n / 60)} daq${n % 60 ? ` ${n % 60} s` : ''}`; };
+const ttTook = (r) => {
+  if (r.took === null || r.took === undefined) return '<span class="dim">—</span>';
+  const n = Number(r.took); const tone = r.status === 'pending' ? 'warn' : n < 30 ? 'ok' : n < 120 ? 'warn' : 'bad';
+  const audio = Number(r.duration) ? `Ovoz uzunligi: ${ttSecs(r.duration)}` : '';
+  return `<span class="${tone}" title="${esc(r.status === 'pending' ? 'Hali tugamagan - hozirgacha o\'tgan vaqt' : `Generatsiya ${ttSecs(n)} davom etdi${audio ? ` · ${audio}` : ''}`)}">${r.status === 'pending' ? '⏳ ' : ''}${ttSecs(n)}</span>`;
+};
 const ttFirst = (s) => (clean(s).match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
 const ttHue = (s) => [...String(s)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
 // an uploaded logo lives on this server: shown by its path, so a PUBLIC_URL that points elsewhere cannot hide it here either
@@ -1819,12 +1827,13 @@ async function ttsPage(el, data) {
       <p class="muted" style="font-size:12px;margin:10px 0 0">Tartib = mijozga ko'rinish tartibi. Nomi va tili mijozga ko'rinadi.</p>
     </div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>So'nggi ovozlar</h3><span class="muted" style="font-size:12px">oxirgi 25 ta</span></div>
-      ${s.recent.length ? `<div class="tbl"><div class="tbl-scroll"><table class="tt-tbl"><thead><tr><th>Mijoz</th><th>Matn</th><th class="num">Belgi</th><th class="num">Narx</th><th>Ovoz</th><th>Holat</th><th>Vaqt</th></tr></thead><tbody>
+      ${s.recent.length ? `<div class="tbl"><div class="tbl-scroll"><table class="tt-tbl"><thead><tr><th>Mijoz</th><th>Matn</th><th class="num">Belgi</th><th class="num">Narx</th><th>Ovoz</th><th>Holat</th><th class="num">Davomiylik</th><th>Vaqt</th></tr></thead><tbody>
         ${s.recent.map((r) => { const src = TT_SRC[r.source] || [r.source || '-', '']; return `<tr><td><a href="#" data-open-user="${Number(r.user_id)}" class="tt-who">${who(r)}</a></td>
           <td class="tt-txt" title="${esc(r.text)}">${esc(r.text)}</td><td class="num tnum">${fmt(r.chars)}</td>
           <td class="num tnum">${Number(r.cost_uzs) ? `${fmt(r.cost_uzs)} so'm` : '<span class="ok">bepul</span>'}</td>
           <td>${esc(r.voice_name || '-')} <span class="tag ${src[1]}">${esc(src[0])}</span></td>
           <td><button type="button" class="tag-btn" data-ttjob="${Number(r.id)}" title="Batafsil">${r.status === 'ok' ? '<span class="tag ok">tayyor</span>' : r.status === 'failed' ? `<span class="tag bad">xato ${ic('alert')}</span>` : '<span class="tag warn">jarayonda</span>'}</button></td>
+          <td class="num tnum">${ttTook(r)}</td>
           <td class="muted" title="${esc(dt(r.created_at))}">${ago(r.created_at)}</td></tr>`; }).join('')}
       </tbody></table></div></div>` : emptyState("Hali ovoz yaratilmagan", "Mijozlar matn yuborganda shu yerda ko'rinadi")}
     </div>`;
