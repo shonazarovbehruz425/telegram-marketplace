@@ -1832,7 +1832,7 @@ async function ttsPage(el, data) {
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>So'nggi ovozlar</h3><span class="muted" style="font-size:12px">oxirgi 25 ta</span></div>
       ${s.recent.length ? `<div class="tbl"><div class="tbl-scroll"><table class="tt-tbl"><thead><tr><th>Mijoz</th><th>Matn</th><th class="num">Belgi</th><th class="num">Narx</th><th>Ovoz</th><th>Holat</th><th class="num">Davomiylik</th><th>Vaqt</th></tr></thead><tbody>
         ${s.recent.map((r) => { const src = TT_SRC[r.source] || [r.source || '-', '']; return `<tr><td><a href="#" data-open-user="${Number(r.user_id)}" class="tt-who">${who(r)}</a></td>
-          <td class="tt-txt" title="${esc(r.text)}">${esc(r.text)}</td><td class="num tnum">${fmt(r.chars)}</td>
+          <td class="tt-txt" tabindex="0" title="Bosing - to'liq matn ochilib turadi (skrinshot uchun), yana bosing - yopiladi">${esc(r.text)}</td><td class="num tnum">${fmt(r.chars)}</td>
           <td class="num tnum">${Number(r.cost_uzs) ? `${fmt(r.cost_uzs)} so'm` : '<span class="ok">bepul</span>'}</td>
           <td>${esc(r.voice_name || '-')} <span class="tag ${src[1]}">${esc(src[0])}</span></td>
           <td><button type="button" class="tag-btn" data-ttjob="${Number(r.id)}" title="Batafsil">${r.status === 'ok' ? '<span class="tag ok">tayyor</span>' : r.status === 'failed' ? `<span class="tag bad">xato ${ic('alert')}</span>` : '<span class="tag warn">jarayonda</span>'}</button></td>
@@ -1840,6 +1840,12 @@ async function ttsPage(el, data) {
           <td class="muted" title="${esc(dt(r.created_at))}">${ago(r.created_at)}</td></tr>`; }).join('')}
       </tbody></table></div></div>` : emptyState("Hali ovoz yaratilmagan", "Mijozlar matn yuborganda shu yerda ko'rinadi")}
     </div>`;
+  // a click pins the whole text open (hover alone disappears when a screenshot is taken); a second click closes it
+  el.querySelectorAll('.tt-txt').forEach((c) => {
+    const flip = () => c.classList.toggle('open');
+    c.addEventListener('click', () => { if (!getSelection()?.toString()) flip(); });   // selecting text to copy does not close it
+    c.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flip(); } });
+  });
   el.querySelectorAll('[data-ttjob]').forEach((b) => b.addEventListener('click', () => ttJobDialog(Number(b.dataset.ttjob)).catch((e2) => toast(e2.message, true))));
   const redraw = (x) => ttsPage(el, x);
   const save = async (voices, msg) => { const r = await act(() => api(`/tts/voices?days=${ttsSt.days}`, { voices }), msg); redraw(r || d); return r; };

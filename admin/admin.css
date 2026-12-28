@@ -830,7 +830,9 @@ select.btn{width:auto}
 .tt-del:hover{color:var(--bad);border-color:var(--bad)}
 .tt-play .st{display:none}.tt-play.playing{color:#fff;background:var(--acc);border-color:transparent}.tt-play.playing .ic{display:none}.tt-play.playing .st{display:block}
 .tt-play.busy .ic{animation:rfspin .9s linear infinite;opacity:.6}
-.tt-tbl .tt-txt{max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tt-tbl .tt-txt{max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.tt-tbl .tt-txt:hover{color:var(--acc)}
+.tt-tbl .tt-txt.open{min-width:320px;max-width:520px;white-space:pre-wrap;word-break:break-word;overflow:visible;color:inherit;cursor:text;line-height:1.45;padding-top:10px;padding-bottom:10px}
 .tt-who{color:inherit;text-decoration:none}
 .dlg-card:has(.tt-dlg){max-width:760px}
 .tt-tabs{margin-bottom:12px}
