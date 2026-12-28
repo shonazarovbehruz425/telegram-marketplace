@@ -636,6 +636,7 @@ async function ttJobDialog(id) {
       ${row('Narx', j.cost ? `${fmt(j.cost)} so'm${failed ? ' <span class="ok">· qaytarilgan</span>' : ''}` : '<span class="ok">bepul</span>')}
       ${row('Boshlandi', esc(dt(j.created)))}
       ${row(failed ? 'Xato vaqti' : 'Tugadi', j.done ? `${esc(dt(j.done))}${secs ? ` <span class="muted">(${secs >= 60 ? `${Math.floor(secs / 60)} daq ${secs % 60} s` : `${secs} s`})</span>` : ''}` : '-')}
+      ${j.status === 'ok' && j.pieces ? row('Tezlik', `${fmt(j.pieces)} bo'lak · navbatda ${((j.waitMs || 0) / 1000).toFixed(1)} s · eng sekin so'rov ${((j.slowMs || 0) / 1000).toFixed(1)} s${j.n429 ? ` · <span class="warn">429 × ${fmt(j.n429)}</span>` : ''}`) : ''}
       ${j.status === 'ok' && j.duration ? row('Ovoz uzunligi', `${Math.floor(j.duration / 60)}:${String(Math.round(j.duration % 60)).padStart(2, '0')}`) : ''}
     </div>
     <div class="tj-text"><span class="muted">Matn (${fmt(j.chars)} belgi):</span><div>${esc(j.text)}</div></div>
@@ -1728,6 +1729,44 @@ const ttModelLock = (c) => (c.modelEnv ? `<p class="tt-hint" style="color:var(--
   + (c.modelEnvBad ? `<p class="tt-hint" style="color:var(--bad)">⚠️ Render'dagi <b>FISH_MODEL</b> = <code>${esc(c.modelEnvBad)}</code> noto'g'ri, e'tiborsiz qoldirildi. To'g'ri qiymatlar: ${Object.keys(TT_MODEL).map((k) => `<code>${esc(k)}</code>`).join(', ')}.</p>` : '');
 const TT_SRC = { bot: ['Bot', 'info'], app: ['Mini App', 'acc'], admin: ['Admin', ''], mcp: ['MCP · AI', 'warn'] };
 // generation time: "38 s" / "2 daq 14 s"; green under 30 s, amber under 2 min, red above; still running = seconds so far
+// ---------- ⚡ Tezlik: how long voices take, where the time goes, and every Fish key's state ----------
+const ttS1 = (v) => (v === null || v === undefined ? '—' : v < 60 ? `${Number(v).toFixed(v < 10 ? 1 : 0)} s` : ttSecs(v));
+function ttSpeedCard(d) {
+  const sp = d.speed; if (!sp || !d.keySet) return '';
+  const r = sp.report; const lv = sp.live;
+  const tone = (v) => (v === null ? '' : v < 30 ? 'ok' : v < 120 ? 'warn' : 'bad');
+  const tile = (v, label, title, cls = tone(v)) => `<div class="${cls}" title="${esc(title)}"><b class="tnum">${v === null ? '—' : typeof v === 'number' ? ttS1(v) : v}</b><span>${label}</span></div>`;
+  const by = [['s', '≤ 300 belgi'], ['m', '301 – 1 000'], ['l', '1 000+']].map(([k, l]) => `<span class="tt-sp-by"><b>${l}</b>${r.by[k].n ? `${ttS1(r.by[k].avg)} <small class="muted">· ${fmt(r.by[k].n)} ta</small>` : '<small class="muted">yo\'q</small>'}</span>`).join('');
+  // what the numbers say, in plain words (the biggest cause first)
+  const tips = [];
+  if (r.n429 > 0) tips.push(`Fish ${fmt(r.n429)} marta «bir vaqtda juda ko'p» dedi: akkauntlar limiti to'lgan. Yana alohida Fish akkaunti kaliti qo'shing (FISH_API_KEY_${lv.keys.length + 1}).`);
+  if (r.wait !== null && r.wait >= 5) tips.push(`So'rovlar o'rtacha ${ttS1(r.wait)} navbatda kutdi: slotlar yetmayapti - akkaunt qo'shing yoki Fish tarifini oshiring.`);
+  if (r.by.s.n && r.by.s.avg !== null && r.by.s.avg >= 20) tips.push(`Qisqa matn ham ${ttS1(r.by.s.avg)} oladi: bu Fish bepul modelining har so'rovdagi kutishi. Faqat pullik s3-pro model kamaytiradi.`);
+  if (lv.keys.some((k) => k.off)) tips.push("Ba'zi kalit xato bergani uchun 30 daqiqaga to'xtatilgan (jadvalda qizil) - kalit yoki akkaunt balansini tekshiring.");
+  if (!tips.length && r.n) tips.push("Hammasi joyida: navbat yo'q, limit to'lmagan.");
+  const keyRow = (k) => {
+    const st = k.off ? `<span class="tag bad" title="${esc(k.lastErr || '')}">to'xtatilgan · ${esc(new Date(k.off * 1000).toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit', hour12: false }))} gacha</span>`
+      : k.squeezed ? '<span class="tag warn" title="Fish «juda ko\'p» dedi - 30 soniya kamroq yuboriladi">sekinlatilgan</span>'
+      : k.running ? `<span class="tag acc">ishlayapti · ${k.running}</span>` : '<span class="tag ok">tayyor</span>';
+    return `<tr><td><code>${esc(k.name)}</code></td><td>${k.accountKnown ? `Akkaunt ${k.account}` : '<span class="muted" title="Fish hali javob bermadi">aniqlanmoqda</span>'}</td>
+      <td class="num tnum">${k.teamRunning} / ${k.cap}</td><td class="num tnum">${fmt(k.reqs)}</td><td class="num tnum">${k.avgMs === null ? '—' : ttS1(k.avgMs / 1000)}</td>
+      <td class="num tnum ${k.n429 ? 'warn' : ''}">${fmt(k.n429)}</td><td class="num tnum ${k.fails ? 'bad' : ''}" title="${esc(k.lastErr || '')}">${fmt(k.fails)}</td><td>${st}${k.voicesOff ? ` <span class="muted" title="Bu akkaunt ba'zi shaxsiy ovozlardan foydalana olmaydi - ular asosiy kalitga boradi">${k.voicesOff} ovoz</span>` : ''}</td></tr>`;
+  };
+  return `<div class="card tt-speed" style="margin-top:16px"><div class="card-h"><h3>⚡ Tezlik</h3><span class="muted" style="font-size:12px">${r.days === 1 ? '24 soat' : `${r.days} kun`} · ${fmt(r.n)} ta ovoz${r.failed ? ` · ${fmt(r.failed)} xato` : ''}</span></div>
+    <div class="ck-stats tt-stats">
+      ${tile(r.avg, "o'rtacha", "So'rovdan fayl tayyor bo'lguncha (Telegram'ga yuborish kirmaydi)")}
+      ${tile(r.p50, 'yarmi shundan tez', 'Mediana: ovozlarning yarmi shundan tezroq tayyor bo\'ldi')}
+      ${tile(r.p90, '90% shundan tez', 'Eng sekin 10% dan tashqari hammasi shundan tez')}
+      ${tile(r.wait, 'navbatda kutish', "Bo'sh Fish sloti kutilgan o'rtacha vaqt (0 ga yaqin bo'lishi kerak)", r.wait === null ? '' : r.wait < 2 ? 'ok' : r.wait < 10 ? 'warn' : 'bad')}
+      ${tile(r.n429 === null ? null : fmt(r.n429), '«juda ko\'p» (429)', "Fish akkaunt limiti to'lgani uchun qaytargan so'rovlar (kutib qayta yuborilgan)", r.n429 ? 'warn' : 'ok')}
+    </div>
+    <div class="tt-sp-row">${by}</div>
+    <div class="dm-note" style="margin:10px 0">${ic('spark')}<span>${tips.map(esc).join('<br>')}</span></div>
+    <div class="tt-sp-live"><b>Hozir</b><span>${fmt(lv.running)} ta so'rov ishlayapti · ${fmt(lv.queued)} ta navbatda · ${lv.accounts ? `${lv.accounts} ta akkaunt` : 'akkauntlar aniqlanmoqda'} · ${fmt(lv.slots)} parallel · ${esc(lv.latency)}</span></div>
+    <div class="tbl"><div class="tbl-scroll"><table><thead><tr><th>Kalit</th><th>Akkaunt</th><th class="num" title="Akkauntda hozir ishlayotgan / limit">Band</th><th class="num">So'rovlar</th><th class="num" title="Bitta Fish so'rovining o'rtacha vaqti">O'rtacha</th><th class="num">429</th><th class="num">Xato</th><th>Holat</th></tr></thead>
+      <tbody>${lv.keys.map(keyRow).join('')}</tbody></table></div></div>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Kalitlar jadvali server oxirgi marta ishga tushgandan beri (${esc(dt(lv.since))}) hisoblanadi. Yangi kalit: Render → Environment → FISH_API_KEY_${lv.keys.length + 1} = boshqa Fish akkauntining kaliti.</p></div>`;
+}
 const ttSecs = (n) => { n = Math.max(0, Math.round(Number(n) || 0)); return n < 60 ? `${n} s` : `${Math.floor(n / 60)} daq${n % 60 ? ` ${n % 60} s` : ''}`; };
 const ttTook = (r) => {
   if (r.took === null || r.took === undefined) return '<span class="dim">—</span>';
@@ -1801,6 +1840,7 @@ async function ttsPage(el, data) {
         <div class="${s.failed ? 'bad' : ''}"><b class="tnum">${fmt(s.failed)}</b><span>xato (pul qaytgan)</span></div>
       </div>
     </div>
+    ${ttSpeedCard(d)}
     <div class="two tt-two">
     <form class="card" id="ttForm" novalidate><div class="card-h"><h3>Model va narxlar</h3><span class="muted" style="font-size:12px">Fish: s3-pro $15 / 1 mln bayt</span></div>
       <label class="field" style="margin-top:0"><span>Fish Audio modeli</span><select name="model"${c.modelEnv ? ' disabled' : ''}>${Object.entries(TT_MODEL).map(([k, [l]]) => `<option value="${k}"${c.model === k ? ' selected' : ''}>${esc(l)} - ${k}</option>`).join('')}</select></label>

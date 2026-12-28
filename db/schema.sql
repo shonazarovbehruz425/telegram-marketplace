@@ -345,6 +345,11 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_speed REAL NOT NULL DEFAULT 1;   
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_format TEXT;                     -- 'mp3' (default) | 'wav': the file the customer gets
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_vlang TEXT;                      -- voice language shown: uz | en | ru | other (default en)
 ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3';
+-- speed report (admin -> Ovoz -> Tezlik): pieces, waited for a free Fish slot (ms), the slowest Fish request (ms), "too many at once" answers
+ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS pieces INTEGER;
+ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS wait_ms INTEGER;
+ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS slow_ms INTEGER;
+ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS n429 INTEGER;
 -- MCP (src/mcp.mjs): voices made from AI apps have source 'mcp' (older databases get the wider check here)
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'tts_jobs'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%mcp%') THEN

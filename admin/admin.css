@@ -901,6 +901,11 @@ select.btn{width:auto}
 .tt-logo{display:flex;align-items:center;gap:10px;margin-top:8px;padding:6px 8px;border:1px solid var(--line);border-radius:11px;background:var(--elev);cursor:pointer;font-size:13px}.tt-logo:hover{border-color:var(--line2)}.tt-logo>span:nth-of-type(2){flex:1}.tt-logo em{font-size:11.5px}
 .tt-logo-pv{position:relative;width:38px;height:38px;border-radius:10px;overflow:hidden;display:grid;place-items:center;flex:none;border:1px dashed var(--line2);font-size:17px}.tt-logo-pv.on{border-style:solid}.tt-logo-pv img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 /* customers: activity filter */
+.tt-sp-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.tt-sp-by{display:inline-flex;align-items:baseline;gap:6px;padding:6px 10px;border:1px solid var(--line2);border-radius:999px;background:var(--elev);font-size:13px}
+.tt-sp-by b{font-weight:600;color:var(--mut)}
+.tt-sp-live{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin:0 0 10px;font-size:13px}
+.tt-speed .tt-stats>div.ok b,.tt-speed td.ok{color:var(--ok)}.tt-speed .tt-stats>div.warn b,.tt-speed td.warn{color:var(--warn)}.tt-speed .tt-stats>div.bad b,.tt-speed td.bad{color:var(--bad)}
 .u-acts{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
 .u-act{display:inline-flex;align-items:center;gap:7px;padding:7px 12px;border-radius:999px;border:1px solid var(--line2);background:var(--elev);color:inherit;font:inherit;font-size:13px;cursor:pointer;transition:background .15s,border-color .15s}
 .u-act:hover{border-color:var(--acc)}

@@ -439,7 +439,18 @@ ok('several Fish keys: pieces spread over FISH_API_KEY / _2.. / FISH_API_KEYS, p
   cap429 = 2; n429 = 0; limitT2 = null; pieces = t5.piecesOf(long);
   const bal = Number((await db.getUser(UT)).balance_uzs);
   r = await t5.generate(UT, { text: long, format: 'mp3' }); t5.clearProgress(UT);
-  assert.equal(r.ok, true, '429 is waited out, not a failure'); assert.ok(n429 > 0, 'the fake did refuse'); assert.ok(Number((await db.getUser(UT)).balance_uzs) < bal, 'charged normally');
+  assert.equal(r.ok, true, '429 is waited out, not a failure'); assert.ok(n429 > 0, 'the fake did refuse');
+  // the speed report: the job keeps its pieces / wait / slowest request / 429s; every key has live counters, by its Render name
+  const jr = (await conn.query('SELECT pieces, wait_ms, slow_ms, n429 FROM tts_jobs WHERE id = $1', [r.job.id]))[0];
+  assert.equal(jr.pieces, pieces.length); assert.equal(jr.n429, n429, '429s of this job'); assert.ok(jr.slow_ms >= 30 && jr.wait_ms >= 0);
+  const si = t5.speedInfo();
+  assert.deepEqual(si.keys.map((k) => k.name), ['FISH_API_KEY', 'FISH_API_KEY_2', 'FISH_API_KEY_3']);
+  assert.deepEqual(si.keys.map((k) => k.account), [1, 1, 2], 'accounts numbered, keys of one account together'); assert.ok(si.keys.every((k) => k.accountKnown));
+  assert.ok(si.keys.reduce((a, k) => a + k.n429, 0) === n429 && si.keys.reduce((a, k) => a + k.ok, 0) > 0 && si.keys.every((k) => k.avgMs === null || k.avgMs >= 30));
+  assert.equal(si.accounts, 2); assert.equal(si.running, 0); assert.equal(si.queued, 0);
+  assert.ok(!JSON.stringify(si).includes('fish-k2') && !JSON.stringify(si).includes('fish-test-key'), 'never the keys themselves');
+  const sp = await db.ttsSpeed(1);
+  assert.ok(sp.n > 0 && sp.avg >= 0 && sp.p50 !== null && sp.p90 >= sp.p50 && sp.n429 >= n429 && sp.by.l.n + sp.by.m.n + sp.by.s.n === sp.n, JSON.stringify(sp)); assert.ok(Number((await db.getUser(UT)).balance_uzs) < bal, 'charged normally');
   assert.deepEqual([...r.audio].filter((_, k) => k % 1000 === 0), pieces.map((_, k) => k + 1));
   cap429 = null;
   // keys without /apikey/self (old fake): every key its own account, as before
@@ -447,7 +458,7 @@ ok('several Fish keys: pieces spread over FISH_API_KEY / _2.. / FISH_API_KEYS, p
   await t6.teamsReady(); assert.equal(t6.config().accounts, null); assert.equal(t6.config().slots, 10);
   await db.setSetting('tts_max', '1500');
 }
-ok('Fish limit per account: keys grouped by /apikey/self team_id (5 slots per account), ratelimit-limit-concurrency learned, 429 waited out');
+ok('Fish limit per account: keys grouped by /apikey/self team_id (5 slots per account), ratelimit-limit-concurrency learned, 429 waited out; speed report per job + per key (names only)');
 
 // CORE_TESTS_END
 

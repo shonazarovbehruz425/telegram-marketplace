@@ -564,7 +564,8 @@ export function createAdmin({ db, core, tg, env, root }) {
     const d = [1, 7, 30].includes(Number(days)) ? Number(days) : 7;
     await core.tts.teamsReady?.();   // which Fish accounts the keys belong to (cached 6 h): the header shows accounts / parallel slots
     const config = core.tts.config();
-    return { config, keySet: config.keySet, enabled: core.tts.enabled(), speeds: core.tts.SPEEDS, maxVoices: TTS_MAX_VOICES, stats: await db.ttsStats(d) };
+    return { config, keySet: config.keySet, enabled: core.tts.enabled(), speeds: core.tts.SPEEDS, maxVoices: TTS_MAX_VOICES,
+      speed: { live: core.tts.speedInfo(), report: await db.ttsSpeed(d) }, stats: await db.ttsStats(d) };
   }
   // the voice list as the admin arranged it -> { voices } | { error, field }; order is kept (the first ones are shown first to customers)
   function checkVoices(list) {
@@ -1042,7 +1043,8 @@ export function createAdmin({ db, core, tg, env, root }) {
       if (!j) return json(res, 404, { error: 'Topilmadi' });
       return json(res, 200, { job: { id: j.id, userId: j.user_id, name: [j.first_name, j.last_name].filter(Boolean).join(' '), username: j.username || '', source: j.source, text: j.text,
         chars: j.chars, freeChars: j.free_chars, cost: Number(j.cost_uzs) || 0, voice: j.voice_name, voiceId: j.voice_id, speed: Number(j.speed) || 1, model: j.model, format: j.format,
-        status: j.status, error: j.error || '', duration: Number(j.duration) || 0, size: Number(j.size_bytes) || 0, created: Number(j.created) || 0, done: Number(j.done) || 0 } });
+        status: j.status, error: j.error || '', duration: Number(j.duration) || 0, size: Number(j.size_bytes) || 0, created: Number(j.created) || 0, done: Number(j.done) || 0,
+        pieces: j.pieces ?? null, waitMs: j.wait_ms ?? null, slowMs: j.slow_ms ?? null, n429: j.n429 ?? null } });
     }
     if (route === 'POST /tts/settings') {   // { on, model, latency, free_daily, price, max }: every key optional; all are checked before anything is stored
       const b = await readJson(req);

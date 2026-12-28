@@ -375,6 +375,8 @@ export async function createDb(conn, opts = {}) {
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_format TEXT');
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_vlang TEXT');
     await query(`ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3'`);
+    // speed report (admin -> Ovoz -> Tezlik): pieces, waited for a free Fish slot, the slowest Fish request, "too many at once" answers
+    for (const c of ['pieces', 'wait_ms', 'slow_ms', 'n429']) await query(`ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS ${c} INTEGER`);
     // MCP (src/mcp.mjs): AI apps generate voices too -> source 'mcp'; one personal key per customer, only its SHA-256 is stored
     await query(`DO $$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'tts_jobs'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%mcp%') THEN
@@ -1409,9 +1411,25 @@ export async function createDb(conn, opts = {}) {
         });
       } catch (e) { if (e.code === 'P0001') return { error: 'insufficient', cost: null, balance: null }; throw e; }
     },
-    async ttsDone(id, { fileId = null, sizeBytes = null, duration = null, model = null } = {}) {
-      return (await query(`UPDATE tts_jobs SET status = 'ok', file_id = COALESCE($2, file_id), size_bytes = $3, duration = $4, model = COALESCE($5, model), done_at = now()
-        WHERE id = $1 AND status = 'pending' RETURNING *`, [id, fileId, sizeBytes, duration, model]))[0] || null;
+    async ttsDone(id, { fileId = null, sizeBytes = null, duration = null, model = null, pieces = null, waitMs = null, slowMs = null, n429 = null } = {}) {
+      const int = (v) => (Number.isFinite(Number(v)) && v !== null ? Math.round(Number(v)) : null);
+      return (await query(`UPDATE tts_jobs SET status = 'ok', file_id = COALESCE($2, file_id), size_bytes = $3, duration = $4, model = COALESCE($5, model), done_at = now(),
+        pieces = $6, wait_ms = $7, slow_ms = $8, n429 = $9 WHERE id = $1 AND status = 'pending' RETURNING *`, [id, fileId, sizeBytes, duration, model, int(pieces), int(waitMs), int(slowMs), int(n429)]))[0] || null;
+    },
+    // admin -> Ovoz -> Tezlik: how long generations took in the period (request -> file ready), by text length too
+    async ttsSpeed(days = 7) {
+      const since = new Date(Date.now() - days * 86400e3).toISOString();
+      const secs = 'extract(epoch from (done_at - created_at))';
+      const r = (await query(`SELECT count(*)::int AS n, avg(${secs}) AS avg_s, percentile_cont(0.5) WITHIN GROUP (ORDER BY ${secs}) AS p50,
+        percentile_cont(0.9) WITHIN GROUP (ORDER BY ${secs}) AS p90, max(${secs}) AS max_s, avg(wait_ms) / 1000.0 AS wait_s, max(wait_ms) / 1000.0 AS wait_max,
+        COALESCE(sum(n429), 0)::int AS n429, avg(pieces) AS pieces, avg(slow_ms) / 1000.0 AS slow_s
+        FROM tts_jobs WHERE status = 'ok' AND done_at IS NOT NULL AND created_at >= $1`, [since]))[0];
+      const by = await query(`SELECT CASE WHEN chars <= 300 THEN 's' WHEN chars <= 1000 THEN 'm' ELSE 'l' END AS b, count(*)::int AS n, avg(${secs}) AS avg_s
+        FROM tts_jobs WHERE status = 'ok' AND done_at IS NOT NULL AND created_at >= $1 GROUP BY 1`, [since]);
+      const f = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 10) / 10);
+      const failed = Number((await query(`SELECT count(*)::int AS n FROM tts_jobs WHERE status = 'failed' AND created_at >= $1`, [since]))[0].n);
+      return { days, n: r.n, failed, avg: f(r.avg_s), p50: f(r.p50), p90: f(r.p90), max: f(r.max_s), wait: f(r.wait_s), waitMax: f(r.wait_max), n429: r.n429, pieces: f(r.pieces), slow: f(r.slow_s),
+        by: Object.fromEntries(['s', 'm', 'l'].map((k) => { const x = by.find((y) => y.b === k); return [k, x ? { n: x.n, avg: f(x.avg_s) } : { n: 0, avg: null }]; })) };
     },
     setTtsFile: (id, fileId) => query('UPDATE tts_jobs SET file_id = $2 WHERE id = $1', [id, fileId]),
     // a failed generation: the free characters count again and the money goes back (once: only a 'pending' job is failed)

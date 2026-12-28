@@ -100,7 +100,15 @@ const { db, core, server, url, cookie, A, conn } = await boot(ENV);
   assert.equal((await A('/tts?days=30')).body.stats.days, 30);
   assert.equal((await A('/tts?days=999')).body.stats.days, 7, 'unknown window -> 7');
   assert.equal((await A('/tts?days=abc')).body.stats.days, 7);
-  ok('GET /tts: config + keySet + speeds + stats for 1 / 7 / 30 days');
+  // ⚡ Tezlik: the period's report + the live state of every key (by its Render name, never the key)
+  assert.deepEqual(Object.keys(d.speed.report).sort(), ['avg', 'by', 'days', 'failed', 'max', 'n', 'n429', 'p50', 'p90', 'pieces', 'slow', 'wait', 'waitMax'].sort());
+  assert.equal(d.speed.report.n, 0); assert.equal(d.speed.report.avg, null);
+  assert.deepEqual(d.speed.live.keys.map((k) => k.name), ['FISH_API_KEY']); assert.equal(d.speed.live.slots, 5);
+  assert.ok(!JSON.stringify(d.speed).includes(ENV.FISH_API_KEY), 'no key in the admin answer');
+  assert.equal((await A('/tts?days=30')).body.speed.report.days, 30);
+  const js = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.ok(js.includes('${ttSpeedCard(d)}') && js.includes('function ttSpeedCard(d)'), 'the ⚡ Tezlik card');
+  ok('GET /tts: config + keySet + speeds + stats for 1 / 7 / 30 days, ⚡ speed report + live keys (names only)');
 }
 
 // ---------- settings ----------

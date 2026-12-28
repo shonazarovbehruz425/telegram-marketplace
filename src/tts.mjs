@@ -102,8 +102,13 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // several Fish Audio keys (Render: FISH_API_KEY, FISH_API_KEY_2 ... FISH_API_KEY_10, or FISH_API_KEYS = "k1,k2,k3"): the pieces of a long
   // text are spread over them, every key with its own concurrency limit. The first key is the main one (voice search, admin test,
   // private / cloned voices that only its account can use).
-  const keys = [...new Set([env.FISH_API_KEY, ...Array.from({ length: 9 }, (_, i) => env[`FISH_API_KEY_${i + 2}`]), ...String(env.FISH_API_KEYS || '').split(/[\s,;]+/)]
-    .map((k) => String(k || '').trim()).filter(Boolean))];
+  // every key with the name of its Render variable (the admin's speed report shows names, never the keys)
+  const keyList = []; const seenKeys = new Set();
+  const addKey = (name, v) => { v = String(v || '').trim(); if (v && !seenKeys.has(v)) { seenKeys.add(v); keyList.push({ name, key: v }); } };
+  addKey('FISH_API_KEY', env.FISH_API_KEY);
+  for (let i = 2; i <= 10; i++) addKey(`FISH_API_KEY_${i}`, env[`FISH_API_KEY_${i}`]);
+  String(env.FISH_API_KEYS || '').split(/[\s,;]+/).forEach((v, j) => addKey(`FISH_API_KEYS #${j + 1}`, v));
+  const keys = keyList.map((k) => k.key);
   const key = keys[0] || '';
   const envModel = String(env.FISH_MODEL || '').trim().toLowerCase();   // set in Render: wins over the admin panel's choice
   const num = (k, d, lo, hi) => { const v = Number(db.getSetting(k)); return Number.isFinite(v) && db.getSetting(k) !== null && db.getSetting(k) !== '' ? Math.min(hi, Math.max(lo, v)) : d; };
@@ -198,7 +203,8 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // the main lane (0) is never shut, so every request always has a lane to wait for.
   const TEAM_CAP = 5;
   const backoffMs = Number(env.TTS_BACKOFF_MS) > 0 ? Number(env.TTS_BACKOFF_MS) : 1000;   // first wait after a 429 (tests make it short)
-  const lanes = keys.map((k, i) => ({ key: k, i, active: 0, team: null }));
+  const lanes = keys.map((k, i) => ({ key: k, name: keyList[i].name, i, active: 0, team: null, st: { reqs: 0, ok: 0, fails: 0, n429: 0, ms: 0, lastErr: '', lastErrAt: 0 } }));
+  const startedAt = Date.now();
   const teams = new Map();   // id -> { id, cap, active, soft, softUntil }
   const teamOf = (id) => { let t = teams.get(id); if (!t) { t = { id, cap: TEAM_CAP, active: 0, soft: TEAM_CAP, softUntil: 0 }; teams.set(id, t); } return t; };
   for (const l of lanes) l.team = teamOf(`key:${l.i}`);
@@ -276,6 +282,18 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // Fish's free models refuse prosody.speed ("does not support custom prosody speed control ... use a paid model"): they read at 1x
   const speedOk = (model) => !/-free$/.test(String(model));
   async function fishOnce(text, voiceId, speed, model, format = 'mp3', { noProsody = false, lane = null } = {}) {
+    const st = lane?.st; const s0 = Date.now();
+    if (st) st.reqs++;
+    try {
+      const buf = await fishCall(text, voiceId, speed, model, format, { noProsody, lane });
+      if (st) { st.ok++; st.ms += Date.now() - s0; }
+      return buf;
+    } catch (e) {
+      if (st) { if (e.status === 429) st.n429++; else { st.fails++; st.lastErr = String(e.message || e.name || 'error').slice(0, 160); st.lastErrAt = Date.now(); } }
+      throw e;
+    }
+  }
+  async function fishCall(text, voiceId, speed, model, format, { noProsody, lane }) {
     const apiKey = lane?.key || key;
     const prosody = noProsody ? null : speedOk(model) ? { speed, normalize_loudness: true } : null;
     const r = await fetchImpl('https://api.fish.audio/v1/tts', {
@@ -323,11 +341,11 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   async function fishPieces(text, voiceId, speed, format, onStart) {
     const pieces = splitPieces(text, pieceOpts(text));
     const out = new Array(pieces.length); let model = null; let next = 0; let failed = null; let started = false;
-    const t0 = Date.now(); const took = new Array(pieces.length).fill(0); let n429 = 0;
+    const t0 = Date.now(); const took = new Array(pieces.length).fill(0); let n429 = 0; let firstAt = 0;
     const once = async (p, avoid) => {
       const l = await slot({ voiceId, avoid });
       const s = Date.now();
-      try { if (!started) { started = true; onStart?.(); } return { ...(await fish(p, voiceId, speed, format, l)), lane: l, ms: Date.now() - s }; }
+      try { if (!started) { started = true; firstAt = s; onStart?.(); } return { ...(await fish(p, voiceId, speed, format, l)), lane: l, ms: Date.now() - s }; }
       catch (e) { e.lane = l; if (e.status === 429) squeeze(l); throw e; } finally { release(l); }
     };
     const worker = async () => {
@@ -363,7 +381,9 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     // where the time went (Render logs): pieces, accounts, slots, the whole job and its slowest Fish request, 429 waits
     console.log(`[tts] ${[...String(text)].length} chars · ${pieces.length} piece(s) · ${teamList().length} account(s) / ${capacity()} slots · ${latency()} · ${((Date.now() - t0) / 1000).toFixed(1)} s (slowest Fish request ${(Math.max(0, ...took) / 1000).toFixed(1)} s)${n429 ? ` · 429 x${n429}` : ''}${failed ? ' · FAILED' : ''}`);
     if (failed) throw failed;
-    return { audio: format === 'wav' ? joinWav(out) : Buffer.concat(out), model, pieces: pieces.length };
+    // for the admin's speed report: waited for a free slot, the slowest single Fish request, "too many at once" answers
+    const stats = { pieces: pieces.length, waitMs: Math.max(0, (firstAt || t0) - t0), slowMs: Math.max(0, ...took), n429 };
+    return { audio: format === 'wav' ? joinWav(out) : Buffer.concat(out), model, pieces: pieces.length, stats };
   }
 
   // recently made audio, so the Mini App plays it at once (Telegram is asked only for older ones)
@@ -458,7 +478,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
         if (track) setProgress(userId, { stage: 'send' });
         remember(r.job.id, out.audio);
         const secs = audioSeconds(out.audio, fmt);
-        const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: secs, model: out.model })
+        const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: secs, model: out.model, ...out.stats })
           || { ...r.job, status: 'ok', size_bytes: out.audio.length, duration: secs };
         return { ok: true, job, audio: out.audio, voice, format: fmt, cost: r.cost, freeChars: r.freeChars, balance: r.balance };
       } finally { inFlight.delete(r.job.id); }
@@ -545,6 +565,21 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     }
   }
   const clearProgress = (uid) => progress.delete(uid);
+  // the admin's live speed report: every key (by its Render name), its account, what runs now, counters since the server started
+  function speedInfo() {
+    const tl = teamList(); const num = new Map(tl.map((t, i) => [t, i + 1])); const now = Date.now();
+    return {
+      accounts: teamsOk ? tl.length : null, slots: capacity(), running: tl.reduce((a, t) => a + t.active, 0), queued: queue.length, latency: latency(), since: Math.floor(startedAt / 1000),
+      keys: lanes.map((l) => {
+        const allOff = l.i > 0 && (shut.get(`${l.i}:*`) || 0) > now;
+        const voicesOff = l.i > 0 ? [...shut.entries()].filter(([k, u]) => k.startsWith(`${l.i}:`) && !k.endsWith(':*') && u > now).length : 0;
+        return { name: l.name, account: num.get(l.team), accountKnown: !String(l.team.id).startsWith('key:'), running: l.active, teamRunning: l.team.active, cap: capOf(l.team), learnedCap: l.team.cap,
+          reqs: l.st.reqs, ok: l.st.ok, fails: l.st.fails, n429: l.st.n429, avgMs: l.st.ok ? Math.round(l.st.ms / l.st.ok) : null,
+          lastErr: l.st.lastErr, lastErrAt: l.st.lastErrAt ? Math.floor(l.st.lastErrAt / 1000) : null,
+          off: allOff ? Math.floor((shut.get(`${l.i}:*`)) / 1000) : null, voicesOff, squeezed: l.team.softUntil > now };
+      }),
+    };
+  }
   const piecesOf = (text) => splitPieces(text, pieceOpts(text));   // how generate() would cut this text right now (tests, admin)
-  return { MCP_PARALLEL, piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+  return { speedInfo, MCP_PARALLEL, piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
 }
