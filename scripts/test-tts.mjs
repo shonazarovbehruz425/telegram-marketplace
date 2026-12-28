@@ -279,35 +279,117 @@ ok('Fluent 3D emoji: an image for every cue / group / tab emoji, listed in the M
 }
 ok('voice language: English default, the voice always belongs to the shown language (also after the admin re-tags a voice), unknown language refused');
 
-// ---------- one Fish request per generation (no pieces), latency 'balanced'; progress = stage + seconds, never a percent ----------
+// ---------- speed + reliability: short text = ONE Fish request; long text = sentence pieces, 3 at once per customer, shared slots,
+// joined in order (MP3 / one valid WAV); a timed-out piece is retried once, a hard error fails the job; progress = stage + seconds ----------
 {
-  const calls = [];
+  const { splitPieces, joinWav, wavSeconds: ws } = await import('../src/tts.mjs');
+  const { speakableChars: sc } = await import('../src/tts-tags.mjs');
+  const short = '[happy] Birinchi gap shu yerda. Ikkinchi gap ham bor.';
+  assert.deepEqual(splitPieces(short), [short], 'short text: one request');
+  const long = Array.from({ length: 80 }, (_, k) => `${k % 4 ? '' : '[calm] '}Bu ${k + 1}-gap, u biroz uzunroq bo'lishi kerak.`).join(' ');
+  const lp = splitPieces(long);
+  assert.ok(lp.length >= 4 && lp.every((x) => [...x].length <= 500 && sc(x) > 0), `pieces <= 500 chars, never cue-only (${lp.length})`);
+  assert.equal(lp.join(' ').replace(/\s+/g, ' '), long, 'nothing lost, nothing added');
+  let live = 0, peak = 0; const calls = []; let failNext = null;
   const slow = async (url, opts = {}) => {
     const u = new URL(url);
     if (u.pathname !== '/v1/tts') return ttsFetch(url, opts);
     const body = JSON.parse(opts.body); calls.push(body);
-    await sleep(1100);
-    return new Response(Buffer.alloc(1000, 7), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+    if (failNext && body.text === failNext.text && failNext.n-- > 0) { await sleep(5); throw Object.assign(new Error('The operation was aborted due to timeout'), { name: failNext.name || 'TimeoutError' }); }
+    live++; peak = Math.max(peak, live); await sleep(60); live--;
+    const idx = lp.indexOf(body.text);
+    if (body.format === 'wav') { const n = 4800; const w = Buffer.alloc(44 + n, idx + 1); w.write('RIFF', 0, 'latin1'); w.writeUInt32LE(36 + n, 4); w.write('WAVE', 8, 'latin1'); w.write('fmt ', 12, 'latin1'); w.writeUInt32LE(16, 16); w.writeUInt16LE(1, 20); w.writeUInt16LE(1, 22); w.writeUInt32LE(24000, 24); w.writeUInt32LE(48000, 28); w.writeUInt16LE(2, 32); w.writeUInt16LE(16, 34); w.write('data', 36, 'latin1'); w.writeUInt32LE(n, 40); return new Response(w, { status: 200 }); }
+    return new Response(Buffer.alloc(1000, idx + 1), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
   };
   const t3 = createTts({ env, db, core, tg, fetchImpl: slow });
-  const UP = 7061; await db.touchUser({ id: UP, first_name: 'P', username: 'p7061', language_code: 'uz' }); await db.creditBalance(UP, 100000, 'admin', 'test');
-  const text = '[happy] Birinchi gap shu yerda. Ikkinchi gap ham bor. Uchinchi gap tugadi. To\'rtinchi gap ham keldi.';
-  const seen = [];
-  const job = t3.generate(UP, { text, format: 'mp3' });
+  const UP = 7061; await db.touchUser({ id: UP, first_name: 'P', username: 'p7061', language_code: 'uz' }); await db.creditBalance(UP, 10000000, 'admin', 'test');
+  await db.setSetting('tts_max', '5000');
+  // short: one request, latency normal
+  let r = await t3.generate(UP, { text: short, format: 'mp3' });
+  assert.equal(r.ok, true); assert.equal(calls.length, 1); assert.equal(calls[0].text, short); assert.equal(calls[0].latency, 'normal');
+  t3.clearProgress(UP);
+  // long MP3: parallel, in order, progress = seconds
+  calls.length = 0; const seen = [];
+  const t0 = Date.now(); const job = t3.generate(UP, { text: long, format: 'mp3' });
   let done = false; job.then(() => { done = true; });
-  while (!done) { const pg = t3.progressOf(UP); if (pg) seen.push(pg); await sleep(20); }
-  const r = await job;
-  assert.equal(r.ok, true);
-  assert.equal(calls.length, 1, 'the whole text in ONE Fish request'); assert.equal(calls[0].text, text);
-  assert.equal(calls[0].latency, 'balanced');
-  assert.ok(seen.every((p) => !('pct' in p) && Number.isInteger(p.secs) && p.secs >= 0), 'no percent, whole seconds');
-  assert.ok(seen.some((p) => p.stage === 'gen' && p.secs >= 1), 'seconds count up while Fish works');
-  assert.ok(seen.every((p, k) => k === 0 || p.secs >= seen[k - 1].secs), 'never backwards');
-  assert.equal(t3.progressOf(UP).stage, 'send'); t3.clearProgress(UP); assert.equal(t3.progressOf(UP), null);
-  const mod = await import('../src/tts.mjs');
-  assert.equal(mod.splitForProgress, undefined); assert.equal(mod.joinWav, undefined);
+  while (!done) { const pg = t3.progressOf(UP); if (pg) seen.push(pg); await sleep(10); }
+  r = await job; const took = Date.now() - t0;
+  assert.equal(r.ok, true); assert.equal(calls.length, lp.length, 'one request per piece');
+  assert.equal(peak, 3, 'three pieces at once for one customer');
+  assert.ok(took < 60 * lp.length * 0.6, `parallel is faster than one by one (${took} ms for ${lp.length} pieces)`);
+  assert.deepEqual([...r.audio].filter((_, k) => k % 1000 === 0), lp.map((_, k) => k + 1), 'joined in the text order');
+  assert.ok(seen.every((p) => !('pct' in p) && Number.isInteger(p.secs)), 'stage + seconds, no percent');
+  t3.clearProgress(UP);
+  // long WAV: one valid file
+  calls.length = 0; peak = 0;
+  r = await t3.generate(UP, { text: long, format: 'wav' });
+  assert.equal(r.ok, true); assert.equal(r.audio.readUInt32LE(40), 4800 * lp.length); assert.equal(ws(r.audio), 0.1 * lp.length);
+  assert.deepEqual(joinWav([r.audio]), r.audio); t3.clearProgress(UP);
+  // a piece that times out once is asked again; the job still succeeds
+  calls.length = 0; failNext = { text: lp[2], n: 1 };
+  r = await t3.generate(UP, { text: long, format: 'mp3' });
+  assert.equal(r.ok, true, 'one timeout is retried'); assert.equal(calls.filter((c) => c.text === lp[2]).length, 2); t3.clearProgress(UP);
+  // the same piece timing out twice: the job fails and the customer is refunded
+  calls.length = 0; failNext = { text: lp[1], n: 2 };
+  r = await t3.generate(UP, { text: long, format: 'mp3' });
+  assert.equal(r.error, 'failed'); assert.ok(calls.length < lp.length + 2, 'the rest stops after a hard failure');
+  assert.equal(t3.progressOf(UP), null);
+  // two customers at once never exceed the shared limit of 4 Fish requests
+  failNext = null; peak = 0; const UQ = 7062; await db.touchUser({ id: UQ, first_name: 'Q', username: 'q7062', language_code: 'uz' }); await db.creditBalance(UQ, 10000000, 'admin', 'test');
+  const both = await Promise.all([t3.generate(UP, { text: long, format: 'mp3' }), t3.generate(UQ, { text: long, format: 'mp3' })]);
+  assert.ok(both.every((x) => x.ok)); assert.equal(peak, 4, 'shared slots: 4 at most (Fish allows 5, one is kept for the admin test)');
+  t3.clearProgress(UP); t3.clearProgress(UQ);
+  await db.setSetting('tts_max', '1500');
 }
-ok('one Fish request per generation with latency balanced; progress shows the stage and seconds, no percent');
+ok('speed: short text one request; long text in parallel pieces (3 per customer, 4 shared), joined in order (MP3 / WAV), timeout retried once, hard error refunds');
+
+// ---------- several Fish keys: pieces spread over them (4 at once per key), a voice an extra key cannot use goes back to the main key ----------
+{
+  const { splitPieces } = await import('../src/tts.mjs');
+  const long = Array.from({ length: 120 }, (_, k) => `Bu ${k + 1}-gap, u biroz uzunroq bo'lishi kerak va yana davom etadi.`).join(' ');
+  const lp = splitPieces(long);
+  const env2 = { ...env, FISH_API_KEY_2: 'fish-k2', FISH_API_KEYS: 'fish-k3, fish-test-key ,' };
+  const live = {}, peak = {}, used = {}; let deny = null;
+  const multi = async (url, opts = {}) => {
+    const u = new URL(url);
+    if (u.pathname !== '/v1/tts') return ttsFetch(url, opts);
+    const k = opts.headers.Authorization.replace('Bearer ', '');
+    if (deny && deny(k)) return new Response(JSON.stringify({ message: 'model not found' }), { status: deny.status, headers: { 'content-type': 'application/json' } });
+    used[k] = (used[k] || 0) + 1; live[k] = (live[k] || 0) + 1; peak[k] = Math.max(peak[k] || 0, live[k]);
+    await sleep(40); live[k]--;
+    const idx = lp.indexOf(JSON.parse(opts.body).text);
+    return new Response(Buffer.alloc(1000, idx + 1), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+  };
+  const t4 = createTts({ env: env2, db, core, tg, fetchImpl: multi });
+  assert.equal(t4.config().keys, 3, 'FISH_API_KEY + FISH_API_KEY_2 + FISH_API_KEYS, duplicates and blanks dropped');
+  assert.equal(createTts({ env, db, core, tg, fetchImpl: multi }).config().keys, 1);
+  await db.setSetting('tts_max', '10000');
+  const UK = 7063; await db.touchUser({ id: UK, first_name: 'K', username: 'k7063', language_code: 'uz' }); await db.creditBalance(UK, 10000000, 'admin', 'test');
+  let r = await t4.generate(UK, { text: long, format: 'mp3' });
+  assert.equal(r.ok, true); t4.clearProgress(UK);
+  assert.deepEqual(Object.keys(used).sort(), ['fish-k2', 'fish-k3', 'fish-test-key'], 'every key works');
+  assert.ok(Object.values(peak).every((n) => n <= 4), 'at most 4 at once per key');
+  assert.ok(Object.values(peak).reduce((a, b) => a + b, 0) > 4, 'more than one key at the same time');
+  assert.deepEqual([...r.audio].filter((_, k) => k % 1000 === 0), lp.map((_, k) => k + 1), 'joined in order');
+  // a private voice: the extra keys answer 404 -> those pieces are made with the main key, the job succeeds, extra keys are left alone for it
+  for (const k in used) delete used[k];
+  deny = Object.assign((k) => k !== 'fish-test-key', { status: 404 });
+  r = await t4.generate(UK, { text: long, format: 'mp3' });
+  assert.equal(r.ok, true, 'private voice still works'); t4.clearProgress(UK);
+  assert.deepEqual(Object.keys(used), ['fish-test-key']);
+  for (const k in used) delete used[k];
+  r = await t4.generate(UK, { text: long, format: 'mp3' });
+  assert.equal(r.ok, true); t4.clearProgress(UK);
+  assert.deepEqual(Object.keys(used), ['fish-test-key'], 'the same voice goes straight to the main key afterwards');
+  // the main key itself refusing is a real error (nothing to fall back to)
+  deny = Object.assign(() => true, { status: 401 });
+  r = await t4.generate(UK, { text: long, format: 'mp3' });
+  assert.equal(r.error, 'failed'); deny = null;
+  await db.setSetting('tts_max', '1500');
+  const srv = fs.readFileSync(path.join(root, 'src', 'server.mjs'), 'utf8');
+  assert.ok(srv.includes("'FISH_API_KEYS'") && srv.includes('`FISH_API_KEY_${i + 2}`'), 'Render env names pass the server whitelist');
+}
+ok('several Fish keys: pieces spread over FISH_API_KEY / _2.. / FISH_API_KEYS (4 at once each), private voice falls back to the main key');
 
 // CORE_TESTS_END
 

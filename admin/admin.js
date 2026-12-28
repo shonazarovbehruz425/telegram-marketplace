@@ -1777,6 +1777,7 @@ async function ttsPage(el, data) {
   el.innerHTML = `<div class="card tt-top">
       <div class="card-h"><h3>${ic('mic')}Matndan ovoz · Fish Audio</h3>
         <div class="tt-hr">${d.enabled ? '<span class="tag ok">Mijozlarga ochiq</span>' : `<span class="tag warn">Mijozlarga yopiq: ${esc(why.join(', '))}</span>`}
+          ${c.keys > 1 ? `<span class="tag acc" title="Uzun matn bo'laklari kalitlar orasida taqsimlanadi (FISH_API_KEY, FISH_API_KEY_2 ...)">🔑 ${c.keys} ta kalit</span>` : ''}
           <label class="switch"><input type="checkbox" id="ttOn"${c.on ? ' checked' : ''}${d.keySet || c.on ? '' : ' disabled'}><i></i>${c.on ? 'Yoqilgan' : "O'chiq"}</label></div></div>
       ${d.keySet ? '' : `<div class="dm-note warn tt-key">${ic('alert')}<span><b>FISH_API_KEY sozlanmagan.</b> Render → Environment → <code>FISH_API_KEY</code> = fish.audio API kaliti (fish.audio → API Keys). Saqlang - server qayta ishga tushadi, keyin shu yerda yoqing.</span></div>`}
       ${d.keySet && !vs.length ? `<div class="dm-note warn tt-key">${ic('alert')}<span>Kamida bitta ovoz qo'shing - ovozsiz mijozlarga funksiya ko'rinmaydi.</span></div>` : ''}
