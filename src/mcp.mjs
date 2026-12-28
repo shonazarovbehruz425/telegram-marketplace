@@ -26,6 +26,8 @@ export function id3Tag(title, album = MCP_NAME) {
   return Buffer.concat([Buffer.from('ID3', 'latin1'), Buffer.from([3, 0, 0, (n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f]), body]);
 }
 
+const INLINE_MAX = 12 * 1048576;   // audio up to this size goes inside the answer (base64); bigger ones only as a link
+export const tagTitle = (s) => [...String(s || '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 80).join('');
 const LANG_NAMES = { uz: 'Uzbek', en: 'English', ru: 'Russian', other: 'Other' };
 // the customer is told plainly (in their language) when the characters ran out - none left, or fewer than this text needs
 const NO_CHARS = {
@@ -51,7 +53,9 @@ const TOOLS = [
   {
     name: 'generate_voice',
     title: 'Generate voice',
-    description: 'Turns a text into speech with a youtube-plugin voice and returns a link to the audio file (MP3 or WAV). The file is also sent to the user\'s Telegram chat with the youtube-plugin bot. '
+    description: 'Turns a text into speech with a youtube-plugin voice. The result carries the AUDIO FILE ITSELF (audio content, plus a file link for clients that take one) and the file name. '
+      + 'Give the user the file, not just links: if you can write files or run commands on the user\'s computer, save the audio (or download download_url) into their Downloads folder under file_name and tell them the full path; '
+      + 'otherwise present the attached audio. The file is also sent to the user\'s Telegram chat with the youtube-plugin bot. '
       + 'Emotions: put a cue in square brackets before the words it applies to, e.g. "[happy] Hello! [whispering] This is a secret." Common cues: [happy] [excited] [sad] [calm] [angry] [whispering] [laughing] [break]. '
       + 'Uses the user\'s free daily characters; long texts take up to a few minutes.',
     inputSchema: {
@@ -173,7 +177,21 @@ export function createMcp({ db, core, limited = () => false }) {
       };
       const d = Math.round(out.duration_seconds);
       const ranOut = !out.unlimited && out.free_characters_left_today === 0 ? `\n\n${(NO_CHARS[user.lang] || NO_CHARS.uz).out}${RELAY}` : '';   // this one used the last characters
-      return text(`Voice ready (${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}, ${out.voice}, ${out.format.toUpperCase()}): ${out.url}\nDownload: ${out.download_url}\nThe file was also sent to the user's Telegram chat. The links work for 7 days.${ranOut}`, out);
+      // the file itself: the same bytes the download link serves (an MP3 says youtube-plugin in its tag)
+      const fileName = tts.fileName(r.job, r.format, r.voice.name);
+      const mime = r.format === 'wav' ? 'audio/wav' : 'audio/mpeg';
+      const bytes = r.format === 'wav' ? r.audio : Buffer.concat([id3Tag(tagTitle(r.job.text), `${MCP_NAME} · ${r.voice.name || ''}`), r.audio]);
+      const proto = VERSIONS.includes(user.proto) ? user.proto : '2025-03-26';   // no header = 2025-03-26 (the spec's rule)
+      const inline = proto >= '2025-03-26' && bytes.length <= INLINE_MAX;   // audio content exists since 2025-03-26
+      Object.assign(out, { file_name: fileName, size_bytes: bytes.length, mime_type: mime, audio_attached: inline });
+      const say = `Voice ready: ${fileName} (${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}, ${out.voice}, ${out.format.toUpperCase()}, ${Math.max(1, Math.round(bytes.length / 1024))} KB).\n`
+        + (inline ? 'The audio file is attached to this result. ' : 'The file is too large to attach; ')
+        + `Deliver the FILE to the user, not just links: if you can write files or run commands on the user's computer, save it to their Downloads folder as "${fileName}" (download: ${out.download_url}) and tell them the full path; otherwise ${inline ? 'present the attached audio' : 'give them the download link'}.\n`
+        + `Play: ${out.url}\nDownload: ${out.download_url}\nThe file was also sent to the user's Telegram chat. The links work for 7 days.${ranOut}`;
+      const res = text(say, out);
+      if (inline) res.content.push({ type: 'audio', data: bytes.toString('base64'), mimeType: mime });
+      if (proto >= '2025-06-18') res.content.push({ type: 'resource_link', uri: out.download_url, name: fileName, title: fileName, mimeType: mime, size: bytes.length, description: `youtube-plugin voice (${out.voice})` });
+      return res;
     }
     return null;
   }
@@ -232,6 +250,7 @@ export function createMcp({ db, core, limited = () => false }) {
       return true;
     }
     if (limited(`mcp:${user.telegram_id}`, 120, 60000)) { send(res, 429, rpcErr(null, -32000, 'Too many requests')); return true; }
+    user.proto = String(req.headers['mcp-protocol-version'] || '');   // which content types this client understands
     let msg;
     try { msg = JSON.parse(await readBody(req)); }
     catch (e) { send(res, e.code === 413 ? 413 : 400, rpcErr(null, -32700, e.code === 413 ? 'Request too large' : 'Parse error')); return true; }

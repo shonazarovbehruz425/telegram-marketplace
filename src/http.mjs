@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { tr, isLang } from './i18n.mjs';
 import { esc, fmt } from './util.mjs';
 import { tagCatalog } from './tts-tags.mjs';
-import { createMcp, id3Tag, MCP_NAME, newMcpKey, mcpKeyHash } from './mcp.mjs';
+import { createMcp, id3Tag, tagTitle, MCP_NAME, newMcpKey, mcpKeyHash } from './mcp.mjs';
 import { WS_COOKIE, WS_DAYS } from './weblogin.mjs';
 
 // what the Mini App may report (anything else is ignored)
@@ -599,7 +599,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         let buf = await core.tts.audioOf(job);
         if (!buf) return nf();
         // made from an AI app: the MP3 says youtube-plugin (title = the text) in players and editors
-        if (job.source === 'mcp' && job.format !== 'wav') buf = Buffer.concat([id3Tag([...String(job.text || '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 80).join(''), `${MCP_NAME} · ${job.voice_name || ''}`), buf]);
+        if (job.source === 'mcp' && job.format !== 'wav') buf = Buffer.concat([id3Tag(tagTitle(job.text), `${MCP_NAME} · ${job.voice_name || ''}`), buf]);
         const size = buf.length;
         const fmt = job.format === 'wav' ? 'wav' : 'mp3';
         const h = { 'Content-Type': fmt === 'wav' ? 'audio/wav' : 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' };

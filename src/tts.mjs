@@ -494,7 +494,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   // "Uz 2 - Assalomu alaykum bugun.mp3": readable in the chat and in the customer's downloads (no characters a file system rejects)
   function fileName(job, format, voiceName = '') {
     // cut by code points, never inside an emoji (a lone surrogate breaks encodeURIComponent of the download name)
-    const words = [...String(job?.text || '').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 6).join(' ')].slice(0, 48).join('').trim();
+    const words = [...String(job?.text || '').replace(/\[[^\]\n]{0,48}\]/g, ' ').replace(/[\\/:*?"<>|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 6).join(' ')].slice(0, 48).join('').trim();
     const base = [String(voiceName || '').replace(/[\\/:*?"<>|]+/g, '').trim(), words].filter(Boolean).join(' - ') || `ovoz-${job?.id}`;
     return `${base}.${format === 'wav' ? 'wav' : 'mp3'}`;
   }

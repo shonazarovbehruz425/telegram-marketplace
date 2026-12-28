@@ -64,8 +64,8 @@ const cbq = (id, data, message = { message_id: 50, chat: { id }, text: 'x' }) =>
 const sentTo = (id) => calls.filter((c) => c.method === 'sendMessage' && c.params.chat_id === id);
 const btns = (c) => (c?.params.reply_markup?.inline_keyboard || []).flat();
 let rpcId = 0;
-const rpc = async (key, method, params, { header = false, raw = null } = {}) => {
-  const r = await fetch(header ? `${url}/mcp` : `${url}/mcp/${key}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(header ? { authorization: `Bearer ${key}` } : {}) },
+const rpc = async (key, method, params, { header = false, raw = null, proto = null } = {}) => {
+  const r = await fetch(header ? `${url}/mcp` : `${url}/mcp/${key}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(header ? { authorization: `Bearer ${key}` } : {}), ...(proto ? { 'mcp-protocol-version': proto } : {}) },
     body: raw ?? JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, ...(params ? { params } : {}) }) });
   const text = await r.text();
   return { status: r.status, body: text ? JSON.parse(text) : null, headers: r.headers };
@@ -146,10 +146,33 @@ assert.ok(calls.some((c) => c.method === 'sendAudio' && c.params.chat_id === U1)
 NO_PROVIDER(res, 'generate_voice');
 const job = (await conn.query(`SELECT * FROM tts_jobs WHERE user_id = $1 ORDER BY id DESC LIMIT 1`, [U1]))[0];
 assert.equal(job.source, 'mcp'); assert.equal(Number(job.cost_uzs), 0);
+// the FILE itself in the answer (audio content), the same bytes as the download link; the AI is told to save it for the user
+{
+  const au = res.content.find((c) => c.type === 'audio');
+  assert.ok(au, 'audio content attached'); assert.equal(au.mimeType, 'audio/mpeg');
+  const bytes = Buffer.from(au.data, 'base64');
+  assert.equal(bytes.toString('latin1', 0, 3), 'ID3', 'tagged youtube-plugin');
+  const p = new URL(out.url); const served = Buffer.from(await (await fetch(url + p.pathname + p.search)).arrayBuffer());
+  assert.ok(bytes.equals(served), 'exactly the file the link serves');
+  assert.match(out.file_name, /^Emma - Salom dunyo!\.mp3$/); assert.equal(out.size_bytes, bytes.length); assert.equal(out.audio_attached, true); assert.equal(out.mime_type, 'audio/mpeg');
+  assert.match(res.content[0].text, /Deliver the FILE to the user/); assert.match(res.content[0].text, /save it to their Downloads folder as "Emma - Salom dunyo!\.mp3"/);
+  assert.ok(!res.content.some((c) => c.type === 'resource_link'), 'no header = 2025-03-26: no resource_link (added in 2025-06-18)');
+  // a 2025-06-18 client also gets a resource link (a file it can fetch); a 2024-11-05 client gets text only (it knows no audio content)
+  let x = (await rpc(KEY, 'tools/call', { name: 'generate_voice', arguments: { text: 'Uchinchi', voice: vEn.id } }, { proto: '2025-06-18' })).body.result;
+  const rl = x.content.find((c) => c.type === 'resource_link');
+  assert.ok(rl && rl.uri === x.structuredContent.download_url && rl.name === x.structuredContent.file_name && rl.mimeType === 'audio/mpeg' && rl.size === x.structuredContent.size_bytes);
+  assert.ok(x.content.some((c) => c.type === 'audio'));
+  x = (await rpc(KEY, 'tools/call', { name: 'generate_voice', arguments: { text: "To'rtinchi", voice: vEn.id } }, { proto: '2024-11-05' })).body.result;
+  assert.deepEqual(x.content.map((c) => c.type), ['text']); assert.equal(x.structuredContent.audio_attached, false);
+  NO_PROVIDER(x, 'old client');
+  const tl = (await rpc(KEY, 'tools/list')).body.result.tools.find((t) => t.name === 'generate_voice');
+  assert.match(tl.description, /AUDIO FILE ITSELF/); assert.match(tl.description, /Downloads folder/);
+}
 // voice by name, wav
 res = await call(KEY, 'generate_voice', { text: 'Ikkinchi', voice: 'davronbek', format: 'wav' });
-assert.equal(res.structuredContent.format, 'wav'); assert.equal(fish.calls.at(-1).reference_id, FISH_IDS[0]); assert.match(res.structuredContent.url, /\.wav\?/);
-ok('tools: list_voices (aliases, language filter), get_usage, generate_voice (alias / name, mp3 / wav, signed 7-day link, file in the chat, source mcp, free)');
+assert.equal(res.structuredContent.format, 'wav'); assert.equal(res.content.find((c) => c.type === 'audio').mimeType, 'audio/wav');
+assert.equal(Buffer.from(res.content.find((c) => c.type === 'audio').data, 'base64').toString('latin1', 0, 4), 'RIFF', 'WAV as it is'); assert.equal(fish.calls.at(-1).reference_id, FISH_IDS[0]); assert.match(res.structuredContent.url, /\.wav\?/);
+ok('tools: list_voices, get_usage, generate_voice (alias / name, mp3 / wav, the audio FILE inside the answer = the download bytes, resource_link for 2025-06-18, text only for 2024-11-05, "save it to Downloads" for the AI, file in the chat, free)');
 
 // ---------- the audio: ID3 says youtube-plugin ----------
 {
@@ -171,12 +194,12 @@ ok('the MP3 of an MCP job carries an ID3 tag: youtube-plugin, title = the text (
   await db.creditBalance(U1, 100000, 'admin', 'test');
   const before = Number((await db.getUser(U1)).balance_uzs); const f0 = fish.calls.length;
   res = await call(KEY, 'generate_voice', { text: 'x'.repeat(200) });
-  assert.equal(res.isError, true); assert.match(res.content[0].text, /^Hisobingizda belgilar yetmaydi: 80 ta belgi qoldi, bu matnga 200 ta kerak\./, 'the truth, in the customer\'s language');
+  assert.equal(res.isError, true); assert.match(res.content[0].text, /^Hisobingizda belgilar yetmaydi: 62 ta belgi qoldi, bu matnga 200 ta kerak\./, 'the truth, in the customer\'s language');
   assert.match(res.content[0].text, /Tell the user this message as it is/);
-  assert.deepEqual(res.structuredContent, { error: 'not_enough_characters', characters_left_today: 80, characters_needed: 200, renews: 'tomorrow 00:00 Asia/Tashkent' });
+  assert.deepEqual(res.structuredContent, { error: 'not_enough_characters', characters_left_today: 62, characters_needed: 200, renews: 'tomorrow 00:00 Asia/Tashkent' });
   assert.equal(fish.calls.length, f0, 'nothing generated'); assert.equal(Number((await db.getUser(U1)).balance_uzs), before, 'nothing charged');
-  // the last 80 characters: the voice is made and the answer says they are now used up
-  res = await call(KEY, 'generate_voice', { text: 'z'.repeat(80) });
+  // the last 62 characters: the voice is made and the answer says they are now used up
+  res = await call(KEY, 'generate_voice', { text: 'z'.repeat(62) });
   assert.ok(!res.isError); assert.equal(res.structuredContent.free_characters_left_today, 0); assert.match(res.content[0].text, /Hisobingizda belgilar tugadi\./);
   res = await call(KEY, 'generate_voice', { text: 'salom' });
   assert.equal(res.isError, true); assert.match(res.content[0].text, /^Hisobingizda belgilar tugadi\. Bugungi bepul belgilaringizning hammasi ishlatildi\./);
