@@ -460,6 +460,41 @@ export function createBot({ db, tg, core, env }) {
     } catch (e) { console.error('[ref check]', e.message); await answer(cb.id); }
   }
 
+  // ---- mandatory subscription: nothing in the chat works until the customer is in every active TELEGRAM channel (core.gate; admins,
+  // a misconfigured channel or Telegram not answering never lock). Payments, the language picker and the checks themselves stay open.
+  const gateWait = new Map();   // userId -> the /start payload to continue with once the channels are joined
+  const gateMarkup = (channels, t) => ({ inline_keyboard: [
+    ...channels.filter((c) => /^(https?:\/\/|tg:\/\/)/i.test(c.url || '')).map((c) => [{ text: `${c.done ? '✅' : '✈️'} ${cutText(c.title, 40)}`, url: c.url }]),
+    [{ text: t.btn_ref_check, callback_data: 'gc', style: 'success' }],
+  ] });
+  // true = locked (the join message was sent); payload !== undefined remembers where /start wanted to go
+  async function gateBlock(chat, uid, t, payload) {
+    let g;
+    try { g = await core.gate(uid); } catch (e) { console.error('[gate]', e.message); return false; }
+    if (g.open) return false;
+    if (payload !== undefined) { gateWait.set(uid, payload); if (gateWait.size > 20000) gateWait.delete(gateWait.keys().next().value); }
+    db.trackBot(uid, 'gate', 'show').catch(() => {});
+    await send(chat, t.gate_bot, { reply_markup: gateMarkup(g.channels, t) });
+    return true;
+  }
+  // "✅ Tekshirish" under the join message (callback gc)
+  async function onGateCheck(cb, t, lang) {
+    const uid = cb.from.id; const m = cb.message; const chat = m?.chat?.id ?? uid;
+    let g;
+    try { g = await core.gate(uid, { fresh: true }); } catch (e) { console.error('[gate check]', e.message); return answer(cb.id, t.ref_retry, true); }
+    if (!g.open) {
+      const left = cutText(g.channels.filter((c) => !c.done).map((c) => c.title).join(', '), 100);
+      await answer(cb.id, t.e_gate_left(left), true);
+      if (m?.message_id) await tgSafe('editMessageReplyMarkup', { chat_id: chat, message_id: m.message_id, reply_markup: gateMarkup(g.channels, t) });
+      return;
+    }
+    db.trackBot(uid, 'gate', 'ok').catch(() => {});
+    await answer(cb.id, t.gate_bot_ok);
+    if (m?.message_id) await tgSafe('deleteMessage', { chat_id: chat, message_id: m.message_id });
+    const payload = gateWait.get(uid) ?? ''; gateWait.delete(uid);
+    return afterStart({ chat: { id: chat }, from: cb.from }, payload, lang);
+  }
+
   const phoneKeyboard = (t) => ({ keyboard: [[{ text: t.btn_share_phone, request_contact: true }], [{ text: t.cancel }]], resize_keyboard: true, one_time_keyboard: true });
   const askPhone = async (chat, userId) => { const t = await tOf(userId); return send(chat, t.ask_phone, { reply_markup: phoneKeyboard(t) }); };
 
@@ -942,6 +977,7 @@ export function createBot({ db, tg, core, env }) {
   }
 
   async function afterStart(msg, payload, lang) {
+    if (await gateBlock(msg.chat.id, msg.from.id, tr(lang), payload)) return;   // the join message first; "Check" continues from here
     await startFlow(msg, payload, lang);
     await sendRefJoin(msg.chat.id, msg.from.id).catch((e) => console.error('[ref join]', e.message));
   }
@@ -1004,6 +1040,8 @@ export function createBot({ db, tg, core, env }) {
     const text = msg.text || '';
     if (Object.values(TABLES).some((T) => T.cancel === text)) return send(chat, t.cancelled, { reply_markup: { remove_keyboard: true } });
     const cm = /^\/(\w+)(?:@\w+)?(?:\s+([\s\S]*))?$/.exec(text);
+    // /start decides after the language pick (afterStart), /lang and /claim stay open; everything else waits for the channels
+    if (!['start', 'lang', 'claim'].includes(cm?.[1]?.toLowerCase()) && await gateBlock(chat, uid, t)) return;
     if (cm) {
       const cmd = cm[1].toLowerCase();
       const arg = cm[2] || '';
@@ -1102,6 +1140,16 @@ export function createBot({ db, tg, core, env }) {
       }
     }
     if (cb.data === 'noop') return answer(cb.id);
+    if (cb.data === 'gc') return onGateCheck(cb, t, user.lang);
+    if (!['lg', 'ls', 'rc'].includes(kind)) {   // mandatory channels: buttons of old messages are locked too
+      let g = { open: true };
+      try { g = await core.gate(uid); } catch (e) { console.error('[gate]', e.message); }
+      if (!g.open) {
+        await answer(cb.id, t.e_gate, true);
+        db.trackBot(uid, 'gate', 'show').catch(() => {});
+        return send(chat, t.gate_bot, { reply_markup: gateMarkup(g.channels, t) });
+      }
+    }
     if (cb.data === 'home') { await answer(cb.id); return editOrSend(cb, homeView(cb.from.first_name, t)); }
     if (cb.data === 'about') { await answer(cb.id); return editOrSend(cb, aboutView(t)); }
     // ----- language -----

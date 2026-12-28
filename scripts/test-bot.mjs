@@ -567,8 +567,26 @@ ok('blocked user ignored');
   const tgc = await db.addRefChannel({ kind: 'telegram', title: 'Kanal <1>', url: 'https://t.me/kanal', chat_id: '@kanal', check_state: 'ok' });
   const yt = await db.addRefChannel({ kind: 'youtube', title: 'My YouTube', url: 'https://www.youtube.com/@mychannel' });
   const member = new Set(); globalThis.__member = (p) => ({ status: member.has(`${p.chat_id}:${p.user_id}`) ? 'member' : 'left' });
+  member.add('@kanal:7100');   // the inviter is in the channel (the Telegram channel is mandatory for everybody)
   const f2 = U(7102, 'Friend2', 'f2');
   clear(); await msg(f2, `/start ref_${rcode}`);
+  // mandatory subscription first: only the Telegram channel + "Tekshirish" (gc); the referral join message waits for it
+  const gm = callbackOf(/kanalimizga a'zo/); assert.ok(gm && gm.params.chat_id === 7102, 'gate message on /start');
+  assert.deepEqual(buttons(gm).map((x) => x.url || x.callback_data), ['https://t.me/kanal', 'gc'], 'gate: the Telegram channel only (no YouTube), then check');
+  assert.ok(!callbackOf(/sovg'a qiling/), 'no referral join message while locked'); assert.ok(await pend(7102), 'the referral is registered anyway');
+  assert.ok(sent(7100, /Yangi do'st qo'shildi/), 'inviter told when the friend joins');
+  clear(); await msg(f2, '/profile'); assert.ok(callbackOf(/kanalimizga a'zo/) && !log.some((l) => /Profil/.test(l.params.text || '')), 'commands locked');
+  clear(); await msg(f2, 'salom dunyo'); assert.ok(callbackOf(/kanalimizga a'zo/), 'plain text (voice) locked');
+  clear(); await cbq(f2, 'cs', { message_id: 50, chat: { id: 7102 }, text: 'x' });
+  assert.ok(rcAlert() && /a'zo/.test(rcAlert().params.text) && !log.some((l) => l.method === 'editMessageText'), 'buttons of old messages locked');
+  clear(); await msg(f2, '/lang'); assert.ok(sent(7102, /til/i) && !callbackOf(/kanalimizga a'zo/), '/lang stays open');
+  clear(); await cbq(f2, 'gc', { message_id: 54, chat: { id: 7102 }, text: 'g' });
+  assert.ok(/Kanal <1>/.test(rcAlert()?.params.text || ''), 'check: alert names the channel'); assert.ok(!callbackOf(/sovg'a qiling/));
+  assert.ok(log.some((l) => l.method === 'editMessageReplyMarkup' && l.params.message_id === 54), 'gate buttons refreshed');
+  member.add('@kanal:7102');
+  clear(); await cbq(f2, 'gc', { message_id: 54, chat: { id: 7102 }, text: 'g' });
+  assert.ok(log.some((l) => l.method === 'deleteMessage' && l.params.message_id === 54), 'gate message removed once joined');
+  assert.ok(log.some((l) => l.method === 'answerCallbackQuery' && /Rahmat/.test(l.params.text || '')), 'thank-you toast');
   const join = callbackOf(/sovg'a qiling/); assert.ok(join, 'join message sent'); assert.equal(join.params.chat_id, 7102);
   assert.ok(/Ref&lt;Inviter&gt;/.test(join.params.text), 'inviter name escaped in the join text');
   let b = buttons(join);
@@ -577,15 +595,11 @@ ok('blocked user ignored');
   assert.equal(b[2].callback_data, 'rc'); assert.equal(b[2].text, '✅ Tekshirish');
   assert.ok(b[0].text.includes('Kanal <1>'), 'button text is plain (Telegram does not parse HTML in buttons)');
   assert.equal(await stars(), 35, 'nothing paid yet'); assert.ok(await pend(7102));
-  assert.ok(sent(7100, /Yangi do'st qo'shildi/), 'inviter told when the friend joins');
-  // nothing done: the alert lists both channels
+  assert.ok(b[0].text.startsWith('✅') && !b[1].text.startsWith('✅'), 'the joined Telegram channel is already marked');
+  // member of the Telegram channel: only YouTube is missing, the telegram button gets a check mark
   const MSG = { message_id: 55, chat: { id: 7102 }, text: 'join' };
   clear(); await cbq(f2, 'rc', MSG);
-  let al = rcAlert(); assert.ok(al && /Kanal <1>/.test(al.params.text) && /My YouTube/.test(al.params.text), 'alert lists the missing channels'); assert.ok(al.params.text.length <= 200);
-  assert.equal(await stars(), 35); assert.ok(!log.some((l) => l.method === 'editMessageText'), 'message stays while something is missing');
-  // member of the Telegram channel: only YouTube is missing, the telegram button gets a check mark
-  member.add('@kanal:7102');
-  clear(); await cbq(f2, 'rc', MSG);
+  let al = rcAlert(); assert.ok(al.params.text.length <= 200); assert.ok(!log.some((l) => l.method === 'editMessageText'), 'message stays while something is missing');
   al = rcAlert(); assert.ok(al && !/Kanal/.test(al.params.text) && /My YouTube/.test(al.params.text), 'alert lists only the missing channel');
   const mk = log.find((l) => l.method === 'editMessageReplyMarkup'); assert.ok(mk && mk.params.message_id === 55, 'buttons refreshed');
   assert.ok(mk.params.reply_markup.inline_keyboard[0][0].text.startsWith('✅') && !mk.params.reply_markup.inline_keyboard[1][0].text.startsWith('✅'), 'done channel marked');
@@ -605,6 +619,8 @@ ok('blocked user ignored');
   clear(); await msgRaw(f3, `/start ref_${rcode}`);
   assert.ok(sent(7103, /Til|til/) && !callbackOf(/sovg'a qiling|gift/), 'language picker first, no join message yet');
   clear(); await cbqRaw(f3, 'ls:en', { message_id: 9, chat: { id: 7103 }, text: 'x' });
+  const g3 = callbackOf(/Join our channel/); assert.ok(g3 && buttons(g3).at(-1).text === '✅ Check' && !callbackOf(/gift/), 'gate in English after the pick');
+  member.add('@kanal:7103'); clear(); await cbqRaw(f3, 'gc', { message_id: 8, chat: { id: 7103 }, text: 'g' });
   const j3 = callbackOf(/gift/); assert.ok(j3 && j3.params.chat_id === 7103, 'join message in English after the pick'); assert.equal(buttons(j3).at(-1).text, '✅ Check');
   clear(); await msgRaw(f3, '/start'); assert.ok(callbackOf(/gift/), 'shown again on the next /start');
   clear(); await cbqRaw(f3, 'rc', { message_id: 10, chat: { id: 7103 }, text: 'x' });
@@ -647,7 +663,7 @@ ok('blocked user ignored');
   clear(); await msg(admin, '/user 7100'); assert.ok(sent(9001, /105 ⭐/));
   await msg(admin, '/refstars 35'); assert.equal(core.refStars(), 35);
   await db.deleteRefChannel(tgc.id); await db.deleteRefChannel(yt.id); globalThis.__member = null;
-  ok('referral v2 in the bot: no-channel instant reward, join message + rc (alert lists missing, buttons refreshed, edit on success, double tap), language-first flow, daily cap, profile / list wording, /refstars');
+  ok('referral v2 in the bot: mandatory Telegram channel (gate message, commands / text / old buttons locked, /lang open, gc check), no-channel instant reward, join message + rc (alert lists missing, buttons refreshed, edit on success, double tap), language-first flow, daily cap, profile / list wording, /refstars');
 }
 
 // ---------- admin credits: only "karta" marks them as income ----------
