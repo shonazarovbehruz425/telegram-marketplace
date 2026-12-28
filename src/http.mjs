@@ -11,7 +11,7 @@ import { tagCatalog } from './tts-tags.mjs';
 // what the Mini App may report (anything else is ignored)
 const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
   'lang_gate', 'share', 'ref_copy', 'phone', 'fullscreen', 'faq', 'hist_all', 'dl', 'send_bot', 'id_copy', 'section', 'item_view', 'item_copy',
-  'tts_gen', 'tts_voice', 'tts_play', 'tts_dl', 'tts_tag', 'tts_vlang']);
+  'tts_gen', 'tts_voice', 'tts_play', 'tts_dl', 'tts_tag', 'tts_vlang', 'ref_join', 'ref_join_ok', 'ref_open', 'ref_later']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -196,8 +196,33 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     if (row.is_blocked) return json(res, 403, { error: t.e_blocked });
     const route = `${req.method} ${url.pathname}`;
 
+    // ---- referral v2 in the Mini App: an invited friend who skipped the bot's "join the channels" message sees the same channels here.
+    // The links are THIS friend's own (signed for them only); "Check" is the bot's ✅ Tekshirish (core.checkReferral pays the inviter once).
+    const refName = async (id) => { const u = id ? await db.getUser(id) : null; return u?.first_name || ''; };
+    const refView = (channels) => channels.filter((c) => /^(https?:\/\/|tg:\/\/)/i.test(c.url || '')).map((c) => ({ id: c.id, kind: c.kind, title: c.title, url: c.url, done: !!c.done }));
+    if (route === 'GET /api/ref/join') {
+      const pend = await db.pendingReferral(user.id);
+      if (!pend) return json(res, 200, { pending: false });
+      const st = await core.refStatus(user.id);
+      if (st.channels.every((c) => c.done)) {   // nothing left to join (or no active channels): settle it now, as the bot does after /start
+        const r = await core.checkReferral(user.id);
+        if (r.rewarded || r.reason === 'none') return json(res, 200, { pending: false, done: true, inviter: await refName(pend.referrer_id) });
+      }
+      return json(res, 200, { pending: true, inviter: await refName(pend.referrer_id), stars: core.refStars(), channels: refView(st.channels) });
+    }
+    if (route === 'POST /api/ref/check') {
+      const pend = await db.pendingReferral(user.id);
+      const r = await core.checkReferral(user.id);
+      if (r.rewarded || r.reason === 'none') return json(res, 200, { ok: true, inviter: await refName(r.referrerId || pend?.referrer_id) });
+      if (r.reason === 'capped') return json(res, 200, { ok: false, reason: 'capped', message: t.ref_capped });
+      if (r.reason === 'retry') return json(res, 200, { ok: false, reason: 'retry', message: t.ref_retry });
+      const miss = new Set(r.missing.map((c) => c.id));
+      const channels = refView((await core.refChannels()).map((c) => ({ id: c.id, kind: c.kind, title: c.title, url: core.trackedUrl(c, user.id), done: !miss.has(c.id) })));
+      return json(res, 200, { ok: false, reason: 'pending', message: t.ref_missing(r.missing.map((c) => c.title).join(', ').slice(0, 100)).replace(/<[^>]+>/g, ''), channels });
+    }
+
     if (route === 'GET /api/state') {
-      const [paid, prof, history, refChannels, views] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id), core.refChannels(), viewCounts()]);
+      const [paid, prof, history, refChannels, views, refPend] = await Promise.all([db.userPaid(user.id), db.profile(user.id), db.userHistory(user.id), core.refChannels(), viewCounts(), db.pendingReferral(user.id)]);
       const paidMap = new Map();
       for (const o of paid) { const l = paidMap.get(o.product_id); if (l) l.push(o); else paidMap.set(o.product_id, [o]); }   // userPaid() is newest first
       const state = {
@@ -214,6 +239,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
             pending: prof?.referrals_pending || 0, stars: prof?.referral_stars || 0, earnedUzs: prof?.referral_earned || 0, perFriend: core.refStars(),
             channels: refChannels.map((c) => ({ kind: c.kind, title: c.title })),
           },
+          refJoin: !!refPend,   // an invited friend whose inviter is not rewarded yet: the app shows the channels to join (GET /api/ref/join)
         },
         history,
         tts: { on: core.tts.enabled() },   // the "Ovoz" dock tab is shown only while customers can actually generate

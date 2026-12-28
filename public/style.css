@@ -1068,3 +1068,17 @@ html.lite .tvl.on,html.lite .tv-row.tv-swap .tv{animation:none}
 .tts-go.busy.prog::after{display:none}
 .tts-go .tg-pct{font:800 16px/22px var(--f-mono);font-style:normal;color:var(--yellow);min-width:3.2ch;text-align:left}
 .tts-go.busy.prog::before{content:"";position:absolute;inset:0;width:var(--p,0%);background:linear-gradient(90deg,rgba(255,214,10,.08),rgba(255,214,10,.16));transition:width .6s cubic-bezier(.2,.8,.3,1);pointer-events:none}
+/* referral: join the channels (invited friend) */
+.refj{z-index:110}
+.refj-p{margin:0;font-size:14px;line-height:1.45;color:var(--ink);opacity:.82}
+.refj-list{display:flex;flex-direction:column;gap:8px}
+.refj-ch{display:flex;align-items:center;gap:10px;width:100%;padding:12px 14px;border:2px solid var(--ink);border-radius:16px;background:#fff;box-shadow:3px 3px 0 var(--ink);font:inherit;color:var(--ink);text-align:left;cursor:pointer;animation:fadeUp .3s cubic-bezier(.2,.8,.2,1) backwards;animation-delay:calc(var(--i) * 60ms);transition:transform .12s,box-shadow .12s}
+.refj-ch:active{transform:translate(2px,2px);box-shadow:1px 1px 0 var(--ink)}
+.refj-ch b{flex:1;min-width:0;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.refj-ic{font-size:20px;line-height:1}
+.refj-go{font-size:12px;font-weight:800;padding:4px 10px;border-radius:999px;background:var(--yellow);border:1.5px solid var(--ink);white-space:nowrap}
+.refj-ch.done{background:#eafbe9}
+.refj-ch.done .refj-go{background:#fff;opacity:.75}
+.refj-msg{margin:0;font-size:13px;font-weight:600}
+.refj-msg.bad{color:#c62828}.refj-msg.ok{color:#2e7d32}
+.refj-later{background:none;border:0;font:inherit;font-size:14px;font-weight:700;color:var(--ink);opacity:.6;padding:6px;cursor:pointer}

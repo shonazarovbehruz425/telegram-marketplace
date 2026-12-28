@@ -407,6 +407,48 @@ const goFetch = (u) => fetch(u, { redirect: 'manual' });
   ok('/api/state me.referral: { link, count, rewarded, pending, stars, earnedUzs, perFriend, channels:[{kind,title}] } and no percent / no urls');
 }
 
+// ---------- Mini App: the invited friend sees the channels to join (GET /api/ref/join), "Check" = POST /api/ref/check ----------
+{
+  await wipeChannels(); await db.setSetting('ref_daily_cap', '0');
+  const tgc = await addChan({ title: 'MiniKanal', chat_id: '@minikanal', url: 'https://t.me/minikanal' });
+  chats.set('@minikanal', { id: -100777, type: 'channel', title: 'MiniKanal', username: 'minikanal' });
+  const yt = await db.addRefChannel({ kind: 'youtube', title: 'MiniYT', url: 'https://youtube.com/@mini' });
+  const { inviter, friends: [f, g] } = await family(2);
+  const U = (id, p, body) => fetch(`${url}${p}`, { method: body ? 'POST' : 'GET', headers: { 'x-dev-user': String(id), 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  const st = async (id) => (await U(id, '/api/state')).body;
+  assert.equal((await st(f)).me.refJoin, true, 'pending friend: the app is told to show the channels');
+  assert.equal((await st(inviter)).me.refJoin, false, 'not invited: nothing to show');
+  assert.deepEqual((await U(inviter, '/api/ref/join')).body, { pending: false });
+  const iname = (await db.getUser(inviter)).first_name;   // dev auth renames a user who opened the app
+  let r = await U(f, '/api/ref/join');
+  assert.equal(r.status, 200); assert.equal(r.body.pending, true); assert.equal(r.body.inviter, iname); assert.equal(r.body.stars, 35);
+  assert.deepEqual(r.body.channels.map((c) => [c.kind, c.title, c.done]), [['telegram', 'MiniKanal', false], ['youtube', 'MiniYT', false]]);
+  assert.equal(r.body.channels[0].url, 'https://t.me/minikanal');
+  assert.match(r.body.channels[1].url, new RegExp(`^https://shop\\.example\\.test/go/${yt.id}\\?u=${f}&s=`), 'the YouTube link is this friend\'s own tracked link');
+  const gl = (await U(g, '/api/ref/join')).body.channels[1].url; assert.notEqual(gl, r.body.channels[1].url, 'every friend has a different signature');
+  // check before joining: not done, the marks come back, nothing paid
+  r = await U(f, '/api/ref/check', {});
+  assert.equal(r.body.ok, false); assert.equal(r.body.reason, 'pending'); assert.match(r.body.message, /MiniKanal/); assert.doesNotMatch(r.body.message, /<b>/);
+  assert.deepEqual(r.body.channels.map((c) => c.done), [false, false]); assert.equal(await db.starsBalance(inviter), 0);
+  // joins the Telegram channel + opens the YouTube link -> check pays the inviter once
+  members.set(`MiniKanal:${f}`, { status: 'member' });
+  assert.equal((await goFetch(r.body.channels[1].url.replace('https://shop.example.test', url))).status, 302);
+  r = await U(f, '/api/ref/check', {});
+  assert.deepEqual(r.body, { ok: true, inviter: iname }); assert.equal(await db.starsBalance(inviter), 35);
+  assert.equal(sentTo(inviter, /35/).length >= 1, true, 'the inviter is told in the bot');
+  assert.equal((await st(f)).me.refJoin, false, 'done: the app stops asking');
+  assert.deepEqual((await U(f, '/api/ref/check', {})).body.ok, true, 'a second tap is harmless'); assert.equal(await db.starsBalance(inviter), 35, 'paid once');
+  // a friend already in everything: opening the app settles it at once
+  members.set(`MiniKanal:${g}`, { status: 'member' }); assert.equal((await goFetch(gl.replace('https://shop.example.test', url))).status, 302);
+  assert.deepEqual((await U(g, '/api/ref/join')).body, { pending: false, done: true, inviter: iname }); assert.equal(await db.starsBalance(inviter), 70);
+  // the page side: sheet, buttons, events allowed
+  const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8'); const i18n = fs.readFileSync(path.join(root, 'public', 'i18n.js'), 'utf8');
+  assert.ok(appJs.includes("api('/api/ref/join')") && appJs.includes("api('/api/ref/check', {})") && /refJoin && !\$\('#refJ'\)\) refJoinShow\(\)/.test(appJs));
+  for (const k of ['refj_h', 'refj_p', 'refj_check', 'refj_later', 'refj_done']) assert.equal((i18n.match(new RegExp(`\\b${k}:`, 'g')) || []).length, 3, `${k} in uz / en / ru`);
+  await wipeChannels(); chats.delete('@minikanal');
+  ok('Mini App: an invited friend gets the channels (own links) on open, "Check" pays the inviter once, done = no more asking');
+}
+
 // ---------- admin API ----------
 {
   await wipeChannels();

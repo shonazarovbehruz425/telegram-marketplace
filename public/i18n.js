@@ -10,6 +10,10 @@ const cnt = (n, dot, k, m) => {
 };
 window.I18N = {
   uz: {
+    refj_h: (s) => `Do'stingizga ${s} ⭐ sovg'a qiling!`, refj_by: (n) => `Sizni ${n} taklif qildi.`,
+    refj_p: "Quyidagi kanallarga a'zo bo'ling va «Tekshirish» ni bosing - sizni taklif qilgan do'stingiz sovg'a oladi.",
+    refj_open: "A'zo bo'lish", refj_joined: "A'zo", refj_check: '✅ Tekshirish', refj_later: 'Keyinroq',
+    refj_done: (n) => (n ? `Rahmat! ${n} sovg'asini oldi 🎉` : "Rahmat! Do'stingiz sovg'asini oldi 🎉"),
     name: "O'zbekcha", flag: '🇺🇿', uzs: "so'm", cats: {},
     err: 'Xatolik', ok_copied: 'Nusxalandi', id_copied: 'ID nusxalandi',
     dock_catalog: 'Katalog', dock_mine: 'Xaridlar', dock_profile: 'Profil',
@@ -124,6 +128,10 @@ window.I18N = {
   },
 
   en: {
+    refj_h: (s) => `Give your friend a ${s} ⭐ gift!`, refj_by: (n) => `You were invited by ${n}.`,
+    refj_p: 'Join the channels below and tap "Check" - the friend who invited you gets a gift.',
+    refj_open: 'Join', refj_joined: 'Joined', refj_check: '✅ Check', refj_later: 'Later',
+    refj_done: (n) => (n ? `Thank you! ${n} received the gift 🎉` : 'Thank you! Your friend received the gift 🎉'),
     name: 'English', flag: '🇬🇧', uzs: 'UZS',
     cats: { 'Animatsiya': 'Animation', '3D video': '3D video', 'Hujjatli video': 'Documentary', 'Geografiya': 'Geography', 'Vositalar': 'Tools', 'Boshqa': 'Other' },
     err: 'Error', ok_copied: 'Copied', id_copied: 'ID copied',
@@ -225,6 +233,10 @@ window.I18N = {
   },
 
   ru: {
+    refj_h: (s) => `Подарите другу ${s} ⭐!`, refj_by: (n) => `Вас пригласил(а) ${n}.`,
+    refj_p: 'Подпишитесь на каналы ниже и нажмите «Проверить» - пригласивший вас друг получит подарок.',
+    refj_open: 'Подписаться', refj_joined: 'Подписан', refj_check: '✅ Проверить', refj_later: 'Позже',
+    refj_done: (n) => (n ? `Спасибо! ${n} получил(а) подарок 🎉` : 'Спасибо! Ваш друг получил подарок 🎉'),
     name: 'Русский', flag: '🇷🇺', uzs: 'сум',
     cats: { 'Animatsiya': 'Анимация', '3D video': '3D-видео', 'Hujjatli video': 'Документальные', 'Geografiya': 'География', 'Vositalar': 'Инструменты', 'Boshqa': 'Другое' },
     err: 'Ошибка', ok_copied: 'Скопировано', id_copied: 'ID скопирован',

@@ -456,7 +456,7 @@ async function chooseLang(l) {
   state.langBusy = true;
   applyLang(l);
   hideLangGate();
-  try { await api('/api/lang', { lang: l }); state.me.lang = l; state.me.lang_chosen = true; refresh().catch(() => {}); }   // product texts come back in the new language
+  try { await api('/api/lang', { lang: l }); state.me.lang = l; state.me.lang_chosen = true; refresh().catch(() => {}); if (state.me.refJoin) refJoinShow(); }   // product texts come back in the new language
   catch (e) { applyLang(prev); toast(e.message, true); }
   state.langBusy = false;
 }
@@ -469,6 +469,61 @@ function showLangGate() {
   document.body.appendChild(d);
 }
 function hideLangGate() { $('#langgate')?.remove(); }
+
+// ---------- referral: an invited friend joins the admin's channels (same as the bot's message after /start) ----------
+// shown on every app start while the referral is pending (like the bot after every /start); "Later" hides it for this session only.
+// Coming back from a channel (the app becomes visible again) re-reads the marks without a tap.
+const REF_IC = { telegram: '✈️', youtube: '▶️', instagram: '📸', other: '🔗' };
+let refJ = null;
+async function refJoinShow(force = false) {
+  if (!force) { try { if (sessionStorage.getItem('refLater') === '1') return; } catch {} }
+  if ($('#langgate') || refJ?.busy) return;
+  refJ = { ...(refJ || {}), busy: true };
+  try {
+    const d = await api('/api/ref/join');
+    if (!d.pending) { refJoinClose(); if (d.done && refJ?.shown) refJoinDone(d.inviter); return; }
+    refJ = { ...refJ, ...d, shown: true }; refJoinPaint();
+    if (!refJ.tracked) { refJ.tracked = true; track('ref_join', String(d.channels.length)); }
+  } catch {} finally { if (refJ) refJ.busy = false; }
+}
+function refJoinPaint(note = '', ok = false) {
+  if (!refJ?.channels) return;
+  let m = $('#refJ');
+  if (!m) { m = document.createElement('div'); m.id = 'refJ'; m.className = 'modal refj'; document.body.appendChild(m); }
+  const left = refJ.channels.filter((c) => !c.done).length;
+  m.innerHTML = `<div class="modal-card refj-card" role="dialog" aria-modal="true" aria-labelledby="refJh">
+    <h3 id="refJh">${EM('gift')} ${esc(_t('refj_h', fmt(refJ.stars || 0)))}</h3>
+    <p class="refj-p">${refJ.inviter ? `${esc(_t('refj_by', refJ.inviter))} ` : ''}${esc(_t('refj_p'))}</p>
+    <div class="refj-list">${refJ.channels.map((c, i) => `<button type="button" class="refj-ch${c.done ? ' done' : ''}" data-refch="${i}" style="--i:${i}"><span class="refj-ic">${c.done ? '✅' : REF_IC[c.kind] || '🔗'}</span><b>${esc(c.title)}</b><span class="refj-go">${c.done ? esc(_t('refj_joined')) : esc(_t('refj_open'))}</span></button>`).join('')}</div>
+    <p class="refj-msg ${ok ? 'ok' : 'bad'}" role="status"${note ? '' : ' hidden'}>${esc(note)}</p>
+    <button type="button" class="btn-ink btn-block" data-refcheck${refJ.checking ? ' disabled' : ''}>${esc(_t('refj_check'))}${left ? ` <small class="tnum">(${left})</small>` : ''}</button>
+    <button type="button" class="refj-later" data-reflater>${esc(_t('refj_later'))}</button></div>`;
+}
+function refJoinClose() { const m = $('#refJ'); if (!m) return; m.classList.add('closing'); setTimeout(() => m.remove(), 180); }
+function refJoinDone(inviter) {
+  refJoinClose(); refJ = null;
+  toast(_t('refj_done', inviter || '')); tg?.HapticFeedback?.notificationOccurred('success');
+  refresh().catch(() => {});
+}
+async function refJoinCheck() {
+  if (!refJ || refJ.checking) return;
+  refJ.checking = true; refJoinPaint();
+  try {
+    const r = await api('/api/ref/check', {});
+    refJ.checking = false;
+    if (r.ok) { track('ref_join_ok'); return refJoinDone(r.inviter); }
+    if (r.channels) refJ.channels = r.channels;
+    refJoinPaint(r.message || '', false); tg?.HapticFeedback?.notificationOccurred('warning');
+  } catch (e) { refJ.checking = false; refJoinPaint(e.message, false); }
+}
+function refJoinOpen(i) {
+  const c = refJ?.channels?.[i]; if (!c) return;
+  track('ref_open', c.kind);
+  if (/^https:\/\/t\.me\//i.test(c.url) && tg?.openTelegramLink) tg.openTelegramLink(c.url);
+  else if (tg?.openLink && /^https?:\/\//i.test(c.url)) tg.openLink(c.url);
+  else window.open(c.url, '_blank', 'noopener');
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && $('#refJ')) setTimeout(() => refJoinShow(true), 600); });
 
 // ---------- promo code (profile) ----------
 function promoHtml() {
@@ -1542,6 +1597,7 @@ async function refresh({ quiet = false } = {}) {
     return true;
   }
   if (d.me && d.me.lang_chosen === false) showLangGate();
+  else if (d.me?.refJoin && !$('#refJ')) refJoinShow();
   if (!state.rendered) { render(); return true; }
   renderHeader();
   if (state.tab === 'catalog') { if (pv || secRun) state.dirty = true; else renderList(true); }
@@ -1735,6 +1791,9 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-pwt]'))) { togglePw(Number(x.dataset.pwt), x); return; }
   if ((x = t.closest('[data-olink]'))) { const u = reveals.get(Number(x.dataset.olink))?.d.fields?.link; if (u && /^https?:\/\//i.test(u)) { if (tg?.openLink) tg.openLink(u); else window.open(u, '_blank', 'noopener'); } return; }
   if ((x = t.closest('[data-lang]'))) { chooseLang(x.dataset.lang); return; }
+  if ((x = t.closest('[data-refch]'))) { refJoinOpen(Number(x.dataset.refch)); return; }
+  if (t.closest('[data-refcheck]')) { refJoinCheck(); return; }
+  if (t.closest('[data-reflater]')) { try { sessionStorage.setItem('refLater', '1'); } catch {} track('ref_later'); refJoinClose(); return; }
   if ((x = t.closest('[data-ptab]'))) {
     if (x.dataset.ptab === state.ptab) return;
     state.ptab = x.dataset.ptab; track('view', placeNow());
