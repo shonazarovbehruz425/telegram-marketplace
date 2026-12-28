@@ -57,7 +57,8 @@ const TOOLS = [
       + 'Give the user the file, not just links: if you can write files or run commands on the user\'s computer, save the audio (or download download_url) into their Downloads folder under file_name and tell them the full path; '
       + 'otherwise present the attached audio. The file is also sent to the user\'s Telegram chat with the youtube-plugin bot. '
       + 'Emotions: put a cue in square brackets before the words it applies to, e.g. "[happy] Hello! [whispering] This is a secret." Common cues: [happy] [excited] [sad] [calm] [angry] [whispering] [laughing] [break]. '
-      + 'Uses the user\'s free daily characters; long texts take up to a few minutes.',
+      + 'Uses the user\'s free daily characters; long texts take up to a few minutes. '
+      + 'SPEED: up to 4 generate_voice calls of one user run AT THE SAME TIME - for several texts (or a long text split into parts) send the calls in parallel instead of one after another.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -117,7 +118,7 @@ export function createMcp({ db, core, limited = () => false }) {
       case 'empty': return 'The text has nothing to read aloud (only [cues] or spaces).';
       case 'too_long': return `The text is too long: ${r.chars} characters, at most ${r.max} per request. Split it and call generate_voice for each part.`;
       case 'cues': return `Too many [emotion] cues: at most ${r.max} per text.`;
-      case 'running': return 'Another voice of this user is still being generated. Wait until it is ready, then try again.';
+      case 'running': return `${r.max || 4} voices of this user are already being generated at once (the limit). Wait until one is ready, then send the next.`;
       case 'busy': return 'The voice service is busy. Try again in a minute.';
       default: return 'The voice could not be generated. Nothing was charged. Try again in a minute.';
     }
@@ -154,7 +155,7 @@ export function createMcp({ db, core, limited = () => false }) {
         if (!v) return fail(`Unknown voice "${String(args.voice).slice(0, 60)}". Call list_voices for the ids.`);
         voiceId = v._id;
       }
-      if (limited(`mcp-gen:${uid}`, 12, 60000)) return fail('Too many requests. Wait a minute.');
+      if (limited(`mcp-gen:${uid}`, 30, 60000)) return fail('Too many requests. Wait a minute.');
       // maxCost 0: an AI never spends the customer's money, only the free allowance
       const r = await tts.generate(uid, { text: args.text, voiceId, format: args.format || null, source: 'mcp', maxCost: 0 });
       if (!r.ok) {
@@ -168,7 +169,6 @@ export function createMcp({ db, core, limited = () => false }) {
       const t = tr(user.lang);
       try { await tts.sendToChat(uid, r, { caption: t.tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration, r.format) }); }
       catch (e) { console.error('[mcp send]', r.job.id, e.message); }
-      tts.clearProgress(uid);
       const path = tts.audioUrl(r.job.id, uid, r.format, 7 * 24 * 3600);
       const out = {
         url: abs(path), download_url: abs(`${path}&dl=1`), format: r.format, duration_seconds: Math.round((Number(r.job.duration) || 0) * 10) / 10,
@@ -212,6 +212,7 @@ export function createMcp({ db, core, limited = () => false }) {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: MCP_NAME, title: 'YouTube Plugin', version: '1.0.0' },
           instructions: 'youtube-plugin turns text into natural speech. Use list_voices to choose a voice (Uzbek, English, Russian ...), then generate_voice with the text; '
+            + 'up to 4 generate_voice calls run at the same time, so send several texts in parallel to finish sooner; '
             + 'put [emotion] cues like [happy] or [whispering] before words to change how they are read. get_usage shows the free characters left today.',
         });
         break;

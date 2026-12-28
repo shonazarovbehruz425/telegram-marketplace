@@ -23,11 +23,13 @@ const storage = createStorage({ r2: null, dataDir: fs.mkdtempSync(path.join(os.t
 let n = 0; const ok = (m) => console.log('ok', ++n, m);
 
 const FISH_IDS = ['f1sh0000000000000000000000000uz1', 'f1sh0000000000000000000000000en1'];
-const fish = { calls: [] };
+const fish = { calls: [], delay: 0, live: 0, peak: 0 };
 const ttsFetch = async (url, opts = {}) => {
   const u = new URL(url);
   if (u.hostname === 'api.fish.audio' && u.pathname === '/v1/tts') {
     const body = JSON.parse(opts.body); fish.calls.push({ ...body, model: opts.headers.model });
+    fish.live++; fish.peak = Math.max(fish.peak, fish.live);
+    try { if (fish.delay) await new Promise((r) => setTimeout(r, fish.delay)); } finally { fish.live--; }
     if (body.format === 'wav') { const d = 48000; const b = Buffer.alloc(44 + d, 3); b.write('RIFF', 0, 'ascii'); b.writeUInt32LE(36 + d, 4); b.write('WAVE', 8, 'ascii'); b.write('fmt ', 12, 'ascii'); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(24000, 24); b.writeUInt32LE(48000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36, 'ascii'); b.writeUInt32LE(d, 40); return new Response(b, { status: 200 }); }
     return new Response(Buffer.alloc(24000, 7), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
   }
@@ -240,6 +242,35 @@ ok('free only: "Hisobingizda belgilar yetmaydi / tugadi" (uz / ru / en, honest n
   const { default: _ } = { default: null }; void _;
 }
 ok('Mini App profile: GET /api/mcp state, POST /api/mcp/key (URL once + a copy in the bot chat, replaces the old key), POST /api/mcp/delete');
+
+// ---------- speed: several generate_voice calls of one customer run at the same time (4 at most); the bot is not blocked ----------
+{
+  fish.delay = 300; fish.peak = 0;
+  const t0 = Date.now();
+  const four = await Promise.all([1, 2, 3, 4].map((i) => call(KEY, 'generate_voice', { text: `Parallel matn ${i}`, voice: vEn.id })));
+  const took = Date.now() - t0;
+  assert.ok(four.every((x) => !x.isError), four.map((x) => x.content[0].text.slice(0, 80)).join(' | '));
+  assert.equal(fish.peak, 4, 'four at once'); assert.ok(took < 4 * 300, `faster than one by one (${took} ms)`);
+  assert.equal(new Set(four.map((x) => x.structuredContent.url)).size, 4, 'four separate files');
+  // a fifth while four run: told to wait, nothing generated for it
+  fish.delay = 400;
+  const five = await Promise.all([1, 2, 3, 4, 5].map((i) => call(KEY, 'generate_voice', { text: `Beshinchi ${i}`, voice: vEn.id })));
+  const busy = five.filter((x) => x.isError);
+  assert.equal(busy.length, 1); assert.match(busy[0].content[0].text, /4 voices of this user are already being generated at once/);
+  // meanwhile the bot / Mini App still works for the same customer (its own lock and progress)
+  fish.delay = 300;
+  const mcpRun = Promise.all([1, 2].map((i) => call(KEY, 'generate_voice', { text: `Fon ${i}`, voice: vEn.id })));
+  await new Promise((r) => setTimeout(r, 50));
+  const app = await core.tts.generate(U1, { text: 'Ilovadan', source: 'app' });
+  assert.equal(app.ok, true, 'the app is not blocked by MCP jobs'); core.tts.clearProgress(U1);
+  assert.ok((await mcpRun).every((x) => !x.isError));
+  assert.equal(core.tts.progressOf(U1), null, 'MCP jobs never touch the app\'s progress line');
+  fish.delay = 0;
+  const tl = (await rpc(KEY, 'tools/list')).body.result.tools.find((t) => t.name === 'generate_voice');
+  assert.match(tl.description, /up to 4 generate_voice calls of one user run AT THE SAME TIME/);
+  assert.match((await rpc(KEY, 'initialize', { protocolVersion: '2025-06-18' })).body.result.instructions, /send several texts in parallel/);
+}
+ok('speed: 4 generate_voice calls of one customer run at the same time (a 5th is told to wait), the app is not blocked, the AI is told to send in parallel');
 
 // ---------- mandatory channel, switched off ----------
 {

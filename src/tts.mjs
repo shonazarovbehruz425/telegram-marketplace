@@ -399,7 +399,10 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   }
 
   // the per-customer lock: one generation at a time (a double tap / two devices cannot spend the free allowance twice)
-  const running = new Set();
+  // An AI app (MCP) may send several texts at once to finish sooner: up to MCP_PARALLEL generations of one customer run together there
+  // (the free allowance stays exact: db.ttsReserve locks the customer's row). The bot / Mini App keep one at a time and their own progress.
+  const MCP_PARALLEL = 4;
+  const running = new Map();   // lock key -> generations running
   // where each customer's generation is: { stage: 'queue' | 'gen' | 'send', secs: seconds since the request started } (no percent:
   // Fish reports none; long texts run as parallel pieces, see fishPieces)
   const progress = new Map();
@@ -424,9 +427,12 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     // twice the limit + 500 characters (every cue is <= 50 characters, so honest texts never hit it)
     const cues = cueCount(clean);
     if (cues > CUE_MAX || [...clean].length > c.max * 2 + 500) return { error: 'cues', max: CUE_MAX, cues };
-    if (running.has(userId)) return { error: 'running' };
+    const lockKey = source === 'mcp' ? `mcp:${userId}` : userId;
+    const lockMax = source === 'mcp' ? MCP_PARALLEL : 1;
+    const track = source !== 'mcp';   // the progress line belongs to the bot / Mini App generation
+    if ((running.get(lockKey) || 0) >= lockMax) return { error: 'running', max: lockMax };
     if (busy()) return { error: 'busy' };
-    running.add(userId);   // taken before the first await: two taps arriving together cannot both pass
+    running.set(lockKey, (running.get(lockKey) || 0) + 1);   // taken before the first await: two taps arriving together cannot both pass
     try {
       const pf = await prefs(userId);
       const voice = voiceId ? voices().find((v) => v.id === voiceId) : pf.voice;
@@ -439,25 +445,28 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       if (r.error) return r.error === 'insufficient' ? { error: 'insufficient', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) } : { error: 'failed' };
       inFlight.add(r.job.id);
       try {
-        progress.delete(userId); setProgress(userId, { stage: 'queue' });
+        if (track) { progress.delete(userId); setProgress(userId, { stage: 'queue' }); }
         let out;
         await teamsReady();
-        try { out = await fishPieces(clean, voice.id, sp, fmt, () => setProgress(userId, { stage: 'gen' })); }
+        try { out = await fishPieces(clean, voice.id, sp, fmt, () => { if (track) setProgress(userId, { stage: 'gen' }); }); }
         catch (e) {
           const f = await db.ttsFail(r.job.id, e.message).catch(() => null);
           console.error('[tts]', r.job.id, e.message);
           if (e.status === 401 || e.status === 402 || e.status === 400) core.notifyAdmins?.(`🎙 <b>Ovoz yaratilmadi</b> (Fish Audio): <code>${String(e.message).replace(/[<&>]/g, '')}</code>`).catch?.(() => {});
           return { error: 'failed', refunded: f?.refunded || 0, balance: f?.balance ?? r.balance, reason: e.status === 400 ? 'voice' : 'provider' };
         }
-        setProgress(userId, { stage: 'send' });
+        if (track) setProgress(userId, { stage: 'send' });
         remember(r.job.id, out.audio);
         const secs = audioSeconds(out.audio, fmt);
         const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: secs, model: out.model })
           || { ...r.job, status: 'ok', size_bytes: out.audio.length, duration: secs };
         return { ok: true, job, audio: out.audio, voice, format: fmt, cost: r.cost, freeChars: r.freeChars, balance: r.balance };
       } finally { inFlight.delete(r.job.id); }
-    } catch (e) { progress.delete(userId); throw e; }
-    finally { running.delete(userId); if (progress.get(userId)?.stage !== 'send') progress.delete(userId); }   // 'send': the caller clears it after the chat upload
+    } catch (e) { if (track) progress.delete(userId); throw e; }
+    finally {
+      const n = (running.get(lockKey) || 1) - 1; if (n > 0) running.set(lockKey, n); else running.delete(lockKey);
+      if (track && progress.get(userId)?.stage !== 'send') progress.delete(userId);   // 'send': the caller clears it after the chat upload
+    }   // 'send': the caller clears it after the chat upload
   }
 
   // admin: voices from the Fish Audio library (own ones with self=true) to pick from
@@ -537,5 +546,5 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   }
   const clearProgress = (uid) => progress.delete(uid);
   const piecesOf = (text) => splitPieces(text, pieceOpts(text));   // how generate() would cut this text right now (tests, admin)
-  return { piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+  return { MCP_PARALLEL, piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
 }
