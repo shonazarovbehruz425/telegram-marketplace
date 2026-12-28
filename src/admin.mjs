@@ -562,6 +562,7 @@ export function createAdmin({ db, core, tg, env, root }) {
   }
   async function ttsOverview(days) {
     const d = [1, 7, 30].includes(Number(days)) ? Number(days) : 7;
+    await core.tts.teamsReady?.();   // which Fish accounts the keys belong to (cached 6 h): the header shows accounts / parallel slots
     const config = core.tts.config();
     return { config, keySet: config.keySet, enabled: core.tts.enabled(), speeds: core.tts.SPEEDS, stats: await db.ttsStats(d) };
   }
@@ -1043,10 +1044,11 @@ export function createAdmin({ db, core, tg, env, root }) {
         chars: j.chars, freeChars: j.free_chars, cost: Number(j.cost_uzs) || 0, voice: j.voice_name, voiceId: j.voice_id, speed: Number(j.speed) || 1, model: j.model, format: j.format,
         status: j.status, error: j.error || '', duration: Number(j.duration) || 0, size: Number(j.size_bytes) || 0, created: Number(j.created) || 0, done: Number(j.done) || 0 } });
     }
-    if (route === 'POST /tts/settings') {   // { on, model, free_daily, price, max }: every key optional; all are checked before anything is stored
+    if (route === 'POST /tts/settings') {   // { on, model, latency, free_daily, price, max }: every key optional; all are checked before anything is stored
       const b = await readJson(req);
       const set = [];
       if (b.model !== undefined) { if (!TTS_MODELS.includes(b.model)) return json(res, 400, { error: `Model noto'g'ri (${TTS_MODELS.join(' / ')})`, field: 'model' }); set.push(['tts_model', b.model]); }
+      if (b.latency !== undefined) { if (!core.tts.LATENCIES.includes(b.latency)) return json(res, 400, { error: `Tezlik rejimi noto'g'ri (${core.tts.LATENCIES.join(' / ')})`, field: 'latency' }); set.push(['tts_latency', b.latency]); }
       for (const [k, s, lo, label] of TTS_NUMS) {
         if (b[k] === undefined) continue;
         const v = int(b[k]);

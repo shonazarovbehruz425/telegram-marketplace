@@ -302,12 +302,21 @@ ok('voice language: English default, the voice always belongs to the shown langu
     return new Response(Buffer.alloc(1000, idx + 1), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
   };
   const t3 = createTts({ env, db, core, tg, fetchImpl: slow });
+  await t3.teamsReady();
+  // generate() cuts by the free Fish slots (1 key = 1 account = 5 slots -> 4 for one customer): 250..600 characters, one round
+  lp.splice(0, lp.length, ...t3.piecesOf(long));
+  assert.ok(lp.length >= 4 && lp.every((x) => [...x].length <= 600 && sc(x) > 0), `pieces of at most 600 characters, at least 4 (${lp.length})`);
+  assert.equal(lp.join(' ').replace(/\s+/g, ' '), long);
+  assert.deepEqual(t3.piecesOf('a'.repeat(300)), ['a'.repeat(300)], 'up to 300 characters: one request');
   const UP = 7061; await db.touchUser({ id: UP, first_name: 'P', username: 'p7061', language_code: 'uz' }); await db.creditBalance(UP, 10000000, 'admin', 'test');
   await db.setSetting('tts_max', '5000');
   // short: one request, latency normal
   let r = await t3.generate(UP, { text: short, format: 'mp3' });
-  assert.equal(r.ok, true); assert.equal(calls.length, 1); assert.equal(calls[0].text, short); assert.equal(calls[0].latency, 'normal');
+  assert.equal(r.ok, true); assert.equal(calls.length, 1); assert.equal(calls[0].text, short); assert.equal(calls[0].latency, 'balanced', 'Fish default latency');
   t3.clearProgress(UP);
+  await db.setSetting('tts_latency', 'normal'); calls.length = 0;
+  r = await t3.generate(UP, { text: short, format: 'mp3' }); assert.equal(calls[0].latency, 'normal', 'admin choice: best quality'); t3.clearProgress(UP);
+  await db.setSetting('tts_latency', 'nonsense'); assert.equal(t3.config().latency, 'balanced'); await db.setSetting('tts_latency', '');
   // long MP3: parallel, in order, progress = seconds
   calls.length = 0; const seen = [];
   const t0 = Date.now(); const job = t3.generate(UP, { text: long, format: 'mp3' });
@@ -315,7 +324,7 @@ ok('voice language: English default, the voice always belongs to the shown langu
   while (!done) { const pg = t3.progressOf(UP); if (pg) seen.push(pg); await sleep(10); }
   r = await job; const took = Date.now() - t0;
   assert.equal(r.ok, true); assert.equal(calls.length, lp.length, 'one request per piece');
-  assert.equal(peak, 3, 'three pieces at once for one customer');
+  assert.equal(peak, 4, 'four pieces at once for one customer (5 slots, one kept for others)');
   assert.ok(took < 60 * lp.length * 0.6, `parallel is faster than one by one (${took} ms for ${lp.length} pieces)`);
   assert.deepEqual([...r.audio].filter((_, k) => k % 1000 === 0), lp.map((_, k) => k + 1), 'joined in the text order');
   assert.ok(seen.every((p) => !('pct' in p) && Number.isInteger(p.secs)), 'stage + seconds, no percent');
@@ -323,7 +332,7 @@ ok('voice language: English default, the voice always belongs to the shown langu
   // long WAV: one valid file
   calls.length = 0; peak = 0;
   r = await t3.generate(UP, { text: long, format: 'wav' });
-  assert.equal(r.ok, true); assert.equal(r.audio.readUInt32LE(40), 4800 * lp.length); assert.equal(ws(r.audio), 0.1 * lp.length);
+  assert.equal(r.ok, true); assert.equal(r.audio.readUInt32LE(40), 4800 * lp.length); assert.ok(Math.abs(ws(r.audio) - 0.1 * lp.length) < 1e-6);
   assert.deepEqual(joinWav([r.audio]), r.audio); t3.clearProgress(UP);
   // a piece that times out once is asked again; the job still succeeds
   calls.length = 0; failNext = { text: lp[2], n: 1 };
@@ -337,11 +346,11 @@ ok('voice language: English default, the voice always belongs to the shown langu
   // two customers at once never exceed the shared limit of 4 Fish requests
   failNext = null; peak = 0; const UQ = 7062; await db.touchUser({ id: UQ, first_name: 'Q', username: 'q7062', language_code: 'uz' }); await db.creditBalance(UQ, 10000000, 'admin', 'test');
   const both = await Promise.all([t3.generate(UP, { text: long, format: 'mp3' }), t3.generate(UQ, { text: long, format: 'mp3' })]);
-  assert.ok(both.every((x) => x.ok)); assert.equal(peak, 4, 'shared slots: 4 at most (Fish allows 5, one is kept for the admin test)');
+  assert.ok(both.every((x) => x.ok)); assert.equal(peak, 5, 'shared slots: 5 at most (the Fish account limit)');
   t3.clearProgress(UP); t3.clearProgress(UQ);
   await db.setSetting('tts_max', '1500');
 }
-ok('speed: short text one request; long text in parallel pieces (3 per customer, 4 shared), joined in order (MP3 / WAV), timeout retried once, hard error refunds');
+ok('speed: short text one request (latency balanced / admin normal); long text cut for the free slots, parallel (4 per customer, 5 per account), joined in order (MP3 / WAV), timeout retried once, hard error refunds');
 
 // ---------- several Fish keys: pieces spread over them (4 at once per key), a voice an extra key cannot use goes back to the main key ----------
 {
@@ -361,6 +370,7 @@ ok('speed: short text one request; long text in parallel pieces (3 per customer,
     return new Response(Buffer.alloc(1000, idx + 1), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
   };
   const t4 = createTts({ env: env2, db, core, tg, fetchImpl: multi });
+  lp.splice(0, lp.length, ...t4.piecesOf(long));   // the cut generate() uses (3 accounts -> 15 slots)
   assert.equal(t4.config().keys, 3, 'FISH_API_KEY + FISH_API_KEY_2 + FISH_API_KEYS, duplicates and blanks dropped');
   assert.equal(createTts({ env, db, core, tg, fetchImpl: multi }).config().keys, 1);
   await db.setSetting('tts_max', '10000');
@@ -368,8 +378,8 @@ ok('speed: short text one request; long text in parallel pieces (3 per customer,
   let r = await t4.generate(UK, { text: long, format: 'mp3' });
   assert.equal(r.ok, true); t4.clearProgress(UK);
   assert.deepEqual(Object.keys(used).sort(), ['fish-k2', 'fish-k3', 'fish-test-key'], 'every key works');
-  assert.ok(Object.values(peak).every((n) => n <= 4), 'at most 4 at once per key');
-  assert.ok(Object.values(peak).reduce((a, b) => a + b, 0) > 4, 'more than one key at the same time');
+  assert.ok(Object.values(peak).every((n) => n <= 5), 'at most 5 at once per key (unknown accounts: every key its own)');
+  assert.ok(Object.values(peak).reduce((a, b) => a + b, 0) > 5, 'more than one key at the same time');
   assert.deepEqual([...r.audio].filter((_, k) => k % 1000 === 0), lp.map((_, k) => k + 1), 'joined in order');
   // a private voice: the extra keys answer 404 -> those pieces are made with the main key, the job succeeds, extra keys are left alone for it
   for (const k in used) delete used[k];
@@ -389,7 +399,55 @@ ok('speed: short text one request; long text in parallel pieces (3 per customer,
   const srv = fs.readFileSync(path.join(root, 'src', 'server.mjs'), 'utf8');
   assert.ok(srv.includes("'FISH_API_KEYS'") && srv.includes('`FISH_API_KEY_${i + 2}`'), 'Render env names pass the server whitelist');
 }
-ok('several Fish keys: pieces spread over FISH_API_KEY / _2.. / FISH_API_KEYS (4 at once each), private voice falls back to the main key');
+ok('several Fish keys: pieces spread over FISH_API_KEY / _2.. / FISH_API_KEYS, private voice falls back to the main key');
+
+// ---------- the Fish limit is per ACCOUNT (team): keys of one team share 5 slots; the header teaches the real limit; 429 = wait ----------
+{
+  const long = Array.from({ length: 60 }, (_, k) => `Bu ${k + 1}-gap, u biroz uzunroq bo'lishi kerak va yana davom etadi.`).join(' ');
+  const team = { 'fish-test-key': 'T1', 'fish-k2': 'T1', 'fish-k3': 'T2' };
+  const live = {}, peak = {}; let limitT2 = null, cap429 = null, n429 = 0, selfCalls = 0;
+  let pieces = [];
+  const fx = async (url, opts = {}) => {
+    const u = new URL(url); const k = opts.headers.Authorization.replace('Bearer ', ''); const tm = team[k];
+    if (u.pathname === '/apikey/self') { selfCalls++; return new Response(JSON.stringify({ _id: 'id-' + k, team_id: tm, key_type: 'classic' }), { status: 200, headers: { 'content-type': 'application/json' } }); }
+    if (u.pathname !== '/v1/tts') return ttsFetch(url, opts);
+    const h = { 'content-type': 'audio/mpeg', ...(tm === 'T2' && limitT2 ? { 'ratelimit-limit-concurrency': String(limitT2) } : {}) };
+    if (cap429 && tm === 'T1' && (live.T1 || 0) >= cap429) { n429++; return new Response(JSON.stringify({ message: 'Too many concurrent requests' }), { status: 429, headers: { 'content-type': 'application/json', 'x-fish-error-code': 'concurrency_exceeded' } }); }
+    live[tm] = (live[tm] || 0) + 1; peak[tm] = Math.max(peak[tm] || 0, live[tm]);
+    await sleep(30); live[tm]--;
+    return new Response(Buffer.alloc(1000, pieces.indexOf(JSON.parse(opts.body).text) + 1), { status: 200, headers: h });
+  };
+  const t5 = createTts({ env: { ...env, FISH_API_KEY_2: 'fish-k2', FISH_API_KEY_3: 'fish-k3', TTS_BACKOFF_MS: '5' }, db, core, tg, fetchImpl: fx });
+  assert.equal(t5.config().accounts, null, 'unknown until /apikey/self answers'); assert.equal(t5.config().slots, 15);
+  await t5.teamsReady();
+  assert.equal(t5.config().accounts, 2, 'three keys, two accounts'); assert.equal(t5.config().slots, 10, '5 per account, not per key');
+  await t5.teamsReady(); assert.equal(selfCalls, 3, 'teams are looked up once (cached)');
+  await db.setSetting('tts_max', '20000');
+  const UT = 7064; await db.touchUser({ id: UT, first_name: 'T', username: 't7064', language_code: 'uz' }); await db.creditBalance(UT, 10000000, 'admin', 'test');
+  pieces = t5.piecesOf(long); assert.ok(pieces.length >= 9 && pieces.length <= 10, `10 slots -> ~9 pieces for one customer (${pieces.length})`);
+  let r = await t5.generate(UT, { text: long, format: 'mp3' }); t5.clearProgress(UT);
+  assert.equal(r.ok, true); assert.ok(peak.T1 <= 5 && peak.T2 <= 5, `per account at most 5 (${peak.T1} / ${peak.T2})`); assert.ok(peak.T1 + peak.T2 > 5);
+  assert.deepEqual([...r.audio].filter((_, k) => k % 1000 === 0), pieces.map((_, k) => k + 1), 'joined in order');
+  // the account's real limit from the header (e.g. after a plan change)
+  limitT2 = 2; peak.T2 = 0;
+  r = await t5.generate(UT, { text: long, format: 'mp3' }); t5.clearProgress(UT);
+  assert.equal(r.ok, true); assert.equal(t5.config().slots, 7, 'T2 learned 2 from ratelimit-limit-concurrency');
+  peak.T2 = 0; pieces = t5.piecesOf(long);
+  r = await t5.generate(UT, { text: long, format: 'mp3' }); t5.clearProgress(UT);
+  assert.ok(r.ok && peak.T2 <= 2, 'the learned limit is respected');
+  // the account is busy elsewhere: 429 above 2 at once -> waits and retries, the job still succeeds, nothing refunded
+  cap429 = 2; n429 = 0; limitT2 = null; pieces = t5.piecesOf(long);
+  const bal = Number((await db.getUser(UT)).balance_uzs);
+  r = await t5.generate(UT, { text: long, format: 'mp3' }); t5.clearProgress(UT);
+  assert.equal(r.ok, true, '429 is waited out, not a failure'); assert.ok(n429 > 0, 'the fake did refuse'); assert.ok(Number((await db.getUser(UT)).balance_uzs) < bal, 'charged normally');
+  assert.deepEqual([...r.audio].filter((_, k) => k % 1000 === 0), pieces.map((_, k) => k + 1));
+  cap429 = null;
+  // keys without /apikey/self (old fake): every key its own account, as before
+  const t6 = createTts({ env: { ...env, FISH_API_KEY_2: 'fish-k2' }, db, core, tg, fetchImpl: ttsFetch });
+  await t6.teamsReady(); assert.equal(t6.config().accounts, null); assert.equal(t6.config().slots, 10);
+  await db.setSetting('tts_max', '1500');
+}
+ok('Fish limit per account: keys grouped by /apikey/self team_id (5 slots per account), ratelimit-limit-concurrency learned, 429 waited out');
 
 // CORE_TESTS_END
 

@@ -46,19 +46,22 @@ export const audioSeconds = (buf, format) => (format === 'wav' ? wavSeconds(buf)
 // (s3-pro-free took > 6 minutes for 3 000 characters), short ones are fast. Whole sentences packed to ~PIECE_TARGET characters;
 // a text up to PIECE_ONE characters stays one request. A piece is never only [cues] (Fish rejects text with nothing to say).
 const PIECE_MAX = 500, PIECE_TARGET = 400, PIECE_ONE = 500;
-export function splitPieces(text) {
+// opts (generate() sizes them to the free Fish slots, see pieceOpts): one = a text up to this stays one request, target = wanted piece
+// size, max = no piece longer (a longer sentence is cut at commas / spaces)
+export function splitPieces(text, { one = PIECE_ONE, target: want = PIECE_TARGET, max = PIECE_MAX } = {}) {
+  const pmax = Math.max(50, max);
   const t = String(text ?? '').trim();
   const len = [...t].length;
-  if (len <= PIECE_ONE) return t ? [t] : [];
-  const parts = Math.ceil(len / PIECE_TARGET);
-  const target = Math.min(PIECE_MAX, Math.ceil(len / parts));
-  // sentences (with their closing marks / quotes and the space after); a sentence over PIECE_MAX is cut at commas, then at spaces
+  if (len <= one) return t ? [t] : [];
+  const parts = Math.ceil(len / Math.max(1, want));
+  const target = Math.min(pmax, Math.ceil(len / parts));
+  // sentences (with their closing marks / quotes and the space after); a sentence over pmax is cut at commas, then at spaces
   let sents = t.match(/[^.!?…\n]+(?:[.!?…]+["'»”)\]]*\s*|\n+|$)/g) || [t];
   sents = sents.filter((x) => x.length).flatMap((x) => {
-    if ([...x].length <= PIECE_MAX) return [x];
+    if ([...x].length <= pmax) return [x];
     const words = x.match(/[^,;:\s]+[,;:]?\s*|\s+/g) || [x];
     const out = []; let cur = '';
-    for (const w of words) { if ([...cur].length + [...w].length > PIECE_MAX && cur) { out.push(cur); cur = ''; } cur += w; }
+    for (const w of words) { if ([...cur].length + [...w].length > pmax && cur) { out.push(cur); cur = ''; } cur += w; }
     if (cur) out.push(cur);
     return out;
   });
@@ -117,6 +120,10 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       on: db.getSetting('tts_on') === '1',
       keySet: !!key,
       keys: keys.length,
+      // Fish accounts behind the keys (null until GET /apikey/self answered for every key) and the requests that run at once
+      accounts: teamsOk ? teamList().length : null,
+      slots: capacity(),
+      latency: latency(),
       model: modelOk(envModel) ? envModel : modelOk(db.getSetting('tts_model')) ? db.getSetting('tts_model') : 'auto',
       modelEnv: modelOk(envModel) ? envModel : null,          // the admin panel shows the choice as locked
       modelEnvBad: envModel && !modelOk(envModel) ? envModel : null,   // a typo in Render: ignored, shown as a warning
@@ -182,61 +189,124 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
 
   // ---- Fish Audio ----
   const queue = [];
-  const MAX_PARALLEL = 4;   // Fish Audio allows 5 concurrent API requests on the base plan; one is left for the admin "test" button
-  // one lane per key, MAX_PARALLEL requests each; a request takes the least busy lane that may serve its voice.
+  // ---- Fish concurrency belongs to the Fish TEAM (account), not to the key: "All API keys on your account share these limits"
+  // (docs.fish.audio -> Pricing and rate limits): 5 TTS requests at once without a plan / pay-as-you-go, 10 Starter, 15 Growth, 50 Scale.
+  // Every key's team comes from GET /apikey/self (team_id); the keys of one team share ONE pool. Its size is learned from the
+  // ratelimit-limit-concurrency header; a 429 (the account is busy elsewhere too, e.g. another app on the same key) shrinks it for 30 s.
+  // Until /apikey/self answers every key counts as its own team.
   // A voice another account cannot use (private clone: 400 / 403 / 404) or a dead key (401 / 402) is kept off that lane for 30 min;
   // the main lane (0) is never shut, so every request always has a lane to wait for.
-  const lanes = keys.map((k, i) => ({ key: k, i, active: 0 }));
+  const TEAM_CAP = 5;
+  const backoffMs = Number(env.TTS_BACKOFF_MS) > 0 ? Number(env.TTS_BACKOFF_MS) : 1000;   // first wait after a 429 (tests make it short)
+  const lanes = keys.map((k, i) => ({ key: k, i, active: 0, team: null }));
+  const teams = new Map();   // id -> { id, cap, active, soft, softUntil }
+  const teamOf = (id) => { let t = teams.get(id); if (!t) { t = { id, cap: TEAM_CAP, active: 0, soft: TEAM_CAP, softUntil: 0 }; teams.set(id, t); } return t; };
+  for (const l of lanes) l.team = teamOf(`key:${l.i}`);
+  const capOf = (t) => (t.softUntil > Date.now() ? Math.min(t.cap, t.soft) : t.cap);
+  const teamList = () => [...new Set(lanes.map((l) => l.team))];
+  const capacity = () => teamList().reduce((a, t) => a + t.cap, 0);
   const shut = new Map();   // `${lane}:${voiceId | '*'}` -> until (ms)
   const laneOk = (l, voiceId) => l.i === 0 || !((shut.get(`${l.i}:*`) || 0) > Date.now() || (voiceId && (shut.get(`${l.i}:${voiceId}`) || 0) > Date.now()));
   const shutLane = (l, voiceId) => { if (l && l.i > 0) shut.set(`${l.i}:${voiceId || '*'}`, Date.now() + 30 * 60e3); };
   function pick({ voiceId = null, avoid = null, main = false } = {}) {
     let c = lanes.filter((l) => (main ? l.i === 0 : laneOk(l, voiceId)));
-    if (avoid && c.length > 1) c = c.filter((l) => l !== avoid);   // a retry goes to another key when there is one
-    let best = null; for (const l of c) if (l.active < MAX_PARALLEL && (!best || l.active < best.active)) best = l;
+    // a retry goes to another account when there is one, else to another key
+    if (avoid && c.some((l) => l.team !== avoid.team)) c = c.filter((l) => l.team !== avoid.team);
+    else if (avoid && c.length > 1) c = c.filter((l) => l !== avoid);
+    let best = null; let bestLoad = Infinity;
+    for (const l of c) {
+      const cap = capOf(l.team); if (l.team.active >= cap) continue;
+      const load = l.team.active / cap + l.active / 1000;   // the least busy account, inside it the least busy key
+      if (load < bestLoad) { best = l; bestLoad = load; }
+    }
     return best;
   }
-  const slot = (o = {}) => new Promise((r) => { const l = pick(o); if (l) { l.active++; r(l); } else queue.push({ r, o }); });
-  const release = (l) => {
-    if (l) l.active--;
-    for (let k = 0; k < queue.length; k++) { const l2 = pick(queue[k].o); if (l2) { const [q] = queue.splice(k, 1); l2.active++; q.r(l2); k--; } }
+  const take = (l) => { l.active++; l.team.active++; return l; };
+  const slot = (o = {}) => new Promise((r) => { const l = pick(o); if (l) r(take(l)); else queue.push({ r, o }); });
+  function drain() { for (let k = 0; k < queue.length; k++) { const l = pick(queue[k].o); if (l) { const [q] = queue.splice(k, 1); q.r(take(l)); k--; } } }
+  const release = (l) => { if (l) { l.active--; l.team.active--; } drain(); };
+  // the account said "too many at once": fewer for 30 s (at least 1), then the learned size again
+  function squeeze(l) {
+    const t = l.team; t.soft = Math.max(1, Math.min(capOf(t), t.active) - 1); t.softUntil = Date.now() + 30e3;
+    setTimeout(drain, 30e3 + 50).unref?.();
+  }
+  // ratelimit-limit-concurrency on a Fish answer = the account's real limit (a plan upgrade shows up here)
+  function learn(l, headers) {
+    const lim = Number(headers?.get?.('ratelimit-limit-concurrency'));
+    if (l && Number.isInteger(lim) && lim >= 1 && lim <= 200 && lim !== l.team.cap) { l.team.cap = lim; drain(); }
+  }
+  let teamsAt = 0, teamsOk = false, teamsRun = null;
+  // which account every key belongs to (GET /apikey/self -> team_id); again every 6 h, after a failure every 10 min
+  function resolveTeams() {
+    if (teamsRun) return teamsRun;
+    if (!lanes.length || Date.now() - teamsAt < (teamsOk ? 6 * 3600e3 : 10 * 60e3)) return Promise.resolve();
+    teamsAt = Date.now();
+    teamsRun = Promise.all(lanes.map(async (l) => {
+      try {
+        const r = await fetchImpl('https://api.fish.audio/apikey/self', { headers: { Authorization: `Bearer ${l.key}` }, signal: AbortSignal.timeout(8000) });
+        const j = r.ok ? await r.json().catch(() => null) : null;
+        return j && typeof j.team_id === 'string' && j.team_id ? j.team_id : null;
+      } catch { return null; }
+    })).then((ids) => {
+      teamsOk = ids.every(Boolean);
+      ids.forEach((id, i) => {
+        const l = lanes[i]; const t = teamOf(id ? `team:${id}` : `key:${i}`);
+        if (t !== l.team) { l.team.active -= l.active; t.active += l.active; l.team = t; }
+      });
+      for (const [id, t] of teams) if (!t.active && !lanes.some((l) => l.team === t)) teams.delete(id);
+      drain();
+    }).catch(() => {}).finally(() => { teamsRun = null; });
+    return teamsRun;
+  }
+  const teamsReady = () => Promise.race([resolveTeams(), new Promise((r) => setTimeout(r, 9000).unref?.())]);
+  // full when every account is full and many pieces already wait
+  const busy = () => teamList().every((t) => t.active >= capOf(t)) && queue.length >= 15 * Math.max(5, capacity());
+  // one customer's long text: all slots but one (a second customer is never stuck behind it), at most 16 at once; the text is cut
+  // into that many pieces (250..600 characters) so they run in ONE round - every Fish request has a fixed wait before any audio
+  const piecePar = () => { const c = capacity(); return Math.max(1, Math.min(16, c > 2 ? c - 1 : c)); };
+  const pieceOpts = (text) => {
+    const len = [...String(text ?? '')].length;
+    return { one: 300, target: Math.min(600, Math.max(250, Math.ceil(len / piecePar()))), max: 600 };
   };
-  const busy = () => lanes.every((l) => l.active >= MAX_PARALLEL) && queue.length >= 60 * Math.max(1, lanes.length);   // the queue holds pieces
+  const LATENCIES = ['balanced', 'normal'];
+  const latency = () => (LATENCIES.includes(db.getSetting('tts_latency')) ? db.getSetting('tts_latency') : 'balanced');
 
   // 2 minutes + ~90 ms per character (4 000 characters ~ 8 min), at most 30 minutes: long texts are minutes of audio to generate
   const fishTimeout = (text) => Math.min(30 * 60e3, 120e3 + [...String(text)].length * 90);
   // Fish's free models refuse prosody.speed ("does not support custom prosody speed control ... use a paid model"): they read at 1x
   const speedOk = (model) => !/-free$/.test(String(model));
-  async function fishOnce(text, voiceId, speed, model, format = 'mp3', { noProsody = false, apiKey = key } = {}) {
+  async function fishOnce(text, voiceId, speed, model, format = 'mp3', { noProsody = false, lane = null } = {}) {
+    const apiKey = lane?.key || key;
     const prosody = noProsody ? null : speedOk(model) ? { speed, normalize_loudness: true } : null;
     const r = await fetchImpl('https://api.fish.audio/v1/tts', {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', model },
       // WAV at 24 kHz mono (plenty for speech): ~48 KB/s, so even the longest allowed text stays under Telegram's 20 MB download limit
       // (the Mini App plays older results back through getFile)
-      body: JSON.stringify({ text, reference_id: voiceId, format, ...(format === 'mp3' ? { mp3_bitrate: MP3_KBPS } : { sample_rate: 24000 }), normalize: true, latency: 'normal', ...(prosody ? { prosody } : {}) }),
+      body: JSON.stringify({ text, reference_id: voiceId, format, ...(format === 'mp3' ? { mp3_bitrate: MP3_KBPS } : { sample_rate: 24000 }), normalize: true, latency: latency(), ...(prosody ? { prosody } : {}) }),
       signal: AbortSignal.timeout(fishTimeout(text)),
     });
+    learn(lane, r.headers);
     if (!r.ok) {
       const j = await r.json().catch(() => null);
-      throw Object.assign(new Error(`fish ${r.status}: ${j?.message || j?.detail || r.statusText || 'error'}`), { status: r.status });
+      throw Object.assign(new Error(`fish ${r.status}: ${j?.message || j?.detail || r.statusText || 'error'}`), { status: r.status, code: r.headers?.get?.('x-fish-error-code') || '' });
     }
     const buf = Buffer.from(await r.arrayBuffer());
     if (buf.length < 200) throw Object.assign(new Error('fish: empty audio'), { status: 502 });
     return buf;
   }
   // model 'auto': the paid model, and the free one when the Fish Audio account has no credit (402)
-  async function fish(text, voiceId, speed, format = 'mp3', apiKey = key) {
+  async function fish(text, voiceId, speed, format = 'mp3', lane = null) {
     const m = config().model;
     const order = m === 'auto' ? ['s3-pro', 's3-pro-free'] : [m];
     let last;
     for (const model of order) {
-      try { return { audio: await fishOnce(text, voiceId, speed, model, format, { apiKey }), model }; }
+      try { return { audio: await fishOnce(text, voiceId, speed, model, format, { lane }), model }; }
       catch (e) {
         last = e;
         // a model that turns out not to take prosody (Fish may change which ones do): the same request once more without it, at 1x
         if (e.status === 400 && /prosody/i.test(e.message)) {
-          try { return { audio: await fishOnce(text, voiceId, speed, model, format, { noProsody: true, apiKey }), model }; } catch (e2) { last = e2; }
+          try { return { audio: await fishOnce(text, voiceId, speed, model, format, { noProsody: true, lane }), model }; } catch (e2) { last = e2; }
         }
         if (last.status !== 402) break;
       }
@@ -244,30 +314,40 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     throw last;
   }
 
-  // the pieces of one text: up to PIECE_PAR requests of this customer at once, every request through the shared slots (MAX_PARALLEL
-  // for all customers together, Fish's concurrency limit). A piece that times out / hits 429 / 5xx is tried once more; the first
-  // hard error stops the rest. onStart: the first request got its slot (stage "queue" -> "gen").
-  // per customer: 3 pieces at once for every key (1 key = 3, 4 keys = 12), so more keys = a long text finishes sooner
-  const piecePar = () => Math.min(12, 3 * Math.max(1, lanes.length));
+  // the pieces of one text: up to piecePar() requests of this customer at once, every request through the shared per-account slots.
+  // A 429 "too many at once" is not an error: the account's pool shrinks for a while and the piece waits (1 s, 2 s, 4 s, 8 s ...,
+  // 4 minutes at most). A piece that times out / 5xx is tried once more; the first hard error stops the rest.
+  // onStart: the first request got its slot (stage "queue" -> "gen").
   const transient = (e) => e.name === 'TimeoutError' || e.name === 'AbortError' || e.status === 429 || e.status >= 500 || e.status === undefined;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   async function fishPieces(text, voiceId, speed, format, onStart) {
-    const pieces = splitPieces(text);
+    const pieces = splitPieces(text, pieceOpts(text));
     const out = new Array(pieces.length); let model = null; let next = 0; let failed = null; let started = false;
+    const t0 = Date.now(); const took = new Array(pieces.length).fill(0); let n429 = 0;
     const once = async (p, avoid) => {
       const l = await slot({ voiceId, avoid });
-      try { if (!started) { started = true; onStart?.(); } return { ...(await fish(p, voiceId, speed, format, l.key)), lane: l }; }
-      catch (e) { e.lane = l; throw e; } finally { release(l); }
+      const s = Date.now();
+      try { if (!started) { started = true; onStart?.(); } return { ...(await fish(p, voiceId, speed, format, l)), lane: l, ms: Date.now() - s }; }
+      catch (e) { e.lane = l; if (e.status === 429) squeeze(l); throw e; } finally { release(l); }
     };
     const worker = async () => {
       while (!failed && next < pieces.length) {
         const i = next++;
         try {
-          let r, avoid = null;
+          let r, avoid = null, waits = 0, waited = 0;
           for (let attempt = 0; ; attempt++) {
             try { r = await once(pieces[i], avoid); break; }
             catch (e) {
               if (failed) throw e;
-              const l = e.lane; avoid = l;
+              const l = e.lane;
+              if (e.status === 429 && waited < 4 * 60e3) {   // the account is full right now: wait, do not count it as a failure
+                n429++; attempt--;
+                const ms = Math.min(8, 2 ** Math.min(waits++, 3)) * backoffMs + Math.floor(Math.random() * backoffMs * 0.3);
+                waited += ms; await pause(ms);
+                if (failed) throw e;
+                continue;
+              }
+              avoid = l;
               // an extra key that cannot use this voice / is invalid / has no credit: off this lane, the piece goes to another key
               const laneFault = l && l.i > 0 && [400, 401, 402, 403, 404].includes(e.status);
               if (laneFault) { shutLane(l, [401, 402].includes(e.status) ? null : voiceId); if (attempt < 3) continue; }
@@ -275,11 +355,13 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
               throw e;
             }
           }
-          out[i] = r.audio; model = model || r.model;
+          out[i] = r.audio; model = model || r.model; took[i] = r.ms;
         } catch (e) { failed = failed || e; }
       }
     };
     await Promise.all(Array.from({ length: Math.min(piecePar(), pieces.length) }, worker));
+    // where the time went (Render logs): pieces, accounts, slots, the whole job and its slowest Fish request, 429 waits
+    console.log(`[tts] ${[...String(text)].length} chars · ${pieces.length} piece(s) · ${teamList().length} account(s) / ${capacity()} slots · ${latency()} · ${((Date.now() - t0) / 1000).toFixed(1)} s (slowest Fish request ${(Math.max(0, ...took) / 1000).toFixed(1)} s)${n429 ? ` · 429 x${n429}` : ''}${failed ? ' · FAILED' : ''}`);
     if (failed) throw failed;
     return { audio: format === 'wav' ? joinWav(out) : Buffer.concat(out), model, pieces: pieces.length };
   }
@@ -359,6 +441,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       try {
         progress.delete(userId); setProgress(userId, { stage: 'queue' });
         let out;
+        await teamsReady();
         try { out = await fishPieces(clean, voice.id, sp, fmt, () => setProgress(userId, { stage: 'gen' })); }
         catch (e) {
           const f = await db.ttsFail(r.job.id, e.message).catch(() => null);
@@ -402,8 +485,9 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   async function test(voiceId, text, speed = 1) {
     if (!key) throw new Error('FISH_API_KEY is not set');
     const clean = cleanText(text).slice(0, 300) || 'Salom! Bu ovoz namunasi.';
+    await teamsReady();
     const l = await slot({ main: true });
-    try { return await fish(clean, voiceId, SPEEDS.includes(Number(speed)) ? Number(speed) : 1, 'mp3', l.key); } finally { release(l); }
+    try { return await fish(clean, voiceId, SPEEDS.includes(Number(speed)) ? Number(speed) : 1, 'mp3', l); } finally { release(l); }
   }
 
   // the voice message in the customer's chat (bot reply and Mini App result): uploaded once, then known by its Telegram file_id
@@ -452,5 +536,6 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     }
   }
   const clearProgress = (uid) => progress.delete(uid);
-  return { progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+  const piecesOf = (text) => splitPieces(text, pieceOpts(text));   // how generate() would cut this text right now (tests, admin)
+  return { piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
 }

@@ -1785,7 +1785,8 @@ async function ttsPage(el, data) {
   el.innerHTML = `<div class="card tt-top">
       <div class="card-h"><h3>${ic('mic')}Matndan ovoz · Fish Audio</h3>
         <div class="tt-hr">${d.enabled ? '<span class="tag ok">Mijozlarga ochiq</span>' : `<span class="tag warn">Mijozlarga yopiq: ${esc(why.join(', '))}</span>`}
-          ${c.keys > 1 ? `<span class="tag acc" title="Uzun matn bo'laklari kalitlar orasida taqsimlanadi (FISH_API_KEY, FISH_API_KEY_2 ...)">🔑 ${c.keys} ta kalit</span>` : ''}
+          ${c.keys > 1 ? `<span class="tag acc" title="Uzun matn bo'laklari kalitlar orasida taqsimlanadi (FISH_API_KEY, FISH_API_KEY_2 ...)">🔑 ${c.keys} ta kalit${c.accounts ? ` · ${c.accounts} ta akkaunt` : ''}</span>` : ''}
+          ${d.keySet ? `<span class="tag" title="Fish Audio bir vaqtda shuncha so'rovni bajaradi. Cheklov kalitga emas, AKKAUNTGA bog'liq: bitta akkauntning hamma kalitlari bitta 5 talik limitni bo'lishadi. Tezroq bo'lishi uchun kalitlar alohida akkauntlardan bo'lsin (yoki Fish tarifini oshiring).">⚡ ${c.slots} parallel</span>` : ''}
           <label class="switch"><input type="checkbox" id="ttOn"${c.on ? ' checked' : ''}${d.keySet || c.on ? '' : ' disabled'}><i></i>${c.on ? 'Yoqilgan' : "O'chiq"}</label></div></div>
       ${d.keySet ? '' : `<div class="dm-note warn tt-key">${ic('alert')}<span><b>FISH_API_KEY sozlanmagan.</b> Render → Environment → <code>FISH_API_KEY</code> = fish.audio API kaliti (fish.audio → API Keys). Saqlang - server qayta ishga tushadi, keyin shu yerda yoqing.</span></div>`}
       ${d.keySet && !vs.length ? `<div class="dm-note warn tt-key">${ic('alert')}<span>Kamida bitta ovoz qo'shing - ovozsiz mijozlarga funksiya ko'rinmaydi.</span></div>` : ''}
@@ -1803,6 +1804,8 @@ async function ttsPage(el, data) {
     <form class="card" id="ttForm" novalidate><div class="card-h"><h3>Model va narxlar</h3><span class="muted" style="font-size:12px">Fish: s3-pro $15 / 1 mln bayt</span></div>
       <label class="field" style="margin-top:0"><span>Fish Audio modeli</span><select name="model"${c.modelEnv ? ' disabled' : ''}>${Object.entries(TT_MODEL).map(([k, [l]]) => `<option value="${k}"${c.model === k ? ' selected' : ''}>${esc(l)} - ${k}</option>`).join('')}</select></label>
       <p class="tt-hint" id="ttModelHint">${esc(TT_MODEL[c.model]?.[1] || '')}</p>${ttModelLock(c)}
+      <label class="field"><span>Tezlik / sifat</span><select name="latency">${[['balanced', 'Tezroq (balanced) - Fish standarti'], ['normal', 'Eng yuqori sifat (normal) - sekinroq']].map(([k, l]) => `<option value="${k}"${c.latency === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      ${c.keys > 1 && c.accounts === 1 ? `<div class="dm-note warn" style="margin-top:8px">${ic('alert')}<span><b>${c.keys} ta kalitning hammasi bitta Fish akkauntida.</b> Fish cheklovi akkauntga bog'liq, shuning uchun ular birga ham ${c.slots} ta so'rovdan ko'p bajarmaydi. Tezlik uchun kalitlarni boshqa-boshqa Fish akkauntlarida oching.</span></div>` : ''}
       <div class="tt-grid">
         <label class="field"><span>Kunlik bepul belgilar <em class="muted">(har mijozga, 0 = yo'q)</em></span><input name="free_daily" inputmode="numeric" value="${esc(c.freeDaily)}"></label>
         <label class="field"><span>Narx: 1 000 belgi uchun, so'm</span><input name="price" inputmode="numeric" value="${esc(c.price)}"><small class="muted">Fish tannarxi / 1 000 belgi: ~$0.015 lotin · ~$0.03 kirill</small></label>
@@ -1850,7 +1853,7 @@ async function ttsPage(el, data) {
   f.addEventListener('submit', async (e) => {
     e.preventDefault(); e.stopPropagation();
     const err = $('#ttErr'); err.hidden = true; $$('.invalid', f).forEach((x) => x.classList.remove('invalid'));
-    try { const r = await api(`/tts/settings?days=${ttsSt.days}`, { ...(f.model.disabled ? {} : { model: f.model.value }), free_daily: f.free_daily.value.trim(), price: f.price.value.trim(), max: f.max.value.trim() }); toast('Saqlandi'); redraw(r); }
+    try { const r = await api(`/tts/settings?days=${ttsSt.days}`, { ...(f.model.disabled ? {} : { model: f.model.value }), latency: f.latency.value, free_daily: f.free_daily.value.trim(), price: f.price.value.trim(), max: f.max.value.trim() }); toast('Saqlandi'); redraw(r); }
     catch (e2) { if (e2.message === 'Sessiya tugadi') return; err.textContent = e2.message; err.hidden = false; if (e2.field && f[e2.field]) { f[e2.field].classList.add('invalid'); f[e2.field].focus(); } }
   });
   calc();

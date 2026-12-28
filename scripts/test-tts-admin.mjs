@@ -90,8 +90,8 @@ const { db, core, server, url, cookie, A, conn } = await boot(ENV);
   assert.equal(r.status, 200);
   const d = r.body;
   assert.equal(d.keySet, true); assert.equal(d.enabled, false);
-  assert.deepEqual(Object.keys(d.config).sort(), ['freeDaily', 'keySet', 'keys', 'max', 'model', 'modelEnv', 'modelEnvBad', 'on', 'price', 'speedOk', 'voices'].sort());
-  assert.deepEqual(d.config, { on: false, keySet: true, keys: 1, model: 'auto', modelEnv: null, modelEnvBad: null, freeDaily: 500, price: 1000, max: 1500, voices: [], speedOk: true }, 'defaults');
+  assert.deepEqual(Object.keys(d.config).sort(), ['accounts', 'freeDaily', 'keySet', 'keys', 'latency', 'max', 'model', 'modelEnv', 'modelEnvBad', 'on', 'price', 'slots', 'speedOk', 'voices'].sort());
+  assert.deepEqual(d.config, { on: false, keySet: true, keys: 1, accounts: null, slots: 5, latency: 'balanced', model: 'auto', modelEnv: null, modelEnvBad: null, freeDaily: 500, price: 1000, max: 1500, voices: [], speedOk: true }, 'defaults');
   assert.deepEqual(d.speeds, [0.75, 0.9, 1, 1.15, 1.3, 1.5]);
   for (const k of ['days', 'ok', 'failed', 'chars', 'bytes', 'revenue', 'users']) assert.equal(typeof d.stats[k], 'number', `stats.${k}`);
   assert.ok(Array.isArray(d.stats.recent));
@@ -110,6 +110,7 @@ const { db, core, server, url, cookie, A, conn } = await boot(ENV);
     [{ free_daily: -1 }, 'free_daily'], [{ free_daily: 'abc' }, 'free_daily'], [{ free_daily: 1.5 }, 'free_daily'], [{ free_daily: '' }, 'free_daily'],
     [{ price: -5 }, 'price'], [{ price: '99999999999999999999' }, 'price'],
     [{ max: 0 }, 'max'], [{ max: -3 }, 'max'], [{ max: '' }, 'max'],
+    [{ latency: 'low' }, 'latency'], [{ latency: '' }, 'latency'],
   ];
   for (const [b, field] of bad) {
     const r = await A('/tts/settings', b);
@@ -130,6 +131,9 @@ const { db, core, server, url, cookie, A, conn } = await boot(ENV);
   r = await A('/tts/settings?days=30', { model: 's3-pro', free_daily: 100000, price: 1000000, max: 5000 });
   assert.equal(r.status, 200); assert.equal(r.body.stats.days, 30, 'the answer keeps the chosen statistics window');
   assert.deepEqual([db.getSetting('tts_model'), db.getSetting('tts_free_daily'), db.getSetting('tts_price'), db.getSetting('tts_max')], ['s3-pro', '100000', '1000000', '5000']);
+  assert.equal(r.body.config.latency, 'balanced', 'Fish default latency'); assert.ok(r.body.config.slots >= 5);
+  r = await A('/tts/settings', { latency: 'normal' }); assert.equal(r.status, 200); assert.equal(r.body.config.latency, 'normal'); assert.equal(db.getSetting('tts_latency'), 'normal');
+  r = await A('/tts/settings', { latency: 'balanced' }); assert.equal(r.body.config.latency, 'balanced');
   r = await A('/tts/settings', { model: 'auto', free_daily: 300, price: 1200, max: 1000 });
   assert.deepEqual(core.tts.config(), { ...core.tts.config(), model: 'auto', freeDaily: 300, price: 1200, max: 1000 }, 'customers get the saved values');
   // partial update: only what is sent changes
