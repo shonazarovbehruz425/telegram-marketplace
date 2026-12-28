@@ -484,7 +484,7 @@ export function createAdmin({ db, core, tg, env, root }) {
   const TTS_NUMS = [['free_daily', 'tts_free_daily', 0, 'Kunlik bepul belgilar'], ['price', 'tts_price', 0, '1000 belgi narxi'], ['max', 'tts_max', 1, 'Bir so\'rovdagi belgilar']];
   const TTS_MODELS = ['auto', ...TTS_MODEL_IDS];
   const TTS_LANGS = ['uz', 'en', 'ru'];
-  const TTS_MAX_VOICES = 30;
+  const TTS_MAX_VOICES = 200;   // the bot lists voices 8 per page, the Mini App by language: 200 stays easy to browse
   const VOICE_ID = /^[a-zA-Z0-9_-]{8,64}$/;
   // sample / cover links end up in <img> / <audio> of this panel and the Mini App: only plain https links are kept
   const httpsLink = (v) => { const s = String(v ?? '').trim(); if (!s || s.length > 500 || !/^https:\/\/[^\s"'<>\\]+$/i.test(s)) return ''; try { return new URL(s).protocol === 'https:' ? s : ''; } catch { return ''; } };
@@ -564,7 +564,7 @@ export function createAdmin({ db, core, tg, env, root }) {
     const d = [1, 7, 30].includes(Number(days)) ? Number(days) : 7;
     await core.tts.teamsReady?.();   // which Fish accounts the keys belong to (cached 6 h): the header shows accounts / parallel slots
     const config = core.tts.config();
-    return { config, keySet: config.keySet, enabled: core.tts.enabled(), speeds: core.tts.SPEEDS, stats: await db.ttsStats(d) };
+    return { config, keySet: config.keySet, enabled: core.tts.enabled(), speeds: core.tts.SPEEDS, maxVoices: TTS_MAX_VOICES, stats: await db.ttsStats(d) };
   }
   // the voice list as the admin arranged it -> { voices } | { error, field }; order is kept (the first ones are shown first to customers)
   function checkVoices(list) {

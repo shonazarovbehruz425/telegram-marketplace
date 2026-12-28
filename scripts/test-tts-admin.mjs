@@ -159,7 +159,7 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
     [{ voices: [{ id: V1, name: 'A', lang: 'de' }] }, /til/],
     [{ voices: [{ id: V1, name: 'A' }, { id: V1, name: 'B' }] }, /allaqachon/],
     [{ voices: [{ id: V1, name: 'A', default: true }, { id: V2, name: 'B', default: true }] }, /bitta/],
-    [{ voices: Array.from({ length: 31 }, (_, i) => ({ id: `voice-id-${String(i).padStart(3, '0')}`, name: `V${i}` })) }, /30/],
+    [{ voices: Array.from({ length: 201 }, (_, i) => ({ id: `voice-id-${String(i).padStart(3, '0')}`, name: `V${i}` })) }, /200/],
   ];
   for (const [b, re] of bad) {
     const r = await A('/tts/voices', b);
@@ -167,9 +167,9 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
     assert.match(r.body.error, re); assert.equal(r.body.field, 'voices');
   }
   assert.equal(db.getSetting('tts_voices'), null, 'nothing stored');
-  // 30 is fine, emoji names count as one character each
-  let r = await A('/tts/voices', { voices: Array.from({ length: 30 }, (_, i) => ({ id: `voice-id-${String(i).padStart(3, '0')}`, name: i ? `V${i}` : '🎙'.repeat(40) })) });
-  assert.equal(r.status, 200); assert.equal(r.body.config.voices.length, 30);
+  // 200 is fine, emoji names count as one character each
+  let r = await A('/tts/voices', { voices: Array.from({ length: 200 }, (_, i) => ({ id: `voice-id-${String(i).padStart(3, '0')}`, name: i ? `V${i}` : '🎙'.repeat(40) })) });
+  assert.equal(r.status, 200); assert.equal(r.body.config.voices.length, 200); assert.equal(r.body.maxVoices, 200);
   // the real list: no default given -> the first one; unsafe links dropped; order kept; names squeezed
   r = await A('/tts/voices', { voices: [
     { id: V1, name: '  Aziz   aka ', lang: 'uz', sample: 'https://platform.r2.fish.audio/task/s1.mp3', cover: 'javascript:alert(1)' },

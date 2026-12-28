@@ -1815,7 +1815,7 @@ async function ttsPage(el, data) {
       <p class="pm-err bad" id="ttErr" hidden></p>
       <div class="row-act" style="margin-top:12px"><button class="btn primary">${ic('check')}Saqlash</button></div>
     </form>
-    <div class="card"><div class="card-h"><h3>Ovozlar <span class="muted tnum">${vs.length} / 30</span></h3><button type="button" class="btn primary sm" id="ttAdd"${d.keySet ? '' : ' disabled title="Avval FISH_API_KEY"'}>${ic('plus')}Ovoz qo'shish</button></div>
+    <div class="card"><div class="card-h"><h3>Ovozlar <span class="muted tnum">${vs.length} / ${d.maxVoices || 200}</span></h3><button type="button" class="btn primary sm" id="ttAdd"${d.keySet ? '' : ' disabled title="Avval FISH_API_KEY"'}>${ic('plus')}Ovoz qo'shish</button></div>
       <div class="tt-testbar"><label class="field"><span>Sinov matni <em class="muted">(${ic('volume')} shu matnni o'qiydi)</em></span><input id="ttText" maxlength="300" value="${esc(ttsSt.text)}"></label>
         <label class="field"><span>Tezlik</span><select id="ttSpeed">${(d.speeds || [1]).map((x) => `<option value="${x}"${x === ttsSt.speed ? ' selected' : ''}>${x}×</option>`).join('')}</select></label></div>
       <div class="tt-voices" id="ttVoices">${vs.length ? vs.map((v, i) => `<div class="tt-v${v.default ? ' def' : ''}">
@@ -2008,7 +2008,8 @@ function ttAddDialog(d0, onSaved) {
   const res = $('#ttRes'), pg = $('#ttPg'), sf = $('#ttSearch');
   const add = async (v, btn) => {
     if (has(v.id)) return toast("Bu ovoz ro'yxatda bor", true);
-    if (cur.config.voices.length >= 30) return toast("Ko'pi bilan 30 ta ovoz", true);
+    const maxV = cur.maxVoices || 200;
+    if (cur.config.voices.length >= maxV) return toast(`Ko'pi bilan ${maxV} ta ovoz`, true);
     if (btn) btn.disabled = true;
     const r = await act(() => api(`/tts/voices?days=${ttsSt.days}`, { voices: [...cur.config.voices, v] }), `"${v.name}" qo'shildi`);
     if (!r) { if (btn) btn.disabled = false; return false; }
