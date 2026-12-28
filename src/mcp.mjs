@@ -1,0 +1,235 @@
+// MCP server "youtube-plugin": AI apps (Claude, Cursor, ...) make voices with the shop's text-to-speech.
+//   POST /mcp            Authorization: Bearer ytp_...      (clients that can send headers)
+//   POST /mcp/<ytp_key>                                     (clients that only take a URL, e.g. Claude custom connectors)
+// Streamable HTTP transport, stateless, plain JSON answers (no SSE). Protocol: https://modelcontextprotocol.io/specification
+// Every customer has one personal key (bot: /mcp); only its SHA-256 is stored. Generations run through core.tts.generate exactly like
+// the bot / Mini App (daily free allowance, never money: maxCost 0), source 'mcp', and the file also lands in the customer's bot chat.
+// White label: nothing that leaves here names the provider or its model; voices are known by their shop names / short aliases.
+import crypto from 'node:crypto';
+import { tr } from './i18n.mjs';
+
+export const MCP_NAME = 'youtube-plugin';
+const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+const KEY_RE = /^ytp_[A-Za-z0-9_-]{32}$/;
+export const newMcpKey = () => `ytp_${crypto.randomBytes(24).toString('base64url')}`;
+export const mcpKeyHash = (k) => crypto.createHash('sha256').update(`mcp-key:${k}`).digest('hex');
+
+// ID3v2.3 tag in front of an MP3: title = the text, artist / album / encoder = youtube-plugin (what players and editors show)
+export function id3Tag(title, album = MCP_NAME) {
+  const frame = (id, s) => {
+    const body = Buffer.concat([Buffer.from([1, 0xff, 0xfe]), Buffer.from(String(s), 'utf16le')]);   // UTF-16 with BOM
+    const h = Buffer.alloc(10); h.write(id, 0, 'latin1'); h.writeUInt32BE(body.length, 4);
+    return Buffer.concat([h, body]);
+  };
+  const body = Buffer.concat([frame('TIT2', title || MCP_NAME), frame('TPE1', MCP_NAME), frame('TALB', album || MCP_NAME), frame('TSSE', MCP_NAME)]);
+  const n = body.length;
+  return Buffer.concat([Buffer.from('ID3', 'latin1'), Buffer.from([3, 0, 0, (n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f]), body]);
+}
+
+const LANG_NAMES = { uz: 'Uzbek', en: 'English', ru: 'Russian', other: 'Other' };
+// a voice's public id: short, stable, unrelated to the provider's id
+const aliasOf = (id) => `v_${crypto.createHash('sha256').update(`ytp-voice:${id}`).digest('base64url').slice(0, 10)}`;
+
+const TOOLS = [
+  {
+    name: 'list_voices',
+    title: 'List voices',
+    description: 'Lists the youtube-plugin voices that can read a text aloud. Each voice has an id, a name and a language (uz = Uzbek, en = English, ru = Russian, other). Call this first to pick a voice for generate_voice.',
+    inputSchema: { type: 'object', properties: { language: { type: 'string', enum: ['uz', 'en', 'ru', 'other'], description: 'Only the voices of this language.' } }, additionalProperties: false },
+    annotations: { title: 'List voices', readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'generate_voice',
+    title: 'Generate voice',
+    description: 'Turns a text into speech with a youtube-plugin voice and returns a link to the audio file (MP3 or WAV). The file is also sent to the user\'s Telegram chat with the youtube-plugin bot. '
+      + 'Emotions: put a cue in square brackets before the words it applies to, e.g. "[happy] Hello! [whispering] This is a secret." Common cues: [happy] [excited] [sad] [calm] [angry] [whispering] [laughing] [break]. '
+      + 'Uses the user\'s free daily characters; long texts take up to a few minutes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', minLength: 1, description: 'The text to read aloud (with optional [emotion] cues).' },
+        voice: { type: 'string', description: 'Voice id or name from list_voices. Without it the user\'s saved voice is used.' },
+        format: { type: 'string', enum: ['mp3', 'wav'], description: 'mp3 (default, small) or wav (uncompressed, for editing).' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    annotations: { title: 'Generate voice', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'get_usage',
+    title: 'Usage and limits',
+    description: 'Shows how many free characters the user has left today, the daily free amount and the longest text one request may have.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { title: 'Usage and limits', readOnlyHint: true, openWorldHint: false },
+  },
+];
+
+export function createMcp({ db, core, limited = () => false }) {
+  const tts = core.tts;
+  const send = (res, code, obj, extra = {}) => {
+    const body = obj === null ? '' : JSON.stringify(obj);
+    res.writeHead(code, { ...(body ? { 'Content-Type': 'application/json; charset=utf-8' } : {}), 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(body), ...cors, ...extra }).end(body);
+  };
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Mcp-Session-Id' };
+  const rpcErr = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+  const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
+  const text = (s, structured, isError = false) => ({ content: [{ type: 'text', text: s }], ...(structured ? { structuredContent: structured } : {}), ...(isError ? { isError: true } : {}) });
+  const fail = (s) => text(s, null, true);
+
+  async function readBody(req, limit = 4 * 1048576) {
+    let n = 0; const chunks = [];
+    for await (const c of req) { n += c.length; if (n > limit) throw Object.assign(new Error('too large'), { code: 413 }); chunks.push(c); }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+
+  const publicVoices = () => tts.voices().map((v) => ({ id: aliasOf(v.id), name: v.name || aliasOf(v.id), language: tts.vLangOf(v), default: !!v.default, _id: v.id }));
+  function findVoice(q) {
+    const s = String(q || '').trim(); if (!s) return null;
+    const all = publicVoices();
+    return all.find((v) => v.id === s) || all.find((v) => v.name.toLowerCase() === s.toLowerCase()) || null;
+  }
+  const abs = (p) => { const base = core.httpsUrl(); return base ? base + p : p; };
+
+  async function usage(uid) {
+    const q = await tts.quote(uid, 0);
+    return { free_characters_left_today: q.exempt ? null : q.freeLeft, unlimited: !!q.exempt, free_characters_per_day: q.freeDaily, max_characters_per_request: q.max };
+  }
+
+  // the error codes of tts.generate -> plain English for the AI (never the provider's own message)
+  function genError(r, q) {
+    switch (r.error) {
+      case 'off': case 'no_voice': return 'Voice generation is switched off right now. Try again later.';
+      case 'empty': return 'The text has nothing to read aloud (only [cues] or spaces).';
+      case 'too_long': return `The text is too long: ${r.chars} characters, at most ${r.max} per request. Split it and call generate_voice for each part.`;
+      case 'cues': return `Too many [emotion] cues: at most ${r.max} per text.`;
+      case 'running': return 'Another voice of this user is still being generated. Wait until it is ready, then try again.';
+      case 'busy': return 'The voice service is busy. Try again in a minute.';
+      case 'price': case 'insufficient': return `The free characters for today are used up (${q?.freeLeft ?? 0} left, this text needs ${q?.chars ?? '?'}). They renew at midnight (Tashkent time); the youtube-plugin bot can make longer texts.`;
+      default: return 'The voice could not be generated. Nothing was charged. Try again in a minute.';
+    }
+  }
+
+  async function callTool(name, args, user) {
+    const uid = Number(user.telegram_id);
+    if (!tts.enabled()) return fail('Voice generation is switched off right now. Try again later.');
+    // the mandatory channels of the shop apply here too
+    const g = await core.gate(uid).catch(() => ({ open: true }));
+    if (!g.open) return fail(`First join the channel(s): ${g.channels.filter((c) => !c.done).map((c) => `${c.title} ${c.url}`).join(', ')}. Then call the tool again.`);
+
+    if (name === 'list_voices') {
+      const lang = ['uz', 'en', 'ru', 'other'].includes(args.language) ? args.language : null;
+      const vs = publicVoices().filter((v) => !lang || v.language === lang).map(({ _id, ...v }) => v);
+      if (!vs.length) return text(lang ? `No ${LANG_NAMES[lang]} voices yet.` : 'No voices yet.', { voices: [] });
+      const lines = vs.map((v) => `- ${v.name} (id: ${v.id}, ${LANG_NAMES[v.language] || v.language})${v.default ? ' [default]' : ''}`);
+      return text(`${vs.length} voice(s):\n${lines.join('\n')}`, { voices: vs });
+    }
+
+    if (name === 'get_usage') {
+      const u = await usage(uid);
+      return text(u.unlimited ? `Unlimited. At most ${u.max_characters_per_request} characters per request.`
+        : `${u.free_characters_left_today} free characters left today (of ${u.free_characters_per_day} per day). At most ${u.max_characters_per_request} characters per request.`, u);
+    }
+
+    if (name === 'generate_voice') {
+      if (typeof args.text !== 'string' || !args.text.trim()) return fail('"text" is required.');
+      if (args.format !== undefined && !['mp3', 'wav'].includes(args.format)) return fail('"format" must be "mp3" or "wav".');
+      let voiceId = null;
+      if (args.voice !== undefined && args.voice !== null && String(args.voice).trim()) {
+        const v = findVoice(args.voice);
+        if (!v) return fail(`Unknown voice "${String(args.voice).slice(0, 60)}". Call list_voices for the ids.`);
+        voiceId = v._id;
+      }
+      if (limited(`mcp-gen:${uid}`, 12, 60000)) return fail('Too many requests. Wait a minute.');
+      // maxCost 0: an AI never spends the customer's money, only the free allowance
+      const r = await tts.generate(uid, { text: args.text, voiceId, format: args.format || null, source: 'mcp', maxCost: 0 });
+      if (!r.ok) {
+        const q = r.error === 'price' || r.error === 'insufficient' ? r.quote : null;
+        return fail(genError(r, q));
+      }
+      const t = tr(user.lang);
+      try { await tts.sendToChat(uid, r, { caption: t.tts_caption(r.voice.name || '', r.job.chars, r.cost, r.job.duration, r.format) }); }
+      catch (e) { console.error('[mcp send]', r.job.id, e.message); }
+      tts.clearProgress(uid);
+      const path = tts.audioUrl(r.job.id, uid, r.format, 7 * 24 * 3600);
+      const out = {
+        url: abs(path), download_url: abs(`${path}&dl=1`), format: r.format, duration_seconds: Math.round((Number(r.job.duration) || 0) * 10) / 10,
+        characters: r.job.chars, voice: r.voice.name || aliasOf(r.voice.id), voice_id: aliasOf(r.voice.id), link_valid_days: 7, sent_to_telegram: true,
+        ...(await usage(uid)),
+      };
+      const d = Math.round(out.duration_seconds);
+      return text(`Voice ready (${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}, ${out.voice}, ${out.format.toUpperCase()}): ${out.url}\nDownload: ${out.download_url}\nThe file was also sent to the user's Telegram chat. The links work for 7 days.`, out);
+    }
+    return null;
+  }
+
+  async function handleOne(msg, user) {
+    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+      if (msg && (msg.result !== undefined || msg.error !== undefined)) return null;   // a response from the client: nothing to answer
+      return rpcErr(msg?.id, -32600, 'Invalid request');
+    }
+    const { id, method } = msg; const params = msg.params || {};
+    const note = id === undefined || id === null;   // notifications get no answer
+    let r;
+    switch (method) {
+      case 'initialize': {
+        const want = String(params.protocolVersion || '');
+        r = ok(id, {
+          protocolVersion: VERSIONS.includes(want) ? want : VERSIONS[0],
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: MCP_NAME, title: 'YouTube Plugin', version: '1.0.0' },
+          instructions: 'youtube-plugin turns text into natural speech. Use list_voices to choose a voice (Uzbek, English, Russian ...), then generate_voice with the text; '
+            + 'put [emotion] cues like [happy] or [whispering] before words to change how they are read. get_usage shows the free characters left today.',
+        });
+        break;
+      }
+      case 'ping': r = ok(id, {}); break;
+      case 'tools/list': r = ok(id, { tools: TOOLS }); break;
+      case 'tools/call': {
+        const name = params.name; const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+        if (!TOOLS.some((x) => x.name === name)) { r = rpcErr(id, -32602, `Unknown tool: ${String(name).slice(0, 60)}`); break; }
+        try { r = ok(id, await callTool(name, args, user)); }
+        catch (e) { console.error('[mcp]', name, e); r = ok(id, fail('Something went wrong. Try again in a minute.')); }
+        break;
+      }
+      default:
+        if (method.startsWith('notifications/')) return null;
+        r = rpcErr(id, -32601, `Method not found: ${method.slice(0, 60)}`);
+    }
+    return note ? null : r;
+  }
+
+  // -> true when the request was for /mcp
+  async function handle(req, res, url) {
+    const m = /^\/mcp(?:\/(ytp_[A-Za-z0-9_-]+))?\/?$/.exec(url.pathname);
+    if (!m) return false;
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, { ...cors, 'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version', 'Access-Control-Max-Age': '86400' }).end();
+      return true;
+    }
+    if (req.method !== 'POST') { send(res, 405, rpcErr(null, -32000, 'Use POST (this server has no event stream)'), { Allow: 'POST, OPTIONS' }); return true; }
+    const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1] || '';
+    const key = m[1] || bearer;
+    if (limited(`mcp-ip:${req.headers['x-forwarded-for'] || req.socket.remoteAddress}`, 300, 60000)) { send(res, 429, rpcErr(null, -32000, 'Too many requests')); return true; }
+    const user = KEY_RE.test(key) ? await db.mcpKeyUser(mcpKeyHash(key)) : null;
+    if (!user || user.is_blocked) {
+      send(res, 401, rpcErr(null, -32001, 'Invalid or missing youtube-plugin key. Get your personal key in the youtube-plugin Telegram bot with the /mcp command.'), { 'WWW-Authenticate': `Bearer realm="${MCP_NAME}"` });
+      return true;
+    }
+    if (limited(`mcp:${user.telegram_id}`, 120, 60000)) { send(res, 429, rpcErr(null, -32000, 'Too many requests')); return true; }
+    let msg;
+    try { msg = JSON.parse(await readBody(req)); }
+    catch (e) { send(res, e.code === 413 ? 413 : 400, rpcErr(null, -32700, e.code === 413 ? 'Request too large' : 'Parse error')); return true; }
+    if (Array.isArray(msg)) {   // a batch (2025-03-26 clients)
+      if (!msg.length) { send(res, 400, rpcErr(null, -32600, 'Empty batch')); return true; }
+      const out = (await Promise.all(msg.slice(0, 20).map((x) => handleOne(x, user)))).filter(Boolean);
+      if (!out.length) send(res, 202, null); else send(res, 200, out);
+      return true;
+    }
+    const out = await handleOne(msg, user);
+    if (!out) send(res, 202, null); else send(res, 200, out);
+    return true;
+  }
+
+  return { handle, TOOLS };
+}

@@ -319,7 +319,7 @@ CREATE TABLE IF NOT EXISTS product_i18n (
 CREATE TABLE IF NOT EXISTS tts_jobs (
   id          BIGSERIAL PRIMARY KEY,
   user_id     BIGINT NOT NULL REFERENCES users(telegram_id),
-  source      TEXT NOT NULL DEFAULT 'bot' CHECK (source IN ('bot','app','admin')),
+  source      TEXT NOT NULL DEFAULT 'bot' CHECK (source IN ('bot','app','admin','mcp')),
   text        TEXT NOT NULL,
   chars       INTEGER NOT NULL,
   free_chars  INTEGER NOT NULL DEFAULT 0,
@@ -343,6 +343,20 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_speed REAL NOT NULL DEFAULT 1;   
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_format TEXT;                     -- 'mp3' (default) | 'wav': the file the customer gets
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_vlang TEXT;                      -- voice language shown: uz | en | ru | other (default en)
 ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3';
+-- MCP (src/mcp.mjs): voices made from AI apps have source 'mcp' (older databases get the wider check here)
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'tts_jobs'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%mcp%') THEN
+    ALTER TABLE tts_jobs DROP CONSTRAINT IF EXISTS tts_jobs_source_check;
+    ALTER TABLE tts_jobs ADD CONSTRAINT tts_jobs_source_check CHECK (source IN ('bot','app','admin','mcp'));
+  END IF; END $$;
+-- one personal MCP key per customer (made in the bot: /mcp); only its SHA-256 is stored, the key itself is shown once
+CREATE TABLE IF NOT EXISTS mcp_keys (
+  user_id      BIGINT PRIMARY KEY REFERENCES users(telegram_id),
+  key_hash     TEXT NOT NULL UNIQUE,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ,
+  uses         INTEGER NOT NULL DEFAULT 0
+);
 
 -- automatic broadcasts (admin panel -> "Avto xabarlar"; timing rules in src/schedule.mjs, Tashkent time). media = { kind, key, filename, size, fileId }
 -- (the file lives in object storage, fileId = Telegram's id after the first upload). next_run_at = when it goes out next (NULL = nothing planned);

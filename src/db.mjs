@@ -349,7 +349,7 @@ export async function createDb(conn, opts = {}) {
     await query(`CREATE TABLE IF NOT EXISTS tts_jobs (
   id          BIGSERIAL PRIMARY KEY,
   user_id     BIGINT NOT NULL REFERENCES users(telegram_id),
-  source      TEXT NOT NULL DEFAULT 'bot' CHECK (source IN ('bot','app','admin')),
+  source      TEXT NOT NULL DEFAULT 'bot' CHECK (source IN ('bot','app','admin','mcp')),
   text        TEXT NOT NULL,
   chars       INTEGER NOT NULL,
   free_chars  INTEGER NOT NULL DEFAULT 0,
@@ -373,6 +373,19 @@ export async function createDb(conn, opts = {}) {
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_format TEXT');
     await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS tts_vlang TEXT');
     await query(`ALTER TABLE tts_jobs ADD COLUMN IF NOT EXISTS format TEXT NOT NULL DEFAULT 'mp3'`);
+    // MCP (src/mcp.mjs): AI apps generate voices too -> source 'mcp'; one personal key per customer, only its SHA-256 is stored
+    await query(`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'tts_jobs'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%mcp%') THEN
+        ALTER TABLE tts_jobs DROP CONSTRAINT IF EXISTS tts_jobs_source_check;
+        ALTER TABLE tts_jobs ADD CONSTRAINT tts_jobs_source_check CHECK (source IN ('bot','app','admin','mcp'));
+      END IF; END $$`);
+    await query(`CREATE TABLE IF NOT EXISTS mcp_keys (
+  user_id      BIGINT PRIMARY KEY REFERENCES users(telegram_id),
+  key_hash     TEXT NOT NULL UNIQUE,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ,
+  uses         INTEGER NOT NULL DEFAULT 0
+)`);
     // automatic broadcasts (same as db/schema.sql)
     await query(`CREATE TABLE IF NOT EXISTS scheduled_messages (
   id          BIGSERIAL PRIMARY KEY,
@@ -1415,6 +1428,18 @@ export async function createDb(conn, opts = {}) {
       u.first_name, u.last_name, u.username FROM tts_jobs j LEFT JOIN users u ON u.telegram_id = j.user_id WHERE j.id = $1`, [id]))[0] || null,
     async ttsFreeUsed(userId, dayStart) {
       return Number((await query(`SELECT COALESCE(sum(free_chars), 0) AS n FROM tts_jobs WHERE user_id = $1 AND status <> 'failed' AND created_at >= $2`, [userId, dayStart]))[0].n);
+    },
+    // ---- MCP keys (src/mcp.mjs) ----
+    mcpKeySet: async (userId, hash) => (await query(`INSERT INTO mcp_keys (user_id, key_hash) VALUES ($1, $2)
+      ON CONFLICT (user_id) DO UPDATE SET key_hash = EXCLUDED.key_hash, created_at = now(), last_used_at = NULL, uses = 0 RETURNING user_id`, [userId, hash])).length > 0,
+    mcpKeyDel: async (userId) => (await query('DELETE FROM mcp_keys WHERE user_id = $1 RETURNING user_id', [userId])).length > 0,
+    mcpKeyInfo: async (userId) => (await query(`SELECT extract(epoch from created_at)::bigint AS created, extract(epoch from last_used_at)::bigint AS used, uses FROM mcp_keys WHERE user_id = $1`, [userId]))[0] || null,
+    // the customer behind a key (blocked ones too: the caller refuses them); counts the use
+    mcpKeyUser: async (hash) => {
+      const u = (await query(`UPDATE mcp_keys k SET last_used_at = now(), uses = k.uses + 1 FROM users u
+        WHERE k.key_hash = $1 AND u.telegram_id = k.user_id RETURNING u.telegram_id, u.first_name, u.lang, u.is_blocked`, [hash]))[0] || null;
+      if (u) await query('UPDATE users SET last_seen = now() WHERE telegram_id = $1', [u.telegram_id]);   // MCP use counts as activity
+      return u;
     },
     ttsHistory: (userId, n = 12) => query(`SELECT id, source, text, chars, free_chars, cost_uzs, voice_id, voice_name, speed, format, status, duration, extract(epoch from created_at)::bigint AS created_at
       FROM tts_jobs WHERE user_id = $1 AND status = 'ok' ORDER BY id DESC LIMIT $2`, [userId, n]),

@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { tr, isLang } from './i18n.mjs';
 import { esc, fmt } from './util.mjs';
 import { tagCatalog } from './tts-tags.mjs';
+import { createMcp, id3Tag, MCP_NAME } from './mcp.mjs';
 
 // what the Mini App may report (anything else is ignored)
 const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
@@ -124,6 +125,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     return b.n > max;
   };
   setInterval(() => { const now = Date.now(); for (const [k, b] of buckets) if (now - b.t > 120000) buckets.delete(k); }, 60000).unref();
+  const mcp = createMcp({ db, core, limited });
 
   function authUser(req) {
     const h = req.headers['x-tg-init'];
@@ -484,6 +486,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       }
       if (url.pathname === '/click/prepare' || url.pathname === '/click/complete') return await core.click.handle(req, res, url);   // CLICK SHOP API (signed, no Telegram auth)
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      if ((url.pathname === '/mcp' || url.pathname.startsWith('/mcp/')) && await mcp.handle(req, res, url)) return;   // AI apps (src/mcp.mjs)
 
       let m = /^\/media\/([a-z0-9-]+)\.(mp4|jpg)$/.exec(url.pathname);
       if (m && (req.method === 'GET' || req.method === 'HEAD')) {
@@ -536,8 +539,10 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         if (limited(`tts-a:${uid}`, 240)) return res.writeHead(429, { 'Cache-Control': 'no-store' }).end('Too many requests');   // seeking = many range requests
         const job = await db.ttsGet(Number(m[1]));
         if (!job || String(job.user_id) !== uid || job.status !== 'ok') return nf();
-        const buf = await core.tts.audioOf(job);
+        let buf = await core.tts.audioOf(job);
         if (!buf) return nf();
+        // made from an AI app: the MP3 says youtube-plugin (title = the text) in players and editors
+        if (job.source === 'mcp' && job.format !== 'wav') buf = Buffer.concat([id3Tag([...String(job.text || '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 80).join(''), `${MCP_NAME} · ${job.voice_name || ''}`), buf]);
         const size = buf.length;
         const fmt = job.format === 'wav' ? 'wav' : 'mp3';
         const h = { 'Content-Type': fmt === 'wav' ? 'audio/wav' : 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' };

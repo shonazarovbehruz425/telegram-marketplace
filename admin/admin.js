@@ -1725,7 +1725,7 @@ const TT_MODEL = {
 // the model as Render's FISH_MODEL sets it (locked here) or as chosen in this form
 const ttModelLock = (c) => (c.modelEnv ? `<p class="tt-hint" style="color:var(--warn)">🔒 Model Render → Environment → <b>FISH_MODEL</b> = <code>${esc(c.modelEnv)}</code> orqali tanlangan. O'zgartirish uchun Render'da qiymatni o'zgartiring (yoki o'chirib, shu yerdan tanlang).</p>` : '')
   + (c.modelEnvBad ? `<p class="tt-hint" style="color:var(--bad)">⚠️ Render'dagi <b>FISH_MODEL</b> = <code>${esc(c.modelEnvBad)}</code> noto'g'ri, e'tiborsiz qoldirildi. To'g'ri qiymatlar: ${Object.keys(TT_MODEL).map((k) => `<code>${esc(k)}</code>`).join(', ')}.</p>` : '');
-const TT_SRC = { bot: ['Bot', 'info'], app: ['Mini App', 'acc'], admin: ['Admin', ''] };
+const TT_SRC = { bot: ['Bot', 'info'], app: ['Mini App', 'acc'], admin: ['Admin', ''], mcp: ['MCP · AI', 'warn'] };
 // generation time: "38 s" / "2 daq 14 s"; green under 30 s, amber under 2 min, red above; still running = seconds so far
 const ttSecs = (n) => { n = Math.max(0, Math.round(Number(n) || 0)); return n < 60 ? `${n} s` : `${Math.floor(n / 60)} daq${n % 60 ? ` ${n % 60} s` : ''}`; };
 const ttTook = (r) => {

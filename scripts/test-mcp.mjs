@@ -1,0 +1,238 @@
+// MCP server "youtube-plugin" (src/mcp.mjs): the JSON-RPC protocol over Streamable HTTP, personal keys (bot /mcp: get / replace /
+// delete, only the hash stored), the three tools, white label (no provider / model / provider ids anywhere), the ID3 tag on the
+// audio, free only (never money), the mandatory channels, source 'mcp' in the admin panel. Fake Fish Audio + fake Telegram.
+// Usage: node scripts/test-mcp.mjs
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { connect } from '../src/pgconn.mjs';
+import { createDb } from '../src/db.mjs';
+import { createCore } from '../src/core.mjs';
+import { createBot } from '../src/bot.mjs';
+import { createHttp } from '../src/http.mjs';
+import { createAdmin } from '../src/admin.mjs';
+import { createStorage } from '../src/storage.mjs';
+import { mcpKeyHash, id3Tag } from '../src/mcp.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
+const db = await createDb(conn, { stockKey: 'mcp-test-stock-key-0123456789abcdef' });
+const storage = createStorage({ r2: null, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mkt-mcp-')) });
+let n = 0; const ok = (m) => console.log('ok', ++n, m);
+
+const FISH_IDS = ['f1sh0000000000000000000000000uz1', 'f1sh0000000000000000000000000en1'];
+const fish = { calls: [] };
+const ttsFetch = async (url, opts = {}) => {
+  const u = new URL(url);
+  if (u.hostname === 'api.fish.audio' && u.pathname === '/v1/tts') {
+    const body = JSON.parse(opts.body); fish.calls.push({ ...body, model: opts.headers.model });
+    if (body.format === 'wav') { const d = 48000; const b = Buffer.alloc(44 + d, 3); b.write('RIFF', 0, 'ascii'); b.writeUInt32LE(36 + d, 4); b.write('WAVE', 8, 'ascii'); b.write('fmt ', 12, 'ascii'); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(24000, 24); b.writeUInt32LE(48000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36, 'ascii'); b.writeUInt32LE(d, 40); return new Response(b, { status: 200 }); }
+    return new Response(Buffer.alloc(24000, 7), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+  }
+  return new Response('nf', { status: 404 });
+};
+const calls = [];
+const members = new Set();
+const tg = { token: '1:test', call: async (method, params = {}, files) => {
+  calls.push({ method, params, files });
+  if (method === 'getMe') return { id: 1, username: 'testbot' };
+  if (method === 'getChat') return { id: -1001, type: 'channel', title: 'Kanal', username: 'kanal' };
+  if (method === 'getChatMember') return { status: params.user_id === 1 ? 'administrator' : members.has(params.user_id) ? 'member' : 'left' };
+  if (method === 'sendAudio') return { message_id: 5, audio: { file_id: `AUDIO-${calls.length}` } };
+  if (method === 'sendDocument') return { message_id: 6, document: { file_id: `DOC-${calls.length}` } };
+  return { message_id: 1 };
+} };
+const env = { BOT_TOKEN: '1:test', ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'correct-horse-battery', DEV_AUTH: '1', ADMIN_IDS: '9001', PUBLIC_URL: 'https://shop.example.test', FISH_API_KEY: 'fish-test-key' };
+const core = createCore({ db, tg, env, root, storage, ttsFetch }); await core.init();
+const bot = createBot({ db, tg, core, env }); await bot.init();
+const admin = createAdmin({ db, core, tg, env, root });
+const server = createHttp({ db, core, bot, env, root, admin });
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const url = `http://127.0.0.1:${server.address().port}`;
+
+await db.setSetting('tts_on', '1'); await db.setSetting('tts_free_daily', '100'); await db.setSetting('tts_price', '1000'); await db.setSetting('tts_max', '500');
+await db.setSetting('tts_voices', JSON.stringify([{ id: FISH_IDS[0], name: 'Davronbek', lang: 'uz', default: true }, { id: FISH_IDS[1], name: 'Emma', lang: 'en' }]));
+
+const U1 = 7301, U2 = 7302;
+const from = (id) => ({ id, first_name: 'M' + id, username: 'm' + id, is_bot: false, language_code: 'uz' });
+for (const id of [U1, U2]) { await db.touchUser(from(id)); await db.setLang(id, 'uz'); }
+let uid = 0;
+const msg = (id, text) => bot.handle({ update_id: ++uid, message: { message_id: uid, chat: { id, type: 'private' }, from: from(id), text } });
+const cbq = (id, data, message = { message_id: 50, chat: { id }, text: 'x' }) => bot.handle({ update_id: ++uid, callback_query: { id: 'c' + uid, from: from(id), data, message } });
+const sentTo = (id) => calls.filter((c) => c.method === 'sendMessage' && c.params.chat_id === id);
+const btns = (c) => (c?.params.reply_markup?.inline_keyboard || []).flat();
+let rpcId = 0;
+const rpc = async (key, method, params, { header = false, raw = null } = {}) => {
+  const r = await fetch(header ? `${url}/mcp` : `${url}/mcp/${key}`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(header ? { authorization: `Bearer ${key}` } : {}) },
+    body: raw ?? JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, ...(params ? { params } : {}) }) });
+  const text = await r.text();
+  return { status: r.status, body: text ? JSON.parse(text) : null, headers: r.headers };
+};
+const call = async (key, name, args = {}) => (await rpc(key, 'tools/call', { name, arguments: args })).body.result;
+const NO_PROVIDER = (s, what) => { const j = JSON.stringify(s); for (const bad of [/fish/i, /s3-pro/i, /s2\.1/i, ...FISH_IDS.map((x) => new RegExp(x))]) assert.ok(!bad.test(j), `${what}: no "${bad.source}" in ${j.slice(0, 300)}`); };
+
+// ---------- the key: /mcp in the bot, shown once, only its hash stored ----------
+calls.length = 0; await msg(U1, '/mcp');
+let home = sentTo(U1).at(-1);
+assert.ok(/youtube-plugin MCP/.test(home.params.text) && /kalit yo'q/.test(home.params.text));
+assert.deepEqual(btns(home).map((b) => b.callback_data), ['mk']);
+calls.length = 0; await cbq(U1, 'mk');
+const keyMsg = sentTo(U1).find((c) => /Shaxsiy kalitingiz/.test(c.params.text));
+const KEY_URL = /<code>(https:\/\/shop\.example\.test\/mcp\/(ytp_[\w-]{32}))<\/code>/.exec(keyMsg.params.text);
+assert.ok(KEY_URL, 'the connection URL with the key: ' + keyMsg.params.text.slice(0, 200));
+let KEY = KEY_URL[2];
+assert.ok(keyMsg.params.text.includes(`claude mcp add --transport http youtube-plugin ${KEY_URL[1]}`), 'Claude Code command');
+const stored = await conn.query('SELECT key_hash FROM mcp_keys WHERE user_id = $1', [U1]);
+assert.equal(stored[0].key_hash, mcpKeyHash(KEY)); assert.ok(!JSON.stringify(stored).includes(KEY), 'the key itself is never stored');
+const homeEdit = calls.find((c) => c.method === 'editMessageText' && c.params.chat_id === U1);
+assert.ok(/Kalitingiz faol/.test(homeEdit.params.text) && btns(homeEdit).map((b) => b.callback_data).join() === 'mk,mkd', 'home shows the active key + new / delete');
+ok('bot /mcp: get a key -> URL + setup lines shown once, only the SHA-256 stored, home shows "active", new / delete buttons');
+
+// ---------- protocol ----------
+let r = await rpc(KEY, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /application\/json/);
+assert.equal(r.body.result.protocolVersion, '2025-06-18');
+assert.deepEqual(r.body.result.serverInfo, { name: 'youtube-plugin', title: 'YouTube Plugin', version: '1.0.0' });
+assert.deepEqual(r.body.result.capabilities, { tools: { listChanged: false } });
+NO_PROVIDER(r.body, 'initialize');
+assert.equal((await rpc(KEY, 'initialize', { protocolVersion: '2024-11-05' })).body.result.protocolVersion, '2024-11-05', 'older clients keep their version');
+assert.equal((await rpc(KEY, 'initialize', { protocolVersion: '1999-01-01' })).body.result.protocolVersion, '2025-06-18', 'unknown -> the latest');
+r = await rpc(KEY, null, null, { raw: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) });
+assert.equal(r.status, 202); assert.equal(r.body, null, 'a notification: 202, no body');
+assert.deepEqual((await rpc(KEY, 'ping')).body.result, {});
+r = await rpc(KEY, 'tools/list');
+assert.deepEqual(r.body.result.tools.map((t) => t.name), ['list_voices', 'generate_voice', 'get_usage']);
+assert.ok(r.body.result.tools.every((t) => t.inputSchema?.type === 'object' && t.description)); NO_PROVIDER(r.body, 'tools/list');
+assert.equal((await rpc(KEY, 'nope/x')).body.error.code, -32601);
+assert.equal((await rpc(KEY, 'tools/call', { name: 'rm_rf' })).body.error.code, -32602);
+r = await rpc(KEY, null, null, { raw: '{"jsonrpc":"2.0",' }); assert.equal(r.status, 400); assert.equal(r.body.error.code, -32700);
+r = await rpc(KEY, null, null, { raw: JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }]) });
+assert.equal(r.status, 200); assert.deepEqual(r.body.map((x) => x.id), [1, 2], 'a batch: one answer per request, none for the notification');
+// the key also works as a Bearer header on /mcp
+assert.equal((await rpc(KEY, 'ping', null, { header: true })).status, 200);
+// GET (no event stream) and CORS preflight
+assert.equal((await fetch(`${url}/mcp/${KEY}`)).status, 405);
+const pre = await fetch(`${url}/mcp`, { method: 'OPTIONS' }); assert.equal(pre.status, 204); assert.match(pre.headers.get('access-control-allow-headers'), /Authorization/);
+ok('protocol: initialize (versions, serverInfo youtube-plugin), notifications 202, ping, tools/list, errors -32601 / -32602 / -32700, batch, Bearer header, GET 405, CORS');
+
+// ---------- bad keys ----------
+for (const bad of ['', 'ytp_short', `ytp_${'A'.repeat(32)}`, 'sk-anything']) {
+  const x = await fetch(`${url}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', ...(bad ? { authorization: `Bearer ${bad}` } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) });
+  assert.equal(x.status, 401, `refused: "${bad}"`); assert.match(x.headers.get('www-authenticate'), /youtube-plugin/);
+  const j = await x.json(); assert.match(j.error.message, /\/mcp/); NO_PROVIDER(j, '401');
+}
+ok('a missing / malformed / unknown key: 401 with a pointer to /mcp in the bot');
+
+// ---------- tools ----------
+let res = await call(KEY, 'list_voices');
+assert.equal(res.structuredContent.voices.length, 2);
+const [vUz, vEn] = res.structuredContent.voices;
+assert.deepEqual([vUz.name, vUz.language, vUz.default, vEn.name, vEn.language], ['Davronbek', 'uz', true, 'Emma', 'en']);
+assert.match(vUz.id, /^v_[\w-]{10}$/); NO_PROVIDER(res, 'list_voices');
+assert.deepEqual((await call(KEY, 'list_voices', { language: 'en' })).structuredContent.voices.map((v) => v.name), ['Emma']);
+res = await call(KEY, 'get_usage');
+assert.deepEqual(res.structuredContent, { free_characters_left_today: 100, unlimited: false, free_characters_per_day: 100, max_characters_per_request: 500 });
+
+calls.length = 0; fish.calls.length = 0;
+res = await call(KEY, 'generate_voice', { text: '[happy] Salom dunyo!', voice: vEn.id });
+assert.ok(!res.isError, JSON.stringify(res));
+const out = res.structuredContent;
+assert.equal(fish.calls.at(-1).reference_id, FISH_IDS[1], 'the alias reaches the right voice'); assert.equal(fish.calls.at(-1).text, '[happy] Salom dunyo!');
+assert.match(out.url, /^https:\/\/shop\.example\.test\/tts\/\d+\.mp3\?u=7301&e=\d+&s=/); assert.ok(out.download_url.endsWith('&dl=1'));
+assert.equal(out.voice, 'Emma'); assert.equal(out.voice_id, vEn.id); assert.equal(out.characters, 12); assert.equal(out.free_characters_left_today, 88);
+assert.ok(calls.some((c) => c.method === 'sendAudio' && c.params.chat_id === U1), 'the file also lands in the bot chat');
+NO_PROVIDER(res, 'generate_voice');
+const job = (await conn.query(`SELECT * FROM tts_jobs WHERE user_id = $1 ORDER BY id DESC LIMIT 1`, [U1]))[0];
+assert.equal(job.source, 'mcp'); assert.equal(Number(job.cost_uzs), 0);
+// voice by name, wav
+res = await call(KEY, 'generate_voice', { text: 'Ikkinchi', voice: 'davronbek', format: 'wav' });
+assert.equal(res.structuredContent.format, 'wav'); assert.equal(fish.calls.at(-1).reference_id, FISH_IDS[0]); assert.match(res.structuredContent.url, /\.wav\?/);
+ok('tools: list_voices (aliases, language filter), get_usage, generate_voice (alias / name, mp3 / wav, signed 7-day link, file in the chat, source mcp, free)');
+
+// ---------- the audio: ID3 says youtube-plugin ----------
+{
+  const p = new URL(out.url); const a = await fetch(url + p.pathname + p.search);
+  assert.equal(a.status, 200); const buf = Buffer.from(await a.arrayBuffer());
+  assert.equal(buf.toString('latin1', 0, 3), 'ID3');
+  const tagLen = 10 + ((buf[6] << 21) | (buf[7] << 14) | (buf[8] << 7) | buf[9]);
+  const tag = buf.subarray(0, tagLen); const has = (s) => tag.includes(Buffer.from(s, 'utf16le'));
+  assert.ok(has('youtube-plugin') && has('Salom dunyo!') && !has('[happy]'), 'artist youtube-plugin, title = the text without cues');
+  assert.ok(tag.includes(Buffer.from('TPE1', 'latin1')) && tag.includes(Buffer.from('TIT2', 'latin1')));
+  assert.equal(buf.length, tagLen + 24000, 'tag + the audio itself');
+  const rg = await fetch(url + p.pathname + p.search, { headers: { range: 'bytes=0-9' } }); assert.equal(rg.status, 206); assert.match(rg.headers.get('content-range'), new RegExp(`/${buf.length}$`));
+  assert.equal(id3Tag('x').toString('latin1', 0, 4), 'ID3\u0003');
+}
+ok('the MP3 of an MCP job carries an ID3 tag: youtube-plugin, title = the text (ranges still right)');
+
+// ---------- never money: a text over the free characters is refused, nothing charged ----------
+{
+  await db.creditBalance(U1, 100000, 'admin', 'test');
+  const before = Number((await db.getUser(U1)).balance_uzs); const f0 = fish.calls.length;
+  res = await call(KEY, 'generate_voice', { text: 'x'.repeat(200) });
+  assert.equal(res.isError, true); assert.match(res.content[0].text, /free characters for today are used up/);
+  assert.equal(fish.calls.length, f0, 'nothing generated'); assert.equal(Number((await db.getUser(U1)).balance_uzs), before, 'nothing charged');
+  res = await call(KEY, 'generate_voice', { text: 'y'.repeat(600) });
+  assert.match(res.content[0].text, /too long: 600 characters, at most 500/);
+  assert.match((await call(KEY, 'generate_voice', { text: 'salom', voice: 'nobody' })).content[0].text, /Unknown voice/);
+  assert.match((await call(KEY, 'generate_voice', { text: 'salom', format: 'ogg' })).content[0].text, /mp3/);
+  assert.match((await call(KEY, 'generate_voice', {})).content[0].text, /text/);
+}
+ok('free only: over the daily allowance -> refused, no generation, the balance untouched; too long / unknown voice / bad format explained');
+
+// ---------- mandatory channel, switched off ----------
+{
+  const ch = await db.addRefChannel({ kind: 'telegram', title: 'Kanal', url: 'https://t.me/kanal', chat_id: '@kanal', check_state: 'ok' });
+  res = await call(KEY, 'list_voices');
+  assert.equal(res.isError, true); assert.match(res.content[0].text, /join the channel.*https:\/\/t\.me\/kanal/);
+  members.add(U1); await core.gate(U1, { fresh: true });
+  assert.ok(!(await call(KEY, 'list_voices')).isError, 'after joining');
+  await db.deleteRefChannel(ch.id);
+  await db.setSetting('tts_on', '0');
+  assert.match((await call(KEY, 'get_usage')).content[0].text, /switched off/);
+  await db.setSetting('tts_on', '1');
+}
+ok('the mandatory Telegram channel applies to MCP too; switched off -> a plain message');
+
+// ---------- new key replaces the old one; delete; blocked user ----------
+{
+  calls.length = 0; await cbq(U1, 'mk');
+  const k2 = /\/mcp\/(ytp_[\w-]{32})<\/code>/.exec(sentTo(U1).find((c) => /Shaxsiy kalitingiz/.test(c.params.text)).params.text)[1];
+  assert.notEqual(k2, KEY);
+  assert.equal((await rpc(KEY, 'ping')).status, 401, 'the old key stops at once'); assert.equal((await rpc(k2, 'ping')).status, 200);
+  const info = await db.mcpKeyInfo(U1); assert.equal(info.uses, 1, 'uses counted from the new key on');
+  assert.ok((await conn.query('SELECT last_seen FROM users WHERE telegram_id = $1', [U1]))[0].last_seen, 'MCP use is activity');
+  calls.length = 0; await cbq(U1, 'mkd');
+  assert.ok(calls.some((c) => c.method === 'answerCallbackQuery' && /o'chirildi/.test(c.params.text || '')));
+  assert.equal((await rpc(k2, 'ping')).status, 401, 'deleted'); assert.equal(await db.mcpKeyInfo(U1), null);
+  // a blocked customer's key is refused
+  calls.length = 0; await cbq(U2, 'mk');
+  const k3 = /\/mcp\/(ytp_[\w-]{32})<\/code>/.exec(sentTo(U2).find((c) => /Shaxsiy kalitingiz/.test(c.params.text)).params.text)[1];
+  assert.equal((await rpc(k3, 'ping')).status, 200);
+  await conn.query('UPDATE users SET is_blocked = TRUE WHERE telegram_id = $1', [U2]);
+  assert.equal((await rpc(k3, 'ping')).status, 401, 'blocked');
+}
+ok('a new key replaces the old one at once, uses / activity counted, delete works, a blocked customer is refused');
+
+// ---------- English / Russian bot texts, command list, admin label ----------
+{
+  const { TABLES } = await import('../src/i18n.mjs');
+  for (const l of ['uz', 'en', 'ru']) {
+    const T = TABLES[l];
+    for (const k of ['cmd_mcp', 'btn_mcp_new', 'btn_mcp_rotate', 'btn_mcp_del', 'mcp_deleted', 'mcp_off']) assert.ok(typeof T[k] === 'string' && T[k], `${l}.${k}`);
+    assert.ok(T.mcp_home(true, 3).includes('youtube-plugin') && T.mcp_key('https://x/mcp/ytp_a').includes('claude mcp add'), l);
+    NO_PROVIDER([T.mcp_home(false, 0), T.mcp_key('u')], `${l} texts`);
+  }
+  const cmdCalls = calls.filter((c) => c.method === 'setMyCommands');
+  const adminJs = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.ok(/mcp: \['MCP · AI'/.test(adminJs), 'admin: MCP source label');
+  const botJs = fs.readFileSync(path.join(root, 'src', 'bot.mjs'), 'utf8');
+  assert.ok(botJs.includes("['voice', 'emotions', ...(base ? ['mcp'] : [])]"), '/mcp in the command list while voices are on');
+  void cmdCalls;
+}
+ok('uz / en / ru texts complete and provider-free, /mcp in the command list, admin label "MCP · AI"');
+
+server.close(); await db.close?.();
+console.log(`\nALL ${n} MCP CHECKS PASSED`);
+process.exit(0);

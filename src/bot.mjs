@@ -5,6 +5,7 @@ import { tr, LANGS, TABLES, isLang } from './i18n.mjs';
 import { SECTIONS, isSection } from './sections.mjs';
 import { cleanText, charCount } from './tts.mjs';
 import { tagCatalog, cueCount } from './tts-tags.mjs';
+import { newMcpKey, mcpKeyHash } from './mcp.mjs';
 
 const PAGE = 8;
 const BUY_PAGE = 20;   // purchases per page of "Xaridlarim"
@@ -967,6 +968,17 @@ export function createBot({ db, tg, core, env }) {
     }
   }
 
+  // ---------- MCP (src/mcp.mjs): the customer's personal key for AI apps ----------
+  const mcpUrl = () => { const b = core.httpsUrl(); return b ? `${b}/mcp` : ''; };
+  async function mcpView(uid, t) {
+    if (!mcpUrl() || !core.tts.enabled()) return { text: t.mcp_off, markup: { inline_keyboard: [] } };
+    const k = await db.mcpKeyInfo(uid);
+    return { text: t.mcp_home(!!k, k?.uses || 0), markup: { inline_keyboard: [
+      [{ text: k ? t.btn_mcp_rotate : t.btn_mcp_new, callback_data: 'mk', style: 'success' }],
+      ...(k ? [[{ text: t.btn_mcp_del, callback_data: 'mkd' }]] : []),
+    ] } };
+  }
+
   // ---------- updates ----------
   const pendingStart = new Map();   // userId -> deep-link payload that arrived before the language was chosen
   async function startFlow(msg, payload, lang) {
@@ -1074,6 +1086,7 @@ export function createBot({ db, tg, core, env }) {
       if (cmd === 'profile' || cmd === 'balance' || cmd === 'ref') { const v = await profileView(uid); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'help') return send(chat, t.help);
       if (cmd === 'voice' || cmd === 'tts') { if (!core.tts.enabled()) return send(chat, t.e_tts_off); const v = await ttsView(uid); return send(chat, v.text, { reply_markup: v.markup }); }
+      if (cmd === 'mcp') { const v = await mcpView(uid, t); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'emotions' || cmd === 'emo') { if (!core.tts.enabled()) return send(chat, t.e_tts_off); const v = await ttsEmoView(uid, 0); return send(chat, v.text, { reply_markup: v.markup }); }
       if (cmd === 'claim') {
         const code = db.getSetting('setup_code');
@@ -1181,6 +1194,19 @@ export function createBot({ db, tg, core, env }) {
       return editOrSend(cb, { text: t.lang_current(`${t.flag} ${t.name}`), markup: langKeyboard(lang, '') });
     }
     if (cb.data === 'pf') { await answer(cb.id); return editOrSend(cb, await profileView(uid)); }
+    // ----- MCP key: mk = new / replace (the key is shown once, in a message of its own), mkd = delete -----
+    if (cb.data === 'mk' || cb.data === 'mkd' || cb.data === 'mc') {
+      if (!mcpUrl() || !core.tts.enabled()) return answer(cb.id, t.mcp_off, true);
+      if (cb.data === 'mk') {
+        const k = newMcpKey(); await db.mcpKeySet(uid, mcpKeyHash(k));
+        await answer(cb.id);
+        await editOrSend(cb, await mcpView(uid, t));
+        return send(chat, t.mcp_key(`${mcpUrl()}/${k}`));
+      }
+      if (cb.data === 'mkd') { await db.mcpKeyDel(uid); await answer(cb.id, t.mcp_deleted, true); }
+      else await answer(cb.id);
+      return editOrSend(cb, await mcpView(uid, t));
+    }
     // ----- text -> voice -----
     if (kind === 'ty' || kind === 'tn' || kind === 'tc') return onTtsConfirm(cb, t, kind, arg);
     if (['tra', 'trv', 'trf'].includes(kind)) {
@@ -1444,8 +1470,8 @@ export function createBot({ db, tg, core, env }) {
     const base = core.httpsUrl();
     // command list in every language (Telegram shows the one that matches the customer's app language; Uzbek is the default)
     // /voice and /emotions are listed only while text-to-speech is usable (this runs every 30 s, so switching it in the admin panel shows up soon)
-    const list = ['start', 'catalog', ...(core.tts.enabled() ? ['voice', 'emotions'] : []), 'about', 'profile', 'my', 'lang', 'help'];
-    const own = { voice: 'cmd_voice', emotions: 'cmd_emotions' };
+    const list = ['start', 'catalog', ...(core.tts.enabled() ? ['voice', 'emotions', ...(base ? ['mcp'] : [])] : []), 'about', 'profile', 'my', 'lang', 'help'];
+    const own = { voice: 'cmd_voice', emotions: 'cmd_emotions', mcp: 'cmd_mcp' };
     const cmds = (T) => list.map((command) => ({ command, description: own[command] ? T[own[command]] : T.cmd[command] }));
     await tgSafe('setMyCommands', { commands: cmds(TABLES.uz) });
     for (const l of ['en', 'ru']) await tgSafe('setMyCommands', { commands: cmds(TABLES[l]), language_code: l });
