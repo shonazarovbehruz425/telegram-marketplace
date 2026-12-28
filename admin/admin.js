@@ -1885,9 +1885,10 @@ async function ttsPage(el, data) {
 // ---------- a voice's sample: made by Fish from a short text (ready texts per language) or an uploaded audio file ----------
 // customers hear it before choosing a voice (bot ▶️, Mini App ▶); voices added by ID have none until it is made here
 const TT_SAMPLE_TXT = {
-  uz: "[happy] Assalomu alaykum! Men sizning yangi ovozingizman. Har qanday matnni tabiiy va jonli o'qib beraman: quvnoq, sokin yoki hatto pichirlab. Qani, o'z matningizni yozib, sinab ko'ring!",
-  ru: '[happy] Здравствуйте! Я ваш новый голос. Прочитаю любой текст живо и естественно: радостно, спокойно или даже шёпотом. Напишите свой текст и попробуйте!',
-  en: "[happy] Hi there! I'm your new voice. I can read any text naturally and with feeling: cheerful, calm, or even in a whisper. Type your own text and give it a try!",
+  // every way of reading the text names gets its own cue right before it (Fish reads each part in that mood)
+  uz: "[happy] Assalomu alaykum! Men sizning yangi ovozingizman. [excited] Har qanday matnni tabiiy va jonli o'qib beraman: [happy] quvnoq, [calm] sokin [whispering] yoki hatto pichirlab. [excited] Qani, o'z matningizni yozib, sinab ko'ring!",
+  ru: '[happy] Здравствуйте! Я ваш новый голос. [excited] Прочитаю любой текст живо и естественно: [happy] радостно, [calm] спокойно [whispering] или даже шёпотом. [excited] Напишите свой текст и попробуйте!',
+  en: "[happy] Hi there! I'm your new voice. [excited] I can read any text naturally and with feeling: [happy] cheerful, [calm] calm, [whispering] or even in a whisper. [excited] Type your own text and give it a try!",
 };
 function ttSampleDialog(v, redraw) {
   if (!v) return;
