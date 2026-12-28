@@ -891,27 +891,25 @@ function ttsPaintSide(fresh = false) {
   if (fresh) { const r = $('#ttsRes'); if (r) { restart(r, 'tts-pop'); if (matchMedia('(max-width:899px)').matches) setTimeout(() => r.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' }), 80); } }
   apSync();
 }
-// REAL progress while Fish works: the server reads it from Fish's own stream (voiced characters / all characters; src/tts.mjs).
-// Polled once a second; no number is ever invented - WAV (no stream) shows the stage only.
-let ttsProgT = 0;
-function ttsProgPaint(p) {
-  const btn = $('#ttsGo'); if (!btn) return;
-  const t = $('#ttsGoT'), pe = $('#ttsGoP');
-  const known = p && typeof p.pct === 'number';
-  btn.classList.toggle('prog', known);
-  btn.style.setProperty('--p', `${known ? p.pct : 0}%`);
-  if (t) t.textContent = !p ? _t('tts_going') : p.stage === 'queue' ? _t('tts_queue') : p.stage === 'send' ? _t('tts_sending') : _t('tts_going');
-  if (pe) { pe.hidden = !known || p.stage === 'queue'; pe.textContent = known ? `${p.pct}%` : ''; }
+// while Fish works: the stage (queue / generating / sending) from the server, polled every 2 s, and the seconds since the tap
+// counted here (one Fish request: there is no real percent, so none is shown)
+let ttsProgT = 0, ttsSecT = 0, ttsStage = null, ttsT0 = 0;
+function ttsProgPaint() {
+  const t = $('#ttsGoT'), pe = $('#ttsGoP'); if (!t) return;
+  const p = ttsStage;
+  t.textContent = !p ? _t('tts_going') : p.stage === 'queue' ? _t('tts_queue') : p.stage === 'send' ? _t('tts_sending') : _t('tts_going');
+  if (pe) { const s = Math.floor((Date.now() - ttsT0) / 1000); pe.hidden = s < 1; pe.textContent = `${s}s`; }
 }
 function ttsProgStart() {
-  ttsProgStop(); ttsProgPaint(null);
+  ttsProgStop(); ttsStage = null; ttsT0 = Date.now(); ttsProgPaint();
+  ttsSecT = setInterval(() => { if (T.busy) ttsProgPaint(); }, 1000);
   const tick = async () => {
-    try { const d = await api('/api/tts/progress'); if (T.busy) ttsProgPaint(d.progress); } catch {}
-    if (T.busy) ttsProgT = setTimeout(tick, 1000);
+    try { const d = await api('/api/tts/progress'); if (T.busy) { ttsStage = d.progress; ttsProgPaint(); } } catch {}
+    if (T.busy) ttsProgT = setTimeout(tick, 2000);
   };
-  ttsProgT = setTimeout(tick, 600);
+  ttsProgT = setTimeout(tick, 800);
 }
-function ttsProgStop() { clearTimeout(ttsProgT); ttsProgT = 0; const b = $('#ttsGo'); if (b) { b.classList.remove('prog'); b.style.removeProperty('--p'); } }
+function ttsProgStop() { clearTimeout(ttsProgT); clearInterval(ttsSecT); ttsProgT = ttsSecT = 0; }
 async function ttsGenerate() {
   const c = ttsCalc();
   if (T.busy || !c.n || c.long) return;

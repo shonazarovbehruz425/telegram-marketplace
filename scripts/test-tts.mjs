@@ -279,59 +279,35 @@ ok('Fluent 3D emoji: an image for every cue / group / tab emoji, listed in the M
 }
 ok('voice language: English default, the voice always belongs to the shown language (also after the admin re-tags a voice), unknown language refused');
 
-// ---------- REAL progress: the text is generated in pieces (whole sentences); progress = finished pieces' characters / all ----------
+// ---------- one Fish request per generation (no pieces), latency 'balanced'; progress = stage + seconds, never a percent ----------
 {
-  const { splitForProgress, joinWav, wavSeconds: ws } = await import('../src/tts.mjs');
-  const { speakableChars: sc } = await import('../src/tts-tags.mjs');
-  const text = '[happy] Birinchi gap shu yerda. Ikkinchi gap ham bor. Uchinchi gap tugadi. To\'rtinchi gap ham keldi.';
-  const pieces = splitForProgress(text);
-  assert.ok(pieces.length >= 3, `several pieces (${pieces.length})`);
-  assert.equal(pieces.join(' ').replace(/\s+/g, ' '), text, 'nothing lost, nothing added');
-  assert.ok(pieces.every((x) => sc(x) > 0), 'no piece is only cues');
-  assert.ok(pieces[0].startsWith('[happy]'), 'a cue stays with its sentence');
-  assert.deepEqual(splitForProgress('Qisqa'), ['Qisqa']);
-  const long = 'Bu juda uzun gap. '.repeat(400);
-  const lp = splitForProgress(long); assert.ok(lp.length >= 3 && lp.length <= Math.ceil([...long].length / 150) && lp.every((x) => [...x].length <= 300), 'pieces of at most 300 characters');
-  // a slow Fish: the progress board moves piece by piece, never backwards, 100 only at the end; MP3 = pieces joined in order
   const calls = [];
   const slow = async (url, opts = {}) => {
     const u = new URL(url);
     if (u.pathname !== '/v1/tts') return ttsFetch(url, opts);
-    const body = JSON.parse(opts.body); calls.push(body.text);
-    await sleep(40);
-    if (body.format === 'wav') { const n = 4800; const w = Buffer.alloc(44 + n, 1); w.write('RIFF', 0, 'latin1'); w.writeUInt32LE(36 + n, 4); w.write('WAVE', 8, 'latin1'); w.write('fmt ', 12, 'latin1'); w.writeUInt32LE(16, 16); w.writeUInt16LE(1, 20); w.writeUInt16LE(1, 22); w.writeUInt32LE(24000, 24); w.writeUInt32LE(48000, 28); w.writeUInt16LE(2, 32); w.writeUInt16LE(16, 34); w.write('data', 36, 'latin1'); w.writeUInt32LE(n, 40); return new Response(w, { status: 200 }); }
-    return new Response(Buffer.alloc(1000, calls.length), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+    const body = JSON.parse(opts.body); calls.push(body);
+    await sleep(1100);
+    return new Response(Buffer.alloc(1000, 7), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
   };
   const t3 = createTts({ env, db, core, tg, fetchImpl: slow });
   const UP = 7061; await db.touchUser({ id: UP, first_name: 'P', username: 'p7061', language_code: 'uz' }); await db.creditBalance(UP, 100000, 'admin', 'test');
-  const watch = async (fmt) => {
-    const seen = []; calls.length = 0;
-    const job = t3.generate(UP, { text, format: fmt });
-    let done = false; job.then(() => { done = true; });
-    while (!done) { const pg = t3.progressOf(UP); if (pg && (!seen.length || seen.at(-1).pct !== pg.pct || seen.at(-1).stage !== pg.stage)) seen.push(pg); await sleep(3); }
-    return { r: await job, seen };
-  };
-  let { r, seen } = await watch('mp3');
-  assert.equal(r.ok, true); assert.deepEqual(calls, pieces, 'one Fish call per piece, in order');
-  assert.equal(r.audio.length, 1000 * pieces.length);
-  const exp = []; let acc = 0; const tot = pieces.reduce((x, y) => x + sc(y), 0);
-  for (const p of pieces.slice(0, -1)) { acc += sc(p); exp.push(Math.floor(acc / tot * 100)); }
-  const gen = seen.filter((x) => x.stage === 'gen').map((x) => x.pct);
-  for (const e of exp) assert.ok(gen.includes(e), `real step ${e} in ${JSON.stringify(gen)}`);
-  assert.ok(gen.every((x, k) => k === 0 || x >= gen[k - 1]), 'never backwards'); assert.ok(!gen.includes(100));
-  assert.deepEqual(t3.progressOf(UP), { stage: 'send', pct: 100 }); t3.clearProgress(UP);
-  // WAV: the same real percent, and the pieces become ONE valid WAV (one header, all data, right length)
-  ({ r, seen } = await watch('wav'));
+  const text = '[happy] Birinchi gap shu yerda. Ikkinchi gap ham bor. Uchinchi gap tugadi. To\'rtinchi gap ham keldi.';
+  const seen = [];
+  const job = t3.generate(UP, { text, format: 'mp3' });
+  let done = false; job.then(() => { done = true; });
+  while (!done) { const pg = t3.progressOf(UP); if (pg) seen.push(pg); await sleep(20); }
+  const r = await job;
   assert.equal(r.ok, true);
-  assert.ok(seen.filter((x) => x.stage === 'gen').some((x) => x.pct > 0 && x.pct < 100), 'WAV shows real numbers too');
-  assert.equal(r.audio.toString('latin1', 0, 4), 'RIFF'); assert.equal(r.audio.readUInt32LE(40), 4800 * pieces.length, 'data = all pieces');
-  assert.equal(ws(r.audio), 0.1 * pieces.length, 'duration of all pieces');
-  assert.equal(Number(r.job.duration), 0.1 * pieces.length);
-  t3.clearProgress(UP);
-  assert.deepEqual(joinWav([r.audio]), r.audio, 'one piece: unchanged');
-  assert.throws(() => joinWav([Buffer.from('nope nope nope'), r.audio]));
+  assert.equal(calls.length, 1, 'the whole text in ONE Fish request'); assert.equal(calls[0].text, text);
+  assert.equal(calls[0].latency, 'balanced');
+  assert.ok(seen.every((p) => !('pct' in p) && Number.isInteger(p.secs) && p.secs >= 0), 'no percent, whole seconds');
+  assert.ok(seen.some((p) => p.stage === 'gen' && p.secs >= 1), 'seconds count up while Fish works');
+  assert.ok(seen.every((p, k) => k === 0 || p.secs >= seen[k - 1].secs), 'never backwards');
+  assert.equal(t3.progressOf(UP).stage, 'send'); t3.clearProgress(UP); assert.equal(t3.progressOf(UP), null);
+  const mod = await import('../src/tts.mjs');
+  assert.equal(mod.splitForProgress, undefined); assert.equal(mod.joinWav, undefined);
 }
-ok('real progress: text generated in sentence pieces, percent = finished characters (MP3 and WAV), WAV pieces joined into one valid file');
+ok('one Fish request per generation with latency balanced; progress shows the stage and seconds, no percent');
 
 // CORE_TESTS_END
 

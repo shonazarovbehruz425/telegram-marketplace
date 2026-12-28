@@ -42,58 +42,6 @@ export function wavSeconds(buf) {
 }
 export const audioSeconds = (buf, format) => (format === 'wav' ? wavSeconds(buf) : mp3Seconds(buf.length));
 
-// ---- pieces for progress: whole sentences packed to ~text/parts characters (3-15 pieces, at most ~300 characters each) ----
-// a piece is never only [cues] (Fish rejects text with nothing to say): such a piece joins its neighbour
-const PIECE_MAX = 300;
-export function splitForProgress(text) {
-  const t = String(text ?? '').trim();
-  const len = [...t].length;
-  if (len < 40) return t ? [t] : [];
-  const parts = Math.min(15, Math.max(3, Math.ceil(len / 250)));
-  const target = Math.min(PIECE_MAX, Math.max(30, Math.ceil(len / parts)));
-  // sentences (with their closing marks / quotes and the space after); a sentence over PIECE_MAX is cut at commas, then at spaces
-  let sents = t.match(/[^.!?…\n]+(?:[.!?…]+["'»”)\]]*\s*|\n+|$)/g) || [t];
-  sents = sents.filter((x) => x.length).flatMap((x) => {
-    if ([...x].length <= PIECE_MAX) return [x];
-    const words = x.match(/[^,;:\s]+[,;:]?\s*|\s+/g) || [x];
-    const out = []; let cur = '';
-    for (const w of words) { if ([...cur].length + [...w].length > PIECE_MAX && cur) { out.push(cur); cur = ''; } cur += w; }
-    if (cur) out.push(cur);
-    return out;
-  });
-  const pieces = []; let cur = '';
-  for (const x of sents) {
-    if (cur && [...cur].length + [...x].length > target && speakableChars(cur) > 0) { pieces.push(cur); cur = ''; }
-    cur += x;
-  }
-  if (cur) { if (speakableChars(cur) > 0 || !pieces.length) pieces.push(cur); else pieces[pieces.length - 1] += cur; }
-  const clean = pieces.map((x) => x.trim()).filter(Boolean);
-  // a leading cue-only piece (e.g. "[happy]") goes to the next one
-  for (let i = 0; i < clean.length - 1; i++) if (!speakableChars(clean[i])) { clean[i + 1] = `${clean[i]} ${clean[i + 1]}`; clean.splice(i, 1); i--; }
-  return clean;
-}
-// several WAV files (same format) -> one: the first file's "fmt " chunk + all "data" chunks back to back, sizes rewritten.
-// Fish may stream WAV with a placeholder data size (0 / 0xFFFFFFFF): then the data runs to the end of the file.
-export function joinWav(bufs) {
-  if (bufs.length === 1) return bufs[0];
-  let fmt = null; const datas = [];
-  for (const b of bufs) {
-    if (b.length < 12 || b.toString('latin1', 0, 4) !== 'RIFF' || b.toString('latin1', 8, 12) !== 'WAVE') throw Object.assign(new Error('fish: not a WAV piece'), { status: 502 });
-    let o = 12;
-    while (o + 8 <= b.length) {
-      const id = b.toString('latin1', o, o + 4); let size = b.readUInt32LE(o + 4);
-      if (id === 'fmt ') { if (!fmt) fmt = b.subarray(o, o + 8 + size); o += 8 + size + (size & 1); continue; }
-      if (id === 'data') { if (!size || size === 0xffffffff || o + 8 + size > b.length) size = b.length - o - 8; datas.push(b.subarray(o + 8, o + 8 + size)); break; }
-      o += 8 + size + (size & 1);
-    }
-  }
-  if (!fmt || !datas.length) throw Object.assign(new Error('fish: bad WAV pieces'), { status: 502 });
-  const data = Buffer.concat(datas);
-  const head = Buffer.alloc(12); head.write('RIFF', 0, 'latin1'); head.writeUInt32LE(4 + fmt.length + 8 + data.length, 4); head.write('WAVE', 8, 'latin1');
-  const dh = Buffer.alloc(8); dh.write('data', 0, 'latin1'); dh.writeUInt32LE(data.length, 4);
-  return Buffer.concat([head, fmt, dh, data]);
-}
-
 export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a) }) {
   const key = String(env.FISH_API_KEY || '').trim();
   const envModel = String(env.FISH_MODEL || '').trim().toLowerCase();   // set in Render: wins over the admin panel's choice
@@ -191,7 +139,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', model },
       // WAV at 24 kHz mono (plenty for speech): ~48 KB/s, so even the longest allowed text stays under Telegram's 20 MB download limit
       // (the Mini App plays older results back through getFile)
-      body: JSON.stringify({ text, reference_id: voiceId, format, ...(format === 'mp3' ? { mp3_bitrate: MP3_KBPS } : { sample_rate: 24000 }), normalize: true, latency: 'normal', ...(prosody ? { prosody } : {}) }),
+      body: JSON.stringify({ text, reference_id: voiceId, format, ...(format === 'mp3' ? { mp3_bitrate: MP3_KBPS } : { sample_rate: 24000 }), normalize: true, latency: 'balanced', ...(prosody ? { prosody } : {}) }),
       signal: AbortSignal.timeout(fishTimeout(text)),
     });
     if (!r.ok) {
@@ -219,22 +167,6 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       }
     }
     throw last;
-  }
-
-  // REAL progress for every format: the text is generated in pieces (whole sentences, cues kept with their sentence), one after
-  // another; progress = speakable characters of the finished pieces / all of them. MP3 pieces join as they are; WAV pieces are
-  // re-wrapped into one file (one header, the PCM data back to back).
-  async function fishChunked(text, voiceId, speed, format, onProgress) {
-    const pieces = splitForProgress(text);
-    const total = Math.max(1, pieces.reduce((a, x) => a + speakableChars(x), 0));
-    const out = []; let done = 0; let model = null;
-    for (const piece of pieces) {
-      const r = await fish(piece, voiceId, speed, format);
-      out.push(r.audio); model = r.model;
-      done += speakableChars(piece);
-      if (onProgress) { try { onProgress(Math.min(99, Math.floor((done / total) * 100))); } catch {} }
-    }
-    return { audio: format === 'wav' ? joinWav(out) : Buffer.concat(out), model };
   }
 
   // recently made audio, so the Mini App plays it at once (Telegram is asked only for older ones)
@@ -271,10 +203,11 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
 
   // the per-customer lock: one generation at a time (a double tap / two devices cannot spend the free allowance twice)
   const running = new Set();
-  // where each customer's generation is: { stage: 'queue' | 'gen' | 'send', pct: 0-100 | null (WAV: Fish gives no progress), at }
+  // where each customer's generation is: { stage: 'queue' | 'gen' | 'send', secs: seconds since the request started } (one Fish request,
+  // no percent: Fish reports none, and splitting the text to fake one made every generation several Fish round trips slower)
   const progress = new Map();
-  const setProgress = (uid, p) => progress.set(uid, { ...(progress.get(uid) || {}), ...p, at: Date.now() });
-  const progressOf = (uid) => { const p = progress.get(uid); return p && Date.now() - p.at < 35 * 60e3 ? { stage: p.stage, pct: p.pct ?? null } : null; };
+  const setProgress = (uid, p) => { const o = progress.get(uid); progress.set(uid, { since: o?.since ?? Date.now(), ...o, ...p, at: Date.now() }); };
+  const progressOf = (uid) => { const p = progress.get(uid); return p && Date.now() - p.at < 35 * 60e3 ? { stage: p.stage, secs: Math.max(0, Math.floor((Date.now() - p.since) / 1000)) } : null; };
   const inFlight = new Set();   // job ids between reserve and done / fail: never swept as "interrupted"
   const sweep = (minutes = 35) => db.ttsFailStale(minutes, [...inFlight]);   // longer than the longest Fish wait (30 min)
 
@@ -309,18 +242,18 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       if (r.error) return r.error === 'insufficient' ? { error: 'insufficient', cost: r.cost, balance: r.balance, quote: await quote(userId, chars) } : { error: 'failed' };
       inFlight.add(r.job.id);
       try {
-        setProgress(userId, { stage: 'queue', pct: 0 });
+        progress.delete(userId); setProgress(userId, { stage: 'queue' });
         await slot();
         setProgress(userId, { stage: 'gen' });
         let out;
-        try { out = await fishChunked(clean, voice.id, sp, fmt, (pct) => setProgress(userId, { stage: 'gen', pct })); }
+        try { out = await fish(clean, voice.id, sp, fmt); }
         catch (e) {
           const f = await db.ttsFail(r.job.id, e.message).catch(() => null);
           console.error('[tts]', r.job.id, e.message);
           if (e.status === 401 || e.status === 402 || e.status === 400) core.notifyAdmins?.(`🎙 <b>Ovoz yaratilmadi</b> (Fish Audio): <code>${String(e.message).replace(/[<&>]/g, '')}</code>`).catch?.(() => {});
           return { error: 'failed', refunded: f?.refunded || 0, balance: f?.balance ?? r.balance, reason: e.status === 400 ? 'voice' : 'provider' };
         } finally { release(); }
-        setProgress(userId, { stage: 'send', pct: 100 });
+        setProgress(userId, { stage: 'send' });
         remember(r.job.id, out.audio);
         const secs = audioSeconds(out.audio, fmt);
         const job = await db.ttsDone(r.job.id, { sizeBytes: out.audio.length, duration: secs, model: out.model })

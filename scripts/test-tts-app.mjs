@@ -405,8 +405,8 @@ ok('switching off hides the tab again');
 {
   let r = await U(U1, '/api/tts/progress');
   assert.equal(r.status, 200); assert.equal(r.body.progress, null, 'nothing running');
-  core.tts.setProgress(U1, { stage: 'gen', pct: 42 });
-  r = await U(U1, '/api/tts/progress'); assert.deepEqual(r.body.progress, { stage: 'gen', pct: 42 });
+  core.tts.setProgress(U1, { stage: 'gen' });
+  r = await U(U1, '/api/tts/progress'); assert.deepEqual(r.body.progress, { stage: 'gen', secs: 0 }, 'stage + seconds, no percent');
   assert.equal((await U(U2, '/api/tts/progress')).body.progress, null, 'another customer sees only their own');
   core.tts.clearProgress(U1);
   assert.equal((await U(U1, '/api/tts/progress')).body.progress, null);
