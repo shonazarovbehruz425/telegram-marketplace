@@ -565,6 +565,7 @@ export function createBot({ db, tg, core, env }) {
       [{ text: t.btn_tts_voice(name), callback_data: `tv:${voicePage(pf.voice, pf.vlang)}` }],
       [...(c.speedOk ? [{ text: t.btn_tts_speed(pf.speed), callback_data: 'tsp' }] : []), { text: t.btn_tts_format(pf.format), callback_data: 'tfm' }],
       [{ text: t.btn_tts_emo, callback_data: 'tem:0' }],
+      ...(core.httpsUrl() ? [[{ text: t.btn_tts_mcp, callback_data: 'mc' }]] : []),   // AI apps (MCP): the key + how to connect
       ...ttsAppRow(t),
       backRow('home', t),
     ];
@@ -976,6 +977,7 @@ export function createBot({ db, tg, core, env }) {
     return { text: t.mcp_home(!!k, k?.uses || 0), markup: { inline_keyboard: [
       [{ text: k ? t.btn_mcp_rotate : t.btn_mcp_new, callback_data: 'mk', style: 'success' }],
       ...(k ? [[{ text: t.btn_mcp_del, callback_data: 'mkd' }]] : []),
+      [{ text: t.back, callback_data: 'tt' }],   // back to the voice screen
     ] } };
   }
 

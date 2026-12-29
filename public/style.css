@@ -941,6 +941,16 @@ html.tg-fs .vp.pfs .vp-x{top:calc(12px + var(--tg-safe-area-inset-top,0px) + var
 .tts-sent{display:inline-flex;align-items:center;gap:6px;font:700 12.5px/16px var(--f-body);color:#0a7a43}
 .tts-sent.no{color:#a2301f}
 .tts-sent .ic{width:15px;height:15px}
+/* voice tab: the MCP card (an ad for connecting AI apps) */
+.mcp-promo{position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;width:100%;margin-top:14px;padding:14px;border:2px solid var(--ink);border-radius:20px;background:var(--ink);color:#fff;text-align:left;font:inherit;cursor:pointer;box-shadow:4px 4px 0 rgba(13,13,13,.35);transition:transform .12s,box-shadow .12s;animation:fadeUp .35s cubic-bezier(.2,.8,.2,1) backwards}
+.mcp-promo::after{content:"";position:absolute;right:-30px;top:-40px;width:130px;height:130px;border-radius:50%;background:radial-gradient(circle,rgba(255,225,124,.3),rgba(255,225,124,0) 70%);pointer-events:none}
+.mcp-promo:active{transform:translate(3px,3px);box-shadow:1px 1px 0 rgba(13,13,13,.35)}
+.mp-ic{flex:none;width:44px;height:44px;border-radius:14px;background:var(--yellow);display:grid;place-items:center;font-size:24px}
+.mp-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.mp-t b{font:800 15px/19px var(--f-head);color:var(--yellow)}
+.mp-t small{font:500 12.5px/17px var(--f-body);opacity:.85}
+.mp-apps{font:700 11px/14px var(--f-body);opacity:.6;letter-spacing:.02em}
+.mp-go{flex:none;align-self:center;padding:8px 12px;border-radius:999px;background:var(--yellow);color:var(--ink);font:800 13px/16px var(--f-body);white-space:nowrap}
 /* profile: MCP key for AI apps */
 .mcp-card{display:flex;flex-direction:column;gap:10px}
 .mcp-st{display:flex;align-items:center;gap:8px;padding:10px 12px;border:2px dashed var(--line);border-radius:14px;font:700 13.5px/18px var(--f-body)}

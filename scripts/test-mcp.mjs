@@ -81,7 +81,7 @@ const NO_PROVIDER = (s, what) => { const j = JSON.stringify(s); for (const bad o
 calls.length = 0; await msg(U1, '/mcp');
 let home = sentTo(U1).at(-1);
 assert.ok(/youtube-plugin MCP/.test(home.params.text) && /kalit yo'q/.test(home.params.text));
-assert.deepEqual(btns(home).map((b) => b.callback_data), ['mk']);
+assert.deepEqual(btns(home).map((b) => b.callback_data), ['mk', 'tt']);
 calls.length = 0; await cbq(U1, 'mk');
 const keyMsg = sentTo(U1).find((c) => /Shaxsiy kalitingiz/.test(c.params.text));
 const KEY_URL = /<code>(https:\/\/shop\.example\.test\/mcp\/(ytp_[\w-]{32}))<\/code>/.exec(keyMsg.params.text);
@@ -91,7 +91,7 @@ assert.ok(keyMsg.params.text.includes(`claude mcp add --transport http youtube-p
 const stored = await conn.query('SELECT key_hash FROM mcp_keys WHERE user_id = $1', [U1]);
 assert.equal(stored[0].key_hash, mcpKeyHash(KEY)); assert.ok(!JSON.stringify(stored).includes(KEY), 'the key itself is never stored');
 const homeEdit = calls.find((c) => c.method === 'editMessageText' && c.params.chat_id === U1);
-assert.ok(/Kalitingiz faol/.test(homeEdit.params.text) && btns(homeEdit).map((b) => b.callback_data).join() === 'mk,mkd', 'home shows the active key + new / delete');
+assert.ok(/Kalitingiz faol/.test(homeEdit.params.text) && btns(homeEdit).map((b) => b.callback_data).join() === 'mk,mkd,tt', 'home shows the active key + new / delete');
 ok('bot /mcp: get a key -> URL + setup lines shown once, only the SHA-256 stored, home shows "active", new / delete buttons');
 
 // ---------- protocol ----------
@@ -406,6 +406,24 @@ ok('a new key replaces the old one at once, uses / activity counted, delete work
   void cmdCalls;
 }
 ok('uz / en / ru texts complete and provider-free, /mcp in the command list, admin label "MCP · AI"');
+
+// ---------- the voice screens advertise MCP: Mini App card -> Profile / 🤖 AI; bot voice screen button -> the key screen and back ----------
+{
+  const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+  assert.ok(appJs.includes('class="mcp-promo" data-mcpgo') && appJs.includes("state.ptab = 'ai'; setTab('profile')"), 'Mini App voice tab: the card opens Profile / 🤖 AI');
+  const i18n = fs.readFileSync(path.join(root, 'public', 'i18n.js'), 'utf8');
+  for (const k of ['mcp_promo_h', 'mcp_promo_p', 'mcp_promo_btn']) assert.equal((i18n.match(new RegExp(`\\b${k}:`, 'g')) || []).length, 3, `${k} uz / en / ru`);
+  NO_PROVIDER([i18n.slice(i18n.indexOf('mcp_promo_h'), i18n.indexOf('mcp_promo_h') + 400)], 'promo text');
+  const U9 = 7309; await db.touchUser(from(U9)); await db.setLang(U9, 'uz');
+  calls.length = 0; await cbq(U9, 'tt');
+  const scr = calls.filter((c) => c.method === 'editMessageText' || c.method === 'sendMessage').at(-1);
+  const mb = btns(scr).find((b) => b.callback_data === 'mc');
+  assert.ok(mb && /AI'da ishlatish \(MCP\)/.test(mb.text), 'bot voice screen: the MCP button');
+  calls.length = 0; await cbq(U9, 'mc');
+  const mv = calls.find((c) => c.method === 'editMessageText');
+  assert.ok(/youtube-plugin MCP/.test(mv.params.text) && btns(mv).some((b) => b.callback_data === 'mk') && btns(mv).at(-1).callback_data === 'tt', 'the key screen, with a way back to the voice screen');
+}
+ok('voice screens advertise MCP: Mini App card (uz / en / ru) -> Profile / 🤖 AI; bot voice screen button -> key screen -> back');
 
 server.close(); await db.close?.();
 console.log(`\nALL ${n} MCP CHECKS PASSED`);

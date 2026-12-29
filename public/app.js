@@ -910,6 +910,9 @@ function viewVoice() {
       <button class="btn-ink btn-block tts-go" id="ttsGo" data-ttsgo><span class="tg-l">${ic('mic')}<b>${esc(_t('tts_go'))}</b></span><span class="tg-b"><span class="tg-w" aria-hidden="true">${eqBars(9)}</span><b id="ttsGoT">${esc(_t('tts_going'))}</b><em class="tg-pct tnum" id="ttsGoP" hidden></em></span><i class="tg-bar" id="ttsGoBar" aria-hidden="true"></i></button>
       <div class="tts-low" id="ttsLow" hidden><span id="ttsLowT"></span><button class="btn-yellow btn-sm" data-tab="profile">${ic('wallet', 'sm')}${esc(_t('tts_topup'))}</button></div>
       <p class="tts-err" id="ttsErr" role="alert" hidden></p>
+      <button class="mcp-promo" data-mcpgo><span class="mp-ic" aria-hidden="true">🤖</span>
+        <span class="mp-t"><b>${esc(_t('mcp_promo_h'))}</b><small>${esc(_t('mcp_promo_p'))}</small><span class="mp-apps">Claude · Claude Code · Cursor</span></span>
+        <span class="mp-go">${esc(_t('mcp_promo_btn'))} →</span></button>
     </div>
     <div class="tts-side" id="ttsSide">${ttsResHtml()}${ttsHistHtml()}</div></div></div>`;
 }
@@ -1958,6 +1961,7 @@ document.addEventListener('click', async (e) => {
   if ((x = t.closest('[data-refch]'))) { refJoinOpen(Number(x.dataset.refch)); return; }
   if (t.closest('[data-refcheck]')) { refJoinCheck(); return; }
   if (t.closest('[data-reflater]')) { try { sessionStorage.setItem('refLater', '1'); } catch {} track('ref_later'); refJoinClose(); return; }
+  if (t.closest('[data-mcpgo]')) { track('mcp_promo'); state.ptab = 'ai'; setTab('profile'); return; }   // the voice tab's MCP card -> Profile -> 🤖 AI
   if (t.closest('[data-mcpkey]')) { mcpKey(false); return; }
   if (t.closest('[data-mcpdel]')) { mcpKey(true); return; }
   if ((x = t.closest('[data-mcpcopy]'))) { const ok = await copyText(x.dataset.mcpcopy === 'cmd' ? mcpCmd() : MC.url); toast(_t(ok ? 'ok_copied' : 'copy_fail'), !ok); return; }

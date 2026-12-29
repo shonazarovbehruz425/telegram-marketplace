@@ -13,7 +13,7 @@ import { WS_COOKIE, WS_DAYS } from './weblogin.mjs';
 // what the Mini App may report (anything else is ignored)
 const TRACK_NAMES = new Set(['open', 'view', 'product', 'play', 'buy', 'pay_opt', 'filter', 'search', 'topup_open', 'topup_pay', 'promo_try', 'promo_ok', 'lang',
   'lang_gate', 'share', 'ref_copy', 'phone', 'fullscreen', 'faq', 'hist_all', 'dl', 'send_bot', 'id_copy', 'section', 'item_view', 'item_copy',
-  'tts_gen', 'tts_voice', 'tts_play', 'tts_dl', 'tts_tag', 'tts_vlang', 'ref_join', 'ref_join_ok', 'ref_open', 'ref_later', 'gate_show', 'gate_ok', 'gate_open', 'mcp_key', 'mcp_del']);
+  'tts_gen', 'tts_voice', 'tts_play', 'tts_dl', 'tts_tag', 'tts_vlang', 'ref_join', 'ref_join_ok', 'ref_open', 'ref_later', 'gate_show', 'gate_ok', 'gate_open', 'mcp_key', 'mcp_del', 'mcp_promo']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',

@@ -38,7 +38,7 @@ export default {
     // ---- bot: text -> voice ----
     btn_tts: '🎙 Ovoz generatsiya qilish', cmd_voice: 'Matndan ovoz generatsiya qilish',
     // ---- MCP: AI apps (Claude, Cursor ...) generate voices with the customer's personal key ----
-    cmd_mcp: 'AI uchun ovoz (MCP)',
+    cmd_mcp: 'AI uchun ovoz (MCP)', btn_tts_mcp: "🤖 AI'da ishlatish (MCP) · bepul",
     mcp_home: (has, uses) => `🤖 <b>AI uchun ovoz · youtube-plugin MCP</b>\n\nClaude, Cursor va boshqa AI ilovalar shu botdagi ovozlar bilan matnni ovozga aylantira oladi: AI'ga «shu matnni o'zbekcha ovozda o'qib ber» deysiz, tayyor fayl havolasi keladi va fayl shu chatga ham tushadi.\n\nBepul: kunlik bepul belgilaringiz ishlatiladi, pul hech qachon yechilmaydi.\n\n${has ? `🔑 Kalitingiz faol · ${fmt(uses)} marta ishlatilgan` : "🔑 Hali kalit yo'q - «Kalit olish» ni bosing."}`,
     btn_mcp_new: '🔑 Kalit olish', btn_mcp_rotate: '🔄 Yangi kalit', btn_mcp_del: "🗑 Kalitni o'chirish",
     mcp_key: (url) => `🔑 <b>Shaxsiy kalitingiz tayyor</b>\n\nUlash manzili (kalit uning ichida):\n<code>${esc(url)}</code>\n\n<b>Claude (claude.ai / desktop):</b> Settings → Connectors → Add custom connector → shu manzilni qo'ying.\n<b>Claude Code:</b>\n<code>claude mcp add --transport http youtube-plugin ${esc(url)}</code>\n<b>Cursor va boshqalar:</b> MCP server turi «HTTP» (Streamable HTTP), URL - yuqoridagi manzil.\n\n⚠️ Manzilni hech kimga bermang: u bilan sizning bepul belgilaringiz ishlatiladi. «Yangi kalit» olsangiz, eskisi darhol ishlamay qoladi.`,
@@ -82,7 +82,7 @@ export default {
     e_tts_voice: 'Voice not found', e_tts_price: (cost) => `The price changed: now ${fmt(cost)} UZS (today's free characters are used up). Try again to confirm the new price.`,
     e_tts_failed: (refunded) => `The voice could not be generated.${refunded ? ` ${fmt(refunded)} UZS returned to your balance.` : ''} Please try again shortly.`,
     btn_tts: '🎙 Generate voice', cmd_voice: 'Generate a voice from text',
-    cmd_mcp: 'Voices for AI apps (MCP)',
+    cmd_mcp: 'Voices for AI apps (MCP)', btn_tts_mcp: '🤖 Use in AI apps (MCP) · free',
     mcp_home: (has, uses) => `🤖 <b>Voices for AI · youtube-plugin MCP</b>\n\nClaude, Cursor and other AI apps can turn text into speech with the voices of this bot: ask the AI to "read this text in an English voice", you get a link to the file, and the file lands in this chat too.\n\nFree: your daily free characters are used, money is never taken.\n\n${has ? `🔑 Your key is active · used ${fmt(uses)} times` : '🔑 No key yet - tap "Get a key".'}`,
     btn_mcp_new: '🔑 Get a key', btn_mcp_rotate: '🔄 New key', btn_mcp_del: '🗑 Delete the key',
     mcp_key: (url) => `🔑 <b>Your personal key is ready</b>\n\nConnection URL (the key is inside it):\n<code>${esc(url)}</code>\n\n<b>Claude (claude.ai / desktop):</b> Settings → Connectors → Add custom connector → paste this URL.\n<b>Claude Code:</b>\n<code>claude mcp add --transport http youtube-plugin ${esc(url)}</code>\n<b>Cursor and others:</b> MCP server type "HTTP" (Streamable HTTP), URL - the one above.\n\n⚠️ Never share this URL: it uses your free characters. A "New key" stops the old one at once.`,
@@ -124,7 +124,7 @@ export default {
     e_tts_voice: 'Голос не найден', e_tts_price: (cost) => `Цена изменилась: теперь ${fmt(cost)} сум (бесплатные символы на сегодня закончились). Повторите, чтобы подтвердить новую цену.`,
     e_tts_failed: (refunded) => `Не удалось сгенерировать голос.${refunded ? ` ${fmt(refunded)} сум возвращено на баланс.` : ''} Попробуйте чуть позже.`,
     btn_tts: '🎙 Сгенерировать голос', cmd_voice: 'Генерация голоса из текста',
-    cmd_mcp: 'Голоса для ИИ (MCP)',
+    cmd_mcp: 'Голоса для ИИ (MCP)', btn_tts_mcp: '🤖 В ИИ-приложениях (MCP) · бесплатно',
     mcp_home: (has, uses) => `🤖 <b>Голоса для ИИ · youtube-plugin MCP</b>\n\nClaude, Cursor и другие ИИ-приложения могут озвучивать текст голосами этого бота: попросите ИИ «озвучь этот текст русским голосом», получите ссылку на файл, а сам файл придёт и в этот чат.\n\nБесплатно: расходуются ваши бесплатные символы на день, деньги не списываются никогда.\n\n${has ? `🔑 Ключ активен · использован ${fmt(uses)} раз` : '🔑 Ключа пока нет - нажмите «Получить ключ».'}`,
     btn_mcp_new: '🔑 Получить ключ', btn_mcp_rotate: '🔄 Новый ключ', btn_mcp_del: '🗑 Удалить ключ',
     mcp_key: (url) => `🔑 <b>Ваш личный ключ готов</b>\n\nАдрес подключения (ключ внутри него):\n<code>${esc(url)}</code>\n\n<b>Claude (claude.ai / desktop):</b> Settings → Connectors → Add custom connector → вставьте этот адрес.\n<b>Claude Code:</b>\n<code>claude mcp add --transport http youtube-plugin ${esc(url)}</code>\n<b>Cursor и другие:</b> тип MCP-сервера «HTTP» (Streamable HTTP), URL - адрес выше.\n\n⚠️ Никому не передавайте адрес: по нему расходуются ваши бесплатные символы. «Новый ключ» сразу отключает старый.`,
