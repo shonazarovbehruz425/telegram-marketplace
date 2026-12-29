@@ -101,7 +101,7 @@ r = await U(U1, '/api/tts');
 assert.equal(r.status, 200);
 assert.equal(r.body.on, true);
 assert.deepEqual(r.body.voices.map((v) => v.id), [AL('v-uz'), AL('v-ru')], 'voices go out under an alias, never the provider id');
-assert.deepEqual(Object.keys(r.body.voices[0]).sort(), ['cover', 'default', 'id', 'lang', 'name', 'sample']);
+assert.deepEqual(Object.keys(r.body.voices[0]).sort(), ['cover', 'default', 'gender', 'id', 'lang', 'name', 'sample']);
 assert.match(r.body.voices[0].sample, new RegExp(`^/tts-vs/${AL('v-uz')}\\?v=[0-9a-f]{8}$`), 'a sample through this server'); assert.equal(r.body.voices[1].sample, '', 'only https sample links');
 assert.equal(r.body.voices[1].default, true);
 assert.match(r.body.voices[0].cover, new RegExp(`^/tts-vc/${AL('v-uz')}\\?v=[0-9a-f]{8}$`), 'a logo through this server');

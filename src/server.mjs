@@ -64,6 +64,7 @@ const core = createCore({ db, tg, env, root, r2, storage });
 await core.init();
 await core.reseller.init();   // which products are reseller products, before the first request
 await core.texts.load().catch(() => {});   // product texts in uz / en / ru
+if (!db.getSetting('tts_gender_auto')) core.tts.fillGenders().catch((e) => console.error('[tts] genders', e.message));   // once: voices' gender from the library tags
 // voices cut off by a restart / crash: failed + refunded. Also every few minutes: a job younger than the threshold at boot is caught later
 // (a generation takes at most ~2.5 min: Fish timeout 120 s + upload, so 6 minutes is safely "dead")
 const ttsSweep = () => core.tts.sweep(35).then((n) => n && console.log(`[tts] ${n} interrupted generation(s) refunded`)).catch(() => {});

@@ -176,6 +176,19 @@ assert.equal(job.source, 'mcp'); assert.equal(Number(job.cost_uzs), 0);
 res = await call(KEY, 'generate_voice', { text: 'Ikkinchi', voice: 'davronbek', format: 'wav' });
 assert.equal(res.structuredContent.format, 'wav'); assert.equal(res.content.find((c) => c.type === 'audio').mimeType, 'audio/wav');
 assert.equal(Buffer.from(res.content.find((c) => c.type === 'audio').data, 'base64').toString('latin1', 0, 4), 'RIFF', 'WAV as it is'); assert.equal(fish.calls.at(-1).reference_id, FISH_IDS[0]); assert.match(res.structuredContent.url, /\.wav\?/);
+{ // list_voices: gender + description, filter by gender (an AI picks "a female Uzbek voice" itself)
+  const saved = db.getSetting('tts_voices');
+  await db.setSetting('tts_voices', JSON.stringify([{ id: FISH_IDS[0], name: 'Davronbek', lang: 'uz', gender: 'male', desc: 'chuqur, tinch', default: true }, { id: FISH_IDS[1], name: 'Emma', lang: 'en', gender: 'female' }, { id: 'f1sh0000000000000000000000000uz2', name: 'Madina', lang: 'uz', gender: 'female' }, { id: 'f1sh0000000000000000000000000xx3', name: 'Narr', lang: 'en' }]));
+  let lv = await call(KEY, 'list_voices');
+  assert.deepEqual(lv.structuredContent.voices.map((v) => [v.name, v.gender]), [['Davronbek', 'male'], ['Emma', 'female'], ['Madina', 'female'], ['Narr', 'unknown']]);
+  assert.equal(lv.structuredContent.voices[0].description, 'chuqur, tinch'); assert.match(lv.content[0].text, /Davronbek \(id: v_[\w-]+, Uzbek, male\) - chuqur, tinch \[default\]/);
+  lv = await call(KEY, 'list_voices', { language: 'uz', gender: 'female' }); assert.deepEqual(lv.structuredContent.voices.map((v) => v.name), ['Madina'], 'a female Uzbek voice');
+  assert.match((await call(KEY, 'list_voices', { gender: 'child' })).content[0].text, /No child voices yet/);
+  NO_PROVIDER(lv, 'list_voices with gender');
+  const tl = (await rpc(KEY, 'tools/list')).body.result.tools.find((t) => t.name === 'list_voices');
+  assert.deepEqual(tl.inputSchema.properties.gender.enum, ['male', 'female', 'child']);
+  await db.setSetting('tts_voices', saved);
+}
 ok('tools: list_voices, get_usage, generate_voice (alias / name, mp3 / wav, the audio FILE inside the answer = the download bytes, resource_link for 2025-06-18, text only for 2024-11-05, "save it to Downloads" for the AI, file in the chat, free)');
 
 // ---------- the audio: ID3 says youtube-plugin ----------

@@ -54,6 +54,14 @@ const TG_MAX = 49 * 1048576;          // Telegram bots cannot upload more than 5
 const PIECE_MAX = 500, PIECE_TARGET = 400, PIECE_ONE = 500;
 // opts (generate() sizes them to the free Fish slots, see pieceOpts): one = a text up to this stays one request, target = wanted piece
 // size, max = no piece longer (a longer sentence is cut at commas / spaces)
+// a voice's gender for customers and AI apps (MCP list_voices): set by the admin, or read from the voice library's tags
+export const GENDERS = ['male', 'female', 'child'];
+export function genderFromTags(tags = [], text = '') {
+  const s = ` ${[...(Array.isArray(tags) ? tags : []), text].join(' ').toLowerCase()} `;
+  if (/\b(child|kid|kids|children)\b/.test(s)) return 'child';
+  const f = /\b(female|woman|women|girl|lady|feminine)\b/.test(s); const m = /\b(male|man|men|boy|guy|masculine)\b/.test(s);
+  return f && !m ? 'female' : m && !f ? 'male' : '';
+}
 export function splitPieces(text, { one = PIECE_ONE, target: want = PIECE_TARGET, max = PIECE_MAX } = {}) {
   const pmax = Math.max(50, max);
   const t = String(text ?? '').trim();
@@ -538,6 +546,43 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   }
 
   // admin: voices from the Fish Audio library (own ones with self=true) to pick from
+  // the voice library's own description of one voice (tags, title): for the automatic gender
+  async function voiceInfo(id) {
+    if (!key) return null;
+    const r = await fetchImpl(`https://api.fish.audio/model/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15000) }).catch(() => null);
+    if (!r?.ok) return null;
+    const j = await r.json().catch(() => null);
+    return j ? { tags: Array.isArray(j.tags) ? j.tags : [], title: String(j.title || ''), description: String(j.description || '') } : null;
+  }
+  // voices without a gender get it from the library's tags (only where they say it clearly); the admin can change it any time.
+  // Works on the stored list itself (its links as saved), one voice at a time.
+  let filling = null;
+  function fillGenders() {
+    if (filling) return filling;
+    filling = (async () => {
+      let list; try { list = JSON.parse(db.getSetting('tts_voices') || '[]'); } catch { list = []; }
+      if (!Array.isArray(list)) list = [];
+      let checked = 0, filled = 0;
+      for (const v of list) {
+        if (!v || !v.id || GENDERS.includes(v.gender)) continue;
+        checked++;
+        const info = await voiceInfo(v.id);
+        const g = info ? genderFromTags(info.tags, `${info.title} ${info.description.slice(0, 200)}`) : genderFromTags([], v.name);
+        if (g) { v.gender = g; filled++; }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      // saved only if the list did not change meanwhile (the admin may be editing): merge the genders into the current one
+      let now; try { now = JSON.parse(db.getSetting('tts_voices') || '[]'); } catch { now = []; }
+      const got = new Map(list.filter((v) => v?.gender).map((v) => [v.id, v.gender]));
+      let changed = 0;
+      for (const v of Array.isArray(now) ? now : []) if (v && !GENDERS.includes(v.gender) && got.has(v.id)) { v.gender = got.get(v.id); changed++; }
+      if (changed) await db.setSetting('tts_voices', JSON.stringify(now));
+      await db.setSetting('tts_gender_auto', '1');
+      console.log(`[tts] genders: ${filled} of ${checked} voice(s) filled from the library tags`);
+      return { checked, filled: changed };
+    })().finally(() => { filling = null; });
+    return filling;
+  }
   async function searchVoices({ q = '', language = '', self = false, page = 1 } = {}) {
     if (!key) throw new Error('FISH_API_KEY is not set');
     const u = new URL('https://api.fish.audio/model');
@@ -642,5 +687,5 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const piecesOf = (text) => splitPieces(text, pieceOpts(text));   // how generate() would cut this text right now (tests, admin)
   const inMemory = (id) => mem.has(String(id));
   const resumeInfo = () => ({ texts: resumeMem.size, bytes: resumeBytes });
-  return { inMemory, resumeInfo, speedInfo, MCP_PARALLEL, piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
+  return { fillGenders, GENDERS, inMemory, resumeInfo, speedInfo, MCP_PARALLEL, piecesOf, teamsReady, LATENCIES, progressOf, setProgress, clearProgress, voiceLangs, voicesIn, vLangOf, setVLang, FORMATS, fileName, sweep, sendToChat, errorText, config, enabled, voices, voiceOf, prefs, quote, generate, audioOf, audioUrl, verifyAudio, remember, searchVoices, test, SPEEDS };
 }

@@ -47,8 +47,13 @@ const TOOLS = [
   {
     name: 'list_voices',
     title: 'List voices',
-    description: 'Lists the youtube-plugin voices that can read a text aloud. Each voice has an id, a name and a language (uz = Uzbek, en = English, ru = Russian, other). Call this first to pick a voice for generate_voice.',
-    inputSchema: { type: 'object', properties: { language: { type: 'string', enum: ['uz', 'en', 'ru', 'other'], description: 'Only the voices of this language.' } }, additionalProperties: false },
+    description: 'Lists the youtube-plugin voices that can read a text aloud. Each voice has an id, a name, a language (uz = Uzbek, en = English, ru = Russian, other), '
+      + 'a gender (male / female / child, or unknown) and sometimes a short description of how it sounds. Call this first to pick a voice for generate_voice - '
+      + 'e.g. a female Uzbek voice: language "uz" + gender "female".',
+    inputSchema: { type: 'object', properties: {
+      language: { type: 'string', enum: ['uz', 'en', 'ru', 'other'], description: 'Only the voices of this language.' },
+      gender: { type: 'string', enum: ['male', 'female', 'child'], description: 'Only the voices of this gender.' },
+    }, additionalProperties: false },
     annotations: { title: 'List voices', readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -65,7 +70,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         text: { type: 'string', minLength: 1, description: 'The text to read aloud (with optional [emotion] cues).' },
-        voice: { type: 'string', description: 'Voice id or name from list_voices. Without it the user\'s saved voice is used.' },
+        voice: { type: 'string', description: 'Voice id or name from list_voices (pick by language / gender there). Without it the user\'s saved voice is used.' },
         format: { type: 'string', enum: ['mp3', 'wav'], description: 'mp3 (default, small) or wav (uncompressed, for editing).' },
       },
       required: ['text'],
@@ -126,7 +131,8 @@ export function createMcp({ db, core, limited = () => false }) {
     return Buffer.concat(chunks).toString('utf8');
   }
 
-  const publicVoices = () => tts.voices().map((v) => ({ id: aliasOf(v.id), name: v.name || aliasOf(v.id), language: tts.vLangOf(v), default: !!v.default, _id: v.id }));
+  const publicVoices = () => tts.voices().map((v) => ({ id: aliasOf(v.id), name: v.name || aliasOf(v.id), language: tts.vLangOf(v), gender: tts.GENDERS.includes(v.gender) ? v.gender : 'unknown',
+    ...(v.desc ? { description: v.desc } : {}), default: !!v.default, _id: v.id }));
   function findVoice(q) {
     const s = String(q || '').trim(); if (!s) return null;
     const all = publicVoices();
@@ -224,9 +230,10 @@ export function createMcp({ db, core, limited = () => false }) {
 
     if (name === 'list_voices') {
       const lang = ['uz', 'en', 'ru', 'other'].includes(args.language) ? args.language : null;
-      const vs = publicVoices().filter((v) => !lang || v.language === lang).map(({ _id, ...v }) => v);
-      if (!vs.length) return text(lang ? `No ${LANG_NAMES[lang]} voices yet.` : 'No voices yet.', { voices: [] });
-      const lines = vs.map((v) => `- ${v.name} (id: ${v.id}, ${LANG_NAMES[v.language] || v.language})${v.default ? ' [default]' : ''}`);
+      const gender = tts.GENDERS.includes(args.gender) ? args.gender : null;
+      const vs = publicVoices().filter((v) => (!lang || v.language === lang) && (!gender || v.gender === gender)).map(({ _id, ...v }) => v);
+      if (!vs.length) return text(`No ${[gender, lang ? LANG_NAMES[lang] : ''].filter(Boolean).join(' ')} voices yet.`.replace(/\s+/g, ' '), { voices: [] });
+      const lines = vs.map((v) => `- ${v.name} (id: ${v.id}, ${LANG_NAMES[v.language] || v.language}, ${v.gender})${v.description ? ` - ${v.description}` : ''}${v.default ? ' [default]' : ''}`);
       return text(`${vs.length} voice(s):\n${lines.join('\n')}`, { voices: vs });
     }
 

@@ -593,7 +593,7 @@ export function createBot({ db, tg, core, env }) {
     page = Math.min(Math.max(0, Number(page) || 0), pages - 1);
     // [name -> choose] [▶ -> listen to its sample first]: a voice is picked by ear, not by its name
     const rows = vs.slice(page * TTS_PAGE, (page + 1) * TTS_PAGE).map((v) => [{
-      text: `${flagOf(v.lang)} ${v.name || vKey(v)}${v.id === cur ? ' ✓' : ''}`, callback_data: `tvs:${gi.get(v.id)}:${vKey(v)}`, ...(v.id === cur ? { style: 'success' } : {}),
+      text: `${flagOf(v.lang)} ${v.name || vKey(v)}${{ male: ' ♂', female: ' ♀', child: ' 🧒' }[v.gender] || ''}${v.id === cur ? ' ✓' : ''}`, callback_data: `tvs:${gi.get(v.id)}:${vKey(v)}`, ...(v.id === cur ? { style: 'success' } : {}),
     }, ...(/^https:\/\//i.test(v.sample || '') ? [{ text: '▶️', callback_data: `tvp:${gi.get(v.id)}:${vKey(v)}` }] : [])]);
     if (pages > 1) {
       const nav = [];

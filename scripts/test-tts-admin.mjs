@@ -178,6 +178,14 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
   // 200 is fine, emoji names count as one character each
   let r = await A('/tts/voices', { voices: Array.from({ length: 200 }, (_, i) => ({ id: `voice-id-${String(i).padStart(3, '0')}`, name: i ? `V${i}` : '🎙'.repeat(40) })) });
   assert.equal(r.status, 200); assert.equal(r.body.config.voices.length, 200); assert.equal(r.body.maxVoices, 200);
+  // gender + a short description (for customers' ♀/♂ and AI apps); checked like everything else
+  r = await A('/tts/voices', { voices: [{ id: 'gender-voice-01', name: 'G', gender: 'robot' }] }); assert.equal(r.status, 400); assert.match(r.body.error, /jinsi/);
+  r = await A('/tts/voices', { voices: [{ id: 'gender-voice-01', name: 'G', desc: 'x'.repeat(81) }] }); assert.equal(r.status, 400); assert.match(r.body.error, /tavsif/);
+  r = await A('/tts/voices', { voices: [{ id: 'gender-voice-01', name: 'G', gender: 'female', desc: '  tinch,   hikoyachi ' }, { id: 'gender-voice-02', name: 'H', gender: '' }] });
+  assert.equal(r.status, 200); assert.deepEqual([r.body.config.voices[0].gender, r.body.config.voices[0].desc], ['female', 'tinch, hikoyachi']);
+  assert.ok(!('gender' in r.body.config.voices[1]) && !('desc' in r.body.config.voices[1]), 'empty ones are not stored');
+  const js = fs.readFileSync(path.join(root, 'admin', 'admin.js'), 'utf8');
+  assert.ok(js.includes('data-vgender=') && js.includes('data-vdesc=') && js.includes("api(`/tts/voices/genders?days=") && js.includes('gender: ttGenderOf(m.tags'), 'admin: gender select, description, auto-fill button, library voices get their gender');
   // the real list: no default given -> the first one; unsafe links dropped; order kept; names squeezed
   r = await A('/tts/voices', { voices: [
     { id: V1, name: '  Aziz   aka ', lang: 'uz', sample: 'https://platform.r2.fish.audio/task/s1.mp3', cover: 'javascript:alert(1)' },

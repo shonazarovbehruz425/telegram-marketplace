@@ -484,6 +484,32 @@ ok('Fish limit per account: keys grouped by /apikey/self team_id (5 slots per ac
 }
 ok('one long text uses every slot but one (20 slots -> 19 at once, beyond the old 16); always 192 kbps');
 
+// ---------- gender: read from the voice library's tags, filled once for voices without one; the admin's own choice is kept ----------
+{
+  const { genderFromTags } = await import('../src/tts.mjs');
+  assert.equal(genderFromTags(['male', 'young']), 'male'); assert.equal(genderFromTags(['female', 'calm']), 'female');
+  assert.equal(genderFromTags([], 'Warm woman narrator'), 'female'); assert.equal(genderFromTags(['narration'], 'Deep man voice'), 'male');
+  assert.equal(genderFromTags(['male', 'female']), '', 'both said: unknown'); assert.equal(genderFromTags(['kid']), 'child'); assert.equal(genderFromTags(['narration']), '');
+  const tagsOf = { 'g-voice-1aaaa': ['male', 'deep'], 'g-voice-2bbbb': ['female'], 'g-voice-3cccc': ['narration'] };
+  const gf = async (url, opts = {}) => {
+    const m = /\/model\/([\w-]+)$/.exec(new URL(url).pathname);
+    if (m) return tagsOf[m[1]] ? new Response(JSON.stringify({ _id: m[1], title: 'T', description: '', tags: tagsOf[m[1]] }), { status: 200, headers: { 'content-type': 'application/json' } }) : new Response('nf', { status: 404 });
+    return ttsFetch(url, opts);
+  };
+  const saved = db.getSetting('tts_voices');
+  await db.setSetting('tts_voices', JSON.stringify([{ id: 'g-voice-1aaaa', name: 'A', lang: 'uz' }, { id: 'g-voice-2bbbb', name: 'B', lang: 'en', sample: 'https://old.example/tts-sample/g-voice-2bbbb.mp3?v=1' },
+    { id: 'g-voice-3cccc', name: 'C', lang: 'ru' }, { id: 'g-voice-4dddd', name: 'D', lang: 'ru', gender: 'female' }]));
+  const tg8 = createTts({ env, db, core, tg, fetchImpl: gf });
+  const r8 = await tg8.fillGenders();
+  assert.deepEqual(r8, { checked: 3, filled: 2 });
+  const now = JSON.parse(db.getSetting('tts_voices'));
+  assert.deepEqual(now.map((v) => v.gender || ''), ['male', 'female', '', 'female'], 'clear tags filled, unclear left, the admin\'s choice kept');
+  assert.equal(now[1].sample, 'https://old.example/tts-sample/g-voice-2bbbb.mp3?v=1', 'the stored list keeps its own links (not rewritten)');
+  assert.equal(db.getSetting('tts_gender_auto'), '1', 'done once');
+  await db.setSetting('tts_voices', saved);
+}
+ok('gender: library tags -> male / female / child (unclear -> unknown), filled once for voices without one, the admin\'s own choice kept');
+
 // CORE_TESTS_END
 
 console.log(`\nALL ${n} TTS CHECKS PASSED`);

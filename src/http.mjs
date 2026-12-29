@@ -373,7 +373,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       const [pf, quote, balance, hist] = await Promise.all([tts.prefs(user.id), ttsQuote(user.id), balanceOf(user.id), db.ttsHistory(user.id, 12)]);
       return jsonZ(req, res, 200, {
         on: tts.enabled(),
-        voices: c.voices.map((v) => ({ id: voiceAlias(v.id), name: v.name || '', lang: v.lang || '', sample: sampleLink(v), cover: coverLink(v), default: !!v.default })),
+        voices: c.voices.map((v) => ({ id: voiceAlias(v.id), name: v.name || '', lang: v.lang || '', gender: tts.GENDERS.includes(v.gender) ? v.gender : '', sample: sampleLink(v), cover: coverLink(v), default: !!v.default })),
         tags: tagCatalog(row.lang || 'uz'),   // [emotion] cues for the composer, in the customer's language
         vlang: pf.vlang, vlangs: tts.voiceLangs(),   // voices of one language at a time (no "all"), default English
         voice: pf.voice ? voiceAlias(pf.voice.id) : null, speed: c.speedOk ? pf.speed : 1, speeds: c.speedOk ? tts.SPEEDS : [], speedOk: c.speedOk, format: pf.format, formats: tts.FORMATS, quote, balance,

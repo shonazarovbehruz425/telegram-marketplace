@@ -823,6 +823,8 @@ select.btn{width:auto}
 .tt-name{padding:6px 9px;font-weight:600;background:transparent;border-color:transparent}.tt-name:hover{border-color:var(--line2)}.tt-name:focus{background:var(--surface)}
 .tt-id{font-size:11px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:copy;padding-left:9px}
 .tt-lang{padding:6px 8px;font-size:12.5px}
+.tt-vx .tt-gen{min-width:104px}
+.tt-desc{padding:4px 9px;font-size:12px;background:transparent;border-color:transparent;color:var(--mut)}.tt-desc:hover{border-color:var(--line2)}.tt-desc:focus{background:var(--surface);color:var(--txt)}
 .tt-def{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--mut);cursor:pointer;white-space:nowrap}.tt-def input{width:auto;accent-color:var(--acc)}
 .tt-v.def .tt-def{color:var(--acc)}
 .tt-va{display:flex;gap:5px;align-items:center}

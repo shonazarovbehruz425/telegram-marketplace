@@ -583,7 +583,11 @@ export function createAdmin({ db, core, tg, env, root, envFile = path.join(root,
       if (!name || [...name].length > 40) return { error: `${at}: nomi 1-40 belgi bo'lsin`, field: 'voices', index: i };
       const lang = v.lang === undefined || v.lang === null ? '' : String(v.lang);
       if (lang && !TTS_LANGS.includes(lang)) return { error: `${at}: til uz / en / ru (yoki bo'sh) bo'lsin`, field: 'voices', index: i };
-      out.push({ id, name, lang, default: v.default === true, sample: httpsLink(v.sample), cover: httpsLink(v.cover) });
+      const gender = v.gender === undefined || v.gender === null ? '' : String(v.gender);
+      if (gender && !core.tts.GENDERS.includes(gender)) return { error: `${at}: jinsi male / female / child (yoki bo'sh) bo'lsin`, field: 'voices', index: i };
+      const desc = String(v.desc ?? '').replace(/\s+/g, ' ').trim();
+      if ([...desc].length > 80) return { error: `${at}: tavsif 80 belgigacha bo'lsin`, field: 'voices', index: i };
+      out.push({ id, name, lang, ...(gender ? { gender } : {}), ...(desc ? { desc } : {}), default: v.default === true, sample: httpsLink(v.sample), cover: httpsLink(v.cover) });
     }
     const defs = out.filter((v) => v.default).length;
     if (defs > 1) return { error: 'Faqat bitta ovoz asosiy (standart) bo\'lishi mumkin', field: 'voices' };
@@ -1123,6 +1127,10 @@ export function createAdmin({ db, core, tg, env, root, envFile = path.join(root,
       for (const id of Object.keys(samplesAll())) if (!r.voices.some((v) => v.id === id)) await dropSample(id);   // a removed voice: its stored sample goes too
       for (const id of Object.keys(coversAll())) if (!r.voices.some((v) => v.id === id)) await dropCover(id);   // ...and its uploaded logo
       return json(res, 200, await ttsOverview(url.searchParams.get('days')));
+    }
+    if (route === 'POST /tts/voices/genders') {   // voices without a gender: from the voice library's tags (male / female / child)
+      const r = await core.tts.fillGenders();
+      return json(res, 200, { ...(await ttsOverview(url.searchParams.get('days'))), genders: r });
     }
     if (route === 'GET /tts/search') {
       if (!core.tts.config().keySet) return json(res, 400, { error: "FISH_API_KEY sozlanmagan - Render'da kalitni qo'shing" });

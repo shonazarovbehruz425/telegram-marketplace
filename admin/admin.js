@@ -1771,6 +1771,9 @@ async function referral(el) {
 
 // ---------- text -> voice (Fish Audio): switch, model, prices, voices, statistics ----------
 const ttsSt = { days: 7, text: 'Salom! Bu ovoz namunasi.', speed: 1 };
+const TT_GENDER = { male: '♂ Erkak', female: '♀ Ayol', child: '🧒 Bola' };
+// the gender a library voice's tags say (the same rule as the server's genderFromTags)
+const ttGenderOf = (tags = [], text = '') => { const s = ` ${[...tags, text].join(' ').toLowerCase()} `; if (/\b(child|kid|kids|children)\b/.test(s)) return 'child'; const f = /\b(female|woman|women|girl|lady|feminine)\b/.test(s); const m = /\b(male|man|men|boy|guy|masculine)\b/.test(s); return f && !m ? 'female' : m && !f ? 'male' : ''; };
 const TT_LANG = { uz: "O'zbekcha", en: 'English', ru: 'Русский' };
 const TT_MODEL = {
   auto: ['Avtomatik (tavsiya)', "s3-pro ishlatiladi (eng sifatli, $15 / 1 mln bayt). Fish Audio hisobida kredit tugasa - o'zi bepul s3-pro-free ga o'tadi, mijoz kutib qolmaydi."],
@@ -1914,13 +1917,13 @@ async function ttsPage(el, data) {
       <p class="pm-err bad" id="ttErr" hidden></p>
       <div class="row-act" style="margin-top:12px"><button class="btn primary">${ic('check')}Saqlash</button></div>
     </form>
-    <div class="card"><div class="card-h"><h3>Ovozlar <span class="muted tnum">${vs.length} / ${d.maxVoices || 200}</span></h3><button type="button" class="btn primary sm" id="ttAdd"${d.keySet ? '' : ' disabled title="Avval FISH_API_KEY"'}>${ic('plus')}Ovoz qo'shish</button></div>
+    <div class="card"><div class="card-h"><h3>Ovozlar <span class="muted tnum">${vs.length} / ${d.maxVoices || 200}</span></h3><div style="display:flex;gap:6px">${vs.some((v) => !v.gender) && d.keySet ? `<button type="button" class="btn sm ghost" id="ttGenders" title="Jinsi ko'rsatilmagan ovozlar uchun kutubxona teglaridan (male / female) aniqlaydi">♀♂ Jinsini to'ldirish</button>` : ''}<button type="button" class="btn primary sm" id="ttAdd"${d.keySet ? '' : ' disabled title="Avval FISH_API_KEY"'}>${ic('plus')}Ovoz qo'shish</button></div></div>
       <div class="tt-testbar"><label class="field"><span>Sinov matni <em class="muted">(${ic('volume')} shu matnni o'qiydi)</em></span><input id="ttText" maxlength="300" value="${esc(ttsSt.text)}"></label>
         <label class="field"><span>Tezlik</span><select id="ttSpeed">${(d.speeds || [1]).map((x) => `<option value="${x}"${x === ttsSt.speed ? ' selected' : ''}>${x}×</option>`).join('')}</select></label></div>
       <div class="tt-voices" id="ttVoices">${vs.length ? vs.map((v, i) => `<div class="tt-v${v.default ? ' def' : ''}">
           <button type="button" class="tt-cvb${v.cover ? '' : ' need'}" data-vcover="${i}" title="${v.cover ? 'Logoni almashtirish / o\'chirish' : "Logo yo'q - yuklash"}">${ttCover(v)}<i aria-hidden="true">🖼</i></button>
-          <div class="tt-vm"><input class="tt-name" data-vname="${i}" maxlength="40" value="${esc(v.name)}" aria-label="Nomi"><code class="tt-id" data-copy="${esc(v.id)}" title="Nusxalash">${esc(v.id)}</code></div>
-          <div class="tt-vx"><select class="tt-lang" data-vlang="${i}" aria-label="Til"><option value="">Til —</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}"${v.lang === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
+          <div class="tt-vm"><input class="tt-name" data-vname="${i}" maxlength="40" value="${esc(v.name)}" aria-label="Nomi"><input class="tt-desc" data-vdesc="${i}" maxlength="80" value="${esc(v.desc || '')}" placeholder="Tavsif (AI uchun): masalan, tinch hikoyachi" aria-label="Tavsif"><code class="tt-id" data-copy="${esc(v.id)}" title="Nusxalash">${esc(v.id)}</code></div>
+          <div class="tt-vx"><select class="tt-lang tt-gen" data-vgender="${i}" aria-label="Jinsi" title="Mijozlarga ♀/♂ belgisi, AI ilovalarga (MCP) jinsi"><option value="">Jinsi —</option>${Object.entries(TT_GENDER).map(([k, l]) => `<option value="${k}"${v.gender === k ? ' selected' : ''}>${l}</option>`).join('')}</select><select class="tt-lang" data-vlang="${i}" aria-label="Til"><option value="">Til —</option>${Object.entries(TT_LANG).map(([k, l]) => `<option value="${k}"${v.lang === k ? ' selected' : ''}>${l}</option>`).join('')}</select>
           <label class="tt-def" title="Ovoz tanlamagan mijozlarga shu ovoz"><input type="radio" name="ttDef" data-vdef="${i}"${v.default ? ' checked' : ''}><span>Asosiy</span></label>
           <div class="tt-va">${ttPlayBtn(v.sample)}${ttTestBtn(v.id)}<button type="button" class="icon-btn sm tt-smp${v.sample ? '' : ' need'}" data-vsample="${i}" title="${v.sample ? 'Namunani almashtirish' : "Namuna yo'q - qo'shish"}">${ic('mic')}</button>
             <button type="button" class="icon-btn sm" data-vmove="${i}:-1" title="Yuqoriga"${i ? '' : ' disabled'}>${ic('up')}</button><button type="button" class="icon-btn sm" data-vmove="${i}:1" title="Pastga"${i < vs.length - 1 ? '' : ' disabled'}>${ic('down')}</button>
@@ -1970,9 +1973,16 @@ async function ttsPage(el, data) {
     const t = e.target; const next = list();
     if (t.dataset.vname !== undefined) { const nm = t.value.trim(); if (!nm) { t.value = vs[t.dataset.vname].name; return toast('Nomi bo\'sh bo\'lmasin', true); } if (nm === vs[t.dataset.vname].name) return; next[t.dataset.vname].name = nm; return void save(next, 'Nomi saqlandi'); }
     if (t.dataset.vlang !== undefined) { next[t.dataset.vlang].lang = t.value; return void save(next, 'Til saqlandi'); }
+    if (t.dataset.vgender !== undefined) { next[t.dataset.vgender].gender = t.value; return void save(next, 'Jinsi saqlandi'); }
+    if (t.dataset.vdesc !== undefined) { const ds = t.value.replace(/\s+/g, ' ').trim(); if (ds === (vs[t.dataset.vdesc].desc || '')) return; next[t.dataset.vdesc].desc = ds; return void save(next, 'Tavsif saqlandi'); }
     if (t.dataset.vdef !== undefined) { next.forEach((v, i) => { v.default = i === Number(t.dataset.vdef); }); return void save(next, 'Asosiy ovoz tanlandi'); }
   });
-  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.dataset.vname !== undefined) { e.preventDefault(); e.target.blur(); } });
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.target.dataset.vname !== undefined || e.target.dataset.vdesc !== undefined)) { e.preventDefault(); e.target.blur(); } });
+  $('#ttGenders')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget; b.disabled = true; b.textContent = 'Aniqlanmoqda…';
+    const r = await act(() => api(`/tts/voices/genders?days=${ttsSt.days}`, {}));
+    if (r) { toast(r.genders.filled ? `${r.genders.filled} ta ovozning jinsi aniqlandi` : "Teglardan aniqlab bo'lmadi - qo'lda tanlang"); redraw(r); } else b.disabled = false;
+  });
   box.addEventListener('click', async (e) => {
     const t = e.target; let x;
     if ((x = t.closest('[data-ttsample]'))) return x.classList.contains('playing') ? ttStop() : ttStart(x.dataset.ttsample, x);
@@ -2143,7 +2153,7 @@ function ttAddDialog(d0, onSaved) {
     if ((x = t.closest('[data-ttsample]'))) return x.classList.contains('playing') ? ttStop() : ttStart(x.dataset.ttsample, x);
     if ((x = t.closest('[data-ttpick]'))) {
       const m = items.find((y) => y.id === x.dataset.ttpick); if (!m) return;
-      return void add({ id: m.id, name: [...(clean(m.title).trim() || 'Ovoz')].slice(0, 40).join('').trim(), lang: langOf(m.languages), default: false, sample: m.sample || '', cover: m.cover || '' }, x);
+      return void add({ id: m.id, name: [...(clean(m.title).trim() || 'Ovoz')].slice(0, 40).join('').trim(), lang: langOf(m.languages), gender: ttGenderOf(m.tags, [m.title, m.description].join(' ')), default: false, sample: m.sample || '', cover: m.cover || '' }, x);
     }
   });
   sf.addEventListener('submit', (e) => { e.preventDefault(); e.stopPropagation(); st.q = sf.q.value.trim(); st.lang = sf.language.value; st.page = 1; load(); });

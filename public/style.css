@@ -941,6 +941,9 @@ html.tg-fs .vp.pfs .vp-x{top:calc(12px + var(--tg-safe-area-inset-top,0px) + var
 .tts-sent{display:inline-flex;align-items:center;gap:6px;font:700 12.5px/16px var(--f-body);color:#0a7a43}
 .tts-sent.no{color:#a2301f}
 .tts-sent .ic{width:15px;height:15px}
+/* voice card: the gender mark next to the name */
+.tv-g{font-style:normal;font-weight:800;font-size:.95em;opacity:.75}
+.tv-g.g-female{color:#c2185b}.tv-g.g-male{color:#1565c0}
 /* voice tab: the MCP card (an ad for connecting AI apps) */
 .mcp-promo{position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;width:100%;margin-top:14px;padding:14px;border:2px solid var(--ink);border-radius:20px;background:var(--ink);color:#fff;text-align:left;font:inherit;cursor:pointer;box-shadow:4px 4px 0 rgba(13,13,13,.35);transition:transform .12s,box-shadow .12s;animation:fadeUp .35s cubic-bezier(.2,.8,.2,1) backwards}
 .mcp-promo::after{content:"";position:absolute;right:-30px;top:-40px;width:130px;height:130px;border-radius:50%;background:radial-gradient(circle,rgba(255,225,124,.3),rgba(255,225,124,0) 70%);pointer-events:none}
