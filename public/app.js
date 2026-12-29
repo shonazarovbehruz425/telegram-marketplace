@@ -435,7 +435,7 @@ function viewProfile() {
       <p class="ref-note ref-new">${_t('ref_new_only')}</p>
       <div class="ref-link"><code>${esc(String(r.link || '').replace(/^https?:\/\//, ''))}</code><button data-copy aria-label="${esc(_t('ref_aria'))}">${ic('copy', 'sm')}</button></div>
       <button class="btn-ink btn-sm btn-block" data-share>${ic('share', 'sm')}${_t('ref_share')}</button></article>`;
-  const tabs = [['acc', _t('ptab_acc')], ['hist', `${_t('ptab_hist')}${(state.history || []).length ? ` (${state.history.length})` : ''}`], ['ref', _t('ptab_ref')], ...(ttsOn() ? [['ai', _t('ptab_mcp')]] : []), ['help', _t('ptab_help')]];
+  const tabs = [['acc', _t('ptab_acc')], ['hist', `${_t('ptab_hist')}${(state.history || []).length ? ` (${state.history.length})` : ''}`], ['ref', _t('ptab_ref')], ...(ttsOn() ? [['ai', `${appleEmo('🤖', 'ptab-emo')} ${esc(String(_t('ptab_mcp')).replace(/^🤖\s*/u, ''))}`]] : []), ['help', _t('ptab_help')]];
   const cur = tabs.some(([k]) => k === state.ptab) ? state.ptab : 'acc';
   const body = { acc: accHtml, hist: historyHtml(true), ref: refHtml, ai: cur === 'ai' ? mcpHtml() : '', help: faqHtml() }[cur];
   return `<nav class="chips ptabs" aria-label="${esc(_t('ptabs_aria'))}">${tabs.map(([k, l]) => `<button data-ptab="${k}" class="${k === cur ? 'on' : ''}">${l}</button>`).join('')}</nav><div class="pbody" id="pbody">${body}</div>`;
@@ -453,7 +453,7 @@ function mcpLoad() {
 const mcpCmd = () => `claude mcp add --transport http youtube-plugin ${MC.url || '<URL>'}`;
 function mcpHtml() {
   if (!MC.loaded) { mcpLoad(); return `<article class="card glass mcp-card"><p class="ref-note">${esc(_t('mcp_loading'))}</p></article>`; }
-  const head = `<div class="ref-h"><h3>🤖 ${esc(_t('mcp_h'))}</h3><span class="tag ref-tag">${esc(_t('mcp_free'))}</span></div><p class="ref-note">${esc(_t('mcp_p'))}</p>`;
+  const head = `<div class="ref-h"><h3>${appleEmo('🤖')} ${esc(_t('mcp_h'))}</h3><span class="tag ref-tag">${esc(_t('mcp_free'))}</span></div><p class="ref-note">${esc(_t('mcp_p'))}</p>`;
   if (MC.err) return `<article class="card glass mcp-card">${head}<p class="ref-note">${esc(MC.err)}</p></article>`;
   if (!MC.on) return `<article class="card glass mcp-card">${head}<p class="ref-note">${esc(_t('mcp_off'))}</p></article>`;
   return `<article class="card glass mcp-card">${head}
@@ -910,7 +910,7 @@ function viewVoice() {
       <button class="btn-ink btn-block tts-go" id="ttsGo" data-ttsgo><span class="tg-l">${ic('mic')}<b>${esc(_t('tts_go'))}</b></span><span class="tg-b"><span class="tg-w" aria-hidden="true">${eqBars(9)}</span><b id="ttsGoT">${esc(_t('tts_going'))}</b><em class="tg-pct tnum" id="ttsGoP" hidden></em></span><i class="tg-bar" id="ttsGoBar" aria-hidden="true"></i></button>
       <div class="tts-low" id="ttsLow" hidden><span id="ttsLowT"></span><button class="btn-yellow btn-sm" data-tab="profile">${ic('wallet', 'sm')}${esc(_t('tts_topup'))}</button></div>
       <p class="tts-err" id="ttsErr" role="alert" hidden></p>
-      <button class="mcp-promo" data-mcpgo><span class="mp-ic" aria-hidden="true">🤖</span>
+      <button class="mcp-promo" data-mcpgo><span class="mp-ic" aria-hidden="true">${appleEmo('🤖')}</span>
         <span class="mp-t"><b>${esc(_t('mcp_promo_h'))}</b><small>${esc(_t('mcp_promo_p'))}</small><span class="mp-apps">Claude · Claude Code · Cursor</span></span>
         <span class="mp-go">${esc(_t('mcp_promo_btn'))} →</span></button>
     </div>
@@ -966,6 +966,12 @@ function emo(ch, cls = '') {
   const hex = cps.filter((h) => h !== 'fe0f').join('-');   // our Fluent files: without FE0F
   if (!EMO.has(hex)) return esc(ch);
   return `<img class="emo${cls ? ' ' + cls : ''}" src="${APPLE_EMO(cps.join('-'))}" data-fb="/emoji/${hex}.png?v=${EMO_V}" alt="${esc(ch)}" draggable="false" decoding="async" referrerpolicy="no-referrer">`;
+}
+// any emoji as Apple's own image (the iOS look everywhere, e.g. 🤖 on the MCP card); the character itself if the CDN does not answer
+function appleEmo(ch, cls = '') {
+  const cps = [...String(ch || '')].map((c) => c.codePointAt(0).toString(16));
+  if (!cps.length) return '';
+  return `<img class="emo${cls ? ' ' + cls : ''}" src="${APPLE_EMO(cps.join('-'))}" alt="${esc(ch)}" draggable="false" decoding="async" referrerpolicy="no-referrer">`;
 }
 // an emoji image that fails: Apple CDN -> our Fluent copy -> the character itself (no broken-image icons, ever)
 document.addEventListener('error', (e) => {

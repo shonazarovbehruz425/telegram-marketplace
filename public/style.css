@@ -946,6 +946,8 @@ html.tg-fs .vp.pfs .vp-x{top:calc(12px + var(--tg-safe-area-inset-top,0px) + var
 .mcp-promo::after{content:"";position:absolute;right:-30px;top:-40px;width:130px;height:130px;border-radius:50%;background:radial-gradient(circle,rgba(255,225,124,.3),rgba(255,225,124,0) 70%);pointer-events:none}
 .mcp-promo:active{transform:translate(3px,3px);box-shadow:1px 1px 0 rgba(13,13,13,.35)}
 .mp-ic{flex:none;width:44px;height:44px;border-radius:14px;background:var(--yellow);display:grid;place-items:center;font-size:24px}
+.mp-ic .emo{width:30px;height:30px;vertical-align:middle}
+.ptab-emo{width:1.15em;height:1.15em}
 .mp-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .mp-t b{font:800 15px/19px var(--f-head);color:var(--yellow)}
 .mp-t small{font:500 12.5px/17px var(--f-body);opacity:.85}

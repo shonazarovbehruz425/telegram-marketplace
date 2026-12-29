@@ -240,7 +240,7 @@ ok('free only: "Hisobingizda belgilar yetmaydi / tugadi" (uz / ru / en, honest n
   s = await A(U3, '/api/mcp/delete', {}); assert.equal(s.body.has, false);
   assert.equal((await rpc(/\/mcp\/(ytp_[\w-]{32})$/.exec(s2.body.url)[1], 'ping')).status, 401, 'deleted');
   const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
-  assert.ok(appJs.includes("['ai', _t('ptab_mcp')]") && appJs.includes("api(del ? '/api/mcp/delete' : '/api/mcp/key', {})") && appJs.includes('data-mcpcopy'), 'profile tab 🤖 AI with get / new / delete / copy');
+  assert.ok(appJs.includes("[['ai', `${appleEmo('🤖', 'ptab-emo')}") && appJs.includes('class="mp-ic" aria-hidden="true">${appleEmo(\'🤖\')}') && appJs.includes("api(del ? '/api/mcp/delete' : '/api/mcp/key', {})") && appJs.includes('data-mcpcopy'), 'profile tab 🤖 AI with get / new / delete / copy');
   const { default: _ } = { default: null }; void _;
 }
 ok('Mini App profile: GET /api/mcp state, POST /api/mcp/key (URL once + a copy in the bot chat, replaces the old key), POST /api/mcp/delete');
