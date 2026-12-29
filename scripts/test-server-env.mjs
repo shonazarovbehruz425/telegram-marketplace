@@ -66,6 +66,11 @@ ok('envfile: checks per variable, masking (last 4 at most), paste parser (known 
   assert.equal(r.status, 200); assert.deepEqual(r.body.saved.sort(), ['BOT_TOKEN', 'DATABASE_URL']); assert.deepEqual(r.body.missing, ['ADMIN_LOGIN', 'ADMIN_PASSWORD']);
   assert.equal(r.body.restarting, false); assert.equal(restarted, 0, 'not complete: no restart');
   assert.ok(!JSON.stringify(r.body).includes(TOKEN) && !JSON.stringify(r.body).includes('u:p@'), 'secrets never sent back');
+  // Render's PUBLIC_URL / PORT must not replace this server's own
+  writeEnvFile(envFile, { PUBLIC_URL: 'https://18-222-28-99.sslip.io', PORT: '8080' });
+  r = await save({ text: 'PUBLIC_URL=https://old.onrender.com\nPORT=10000\nFISH_API_KEY=fish-key-from-render-abcdef' });
+  assert.deepEqual(r.body.kept.sort(), ['PORT', 'PUBLIC_URL']); assert.deepEqual(r.body.saved, ['FISH_API_KEY']);
+  assert.equal(readEnvFile(envFile).PUBLIC_URL, 'https://18-222-28-99.sslip.io'); assert.equal(readEnvFile(envFile).PORT, '8080');
   r = await save({ values: { ADMIN_LOGIN: 'boss', ADMIN_PASSWORD: 'a-long-password-1' } });
   assert.equal(r.body.restarting, true); assert.equal(restarted, 1, 'complete + systemd: restarts itself');
   assert.equal(readEnvFile(envFile).BOT_TOKEN, TOKEN);

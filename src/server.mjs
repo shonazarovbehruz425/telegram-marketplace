@@ -35,7 +35,7 @@ const missing = ENV_REQUIRED.filter((n) => !env[n] || envCheck(n, env[n]));
 if (missing.length) {
   const token = setupToken(dataDir);
   const port = Number(env.PORT || 8787);
-  createSetupServer({ envFile, token, managed: env.SERVICE_MANAGED === '1' }).listen(port, '0.0.0.0', () => {
+  createSetupServer({ envFile, token, managed: env.SERVICE_MANAGED === '1' }).listen(port, env.HOST || '0.0.0.0', () => {
     console.log(`[setup] settings missing (${missing.join(', ')}): set-up mode on :${port}`);
     console.log(`[setup] open: ${(env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, '')}/telegram-plugin/setup?t=${token}`);
   });
@@ -80,7 +80,7 @@ if (setup && !core.adminIds().length) {
 const admin = createAdmin({ db, core, tg, env, root, envFile });
 const server = createHttp({ db, core, bot, env, root, admin });
 const port = Number(env.PORT || 8787);
-server.listen(port, '0.0.0.0', () => console.log(`[http] listening on :${port}  products: ${core.products().length}`));
+server.listen(port, env.HOST || '0.0.0.0', () => console.log(`[http] listening on :${port}  products: ${core.products().length}`));
 if (env.NO_BOT !== '1') core.startSweeper(); // cancels unpaid orders after 2 hours and tells the customer
 if (env.NO_BOT !== '1') admin.startScheduler();   // automatic broadcasts of the admin panel: due ones go out (checked every 30 s)
 core.reseller.start();   // Reseller API (AI subscriptions on demand): catalog / price / stock sync every 3 minutes

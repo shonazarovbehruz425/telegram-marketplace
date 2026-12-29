@@ -47,7 +47,9 @@ export const ENV_GROUPS = [
 ];
 const BY_NAME = new Map(ENV_KEYS.map((k) => [k.name, k]));
 // names the app takes from the process environment too (platforms like Render set them there); the panel edits the file
-export const ENV_PROCESS_NAMES = new Set([...ENV_KEYS.map((k) => k.name), 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'NO_BOT', 'SERVICE_MANAGED']);
+export const ENV_PROCESS_NAMES = new Set([...ENV_KEYS.map((k) => k.name), 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'NO_BOT', 'SERVICE_MANAGED', 'HOST']);
+// this server's own address / port / mode: kept when variables are pasted from another host (Render's PUBLIC_URL must not replace ours)
+export const ENV_SERVER_OWN = ['PUBLIC_URL', 'PORT', 'WEBHOOK'];
 // the minimum the server needs to run normally (otherwise it starts in set-up mode, src/setup.mjs)
 export const ENV_REQUIRED = ['BOT_TOKEN', 'ADMIN_LOGIN', 'ADMIN_PASSWORD'];
 export const envKnown = (name) => BY_NAME.has(name);

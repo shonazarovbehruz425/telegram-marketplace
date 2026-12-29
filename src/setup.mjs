@@ -5,7 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { ENV_KEYS, ENV_GROUPS, ENV_REQUIRED, envCheck, envMask, parseEnvText, readEnvFile, writeEnvFile } from './envfile.mjs';
+import { ENV_KEYS, ENV_GROUPS, ENV_REQUIRED, ENV_SERVER_OWN, envCheck, envMask, parseEnvText, readEnvFile, writeEnvFile } from './envfile.mjs';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const safeEq = (a, b) => { const x = crypto.createHash('sha256').update(String(a)).digest(); const y = crypto.createHash('sha256').update(String(b)).digest(); return crypto.timingSafeEqual(x, y); };
@@ -58,7 +58,8 @@ document.getElementById('save').addEventListener('click',async()=>{const values=
 const m=document.getElementById('msg');m.textContent='Saqlanmoqda…';m.className='';
 const r=await fetch('/telegram-plugin/setup/save',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({t:T,text:document.getElementById('paste').value,values})});const d=await r.json();
 if(!r.ok){m.textContent=d.error||'Xato';m.className='bad';return;}
-m.innerHTML=d.restarting?'<span class="ok">Saqlandi ('+d.saved.length+' ta). Server qayta ishga tushmoqda… 15 soniyadan keyin <a href="/telegram-plugin">admin panelga</a> kiring.</span>':'<span class="ok">Saqlandi ('+d.saved.length+' ta).</span>'+(d.missing.length?' <span class="req">Hali yetishmaydi: '+d.missing.map(e).join(', ')+'</span>':' Serverni qayta ishga tushiring.');
+if(d.kept&&d.kept.length)m.dataset.kept=' (bu serverniki saqlandi: '+d.kept.join(', ')+')';
+m.innerHTML=d.restarting?'<span class="ok">Saqlandi ('+d.saved.length+' ta)'+(m.dataset.kept||'')+'. Server qayta ishga tushmoqda… 15 soniyadan keyin <a href="/telegram-plugin">admin panelga</a> kiring.</span>':'<span class="ok">Saqlandi ('+d.saved.length+' ta).</span>'+(d.missing.length?' <span class="req">Hali yetishmaydi: '+d.missing.map(e).join(', ')+'</span>':' Serverni qayta ishga tushiring.');
 document.getElementById('paste').value='';document.querySelectorAll('[data-k]').forEach((i)=>{i.value='';});S=d.state;draw();});
 load();</script></body></html>`;
   }
@@ -80,16 +81,19 @@ load();</script></body></html>`;
         let b = {}; try { b = JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { /* empty */ }
         if (!tokenOk(b.t)) return json(res, 404, { error: 'Not found' });
         const pasted = parseEnvText(b.text).values;
+        // this server's own address / port / mode stay when pasting from another host (Render's PUBLIC_URL is the old address)
+        const cur0 = readEnvFile(envFile); const kept = [];
+        for (const k of ENV_SERVER_OWN) if (pasted[k] !== undefined && cur0[k] && pasted[k] !== cur0[k]) { delete pasted[k]; kept.push(k); }
         const values = { ...pasted, ...(b.values && typeof b.values === 'object' ? b.values : {}) };
         const changes = {}; const errors = [];
         for (const [k, v] of Object.entries(values)) { const s = String(v ?? '').trim(); if (!s) continue; const err = envCheck(k, s); if (err) errors.push(`${k}: ${err}`); else changes[k] = s; }
         if (errors.length) return json(res, 400, { error: errors.join(' · ') });
-        if (!Object.keys(changes).length) return json(res, 400, { error: "Hech narsa kiritilmadi" });
+        if (!Object.keys(changes).length) return json(res, 400, { error: kept.length ? `Faqat bu serverga tegishli qiymatlar topildi (${kept.join(', ')}) - ular o'zgartirilmadi` : "Hech narsa kiritilmadi" });
         writeEnvFile(envFile, changes);
         const st = state();
         const ready = !st.missing.length;
         console.log(`[setup] saved ${Object.keys(changes).length} variable(s): ${Object.keys(changes).join(', ')}${ready ? ' - complete' : ` - still missing ${st.missing.join(', ')}`}`);
-        json(res, 200, { ok: true, saved: Object.keys(changes), missing: st.missing, state: st, restarting: ready && managed });
+        json(res, 200, { ok: true, saved: Object.keys(changes), kept, missing: st.missing, state: st, restarting: ready && managed });
         if (ready && managed) restart();
         return;
       }
