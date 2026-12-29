@@ -380,6 +380,66 @@ ok('speed: 4 generate_voice calls of one customer run at the same time (a 5th is
 }
 ok('films: start_voice answers at once + get_voice progress / file; one job uses every slot but one; a failing piece tried 4x, then the same text resumes with only the missing pieces; always 192 kbps; > 8 MB in storage (link works, tagged); > 50 MB: a website download button in the chat');
 
+// ---------- a film / dialogue: every character its own voice in ONE request (segments), joined in order ----------
+{
+  // its own customer (the per-minute request limit of the others is used up by now), key from the Mini App profile
+  const U8 = 7308; await db.touchUser(from(U8)); await db.setLang(U8, 'uz');
+  const kr = await fetch(url + '/api/mcp/key', { method: 'POST', headers: { 'x-dev-user': String(U8), 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json());
+  const DK = /\/mcp\/(ytp_[\w-]{32})$/.exec(kr.url)[1];
+  const saved = db.getSetting('tts_voices'); const UZ2 = 'f1sh0000000000000000000000000uz2';
+  const savedMax = db.getSetting('tts_max'), savedFree = db.getSetting('tts_free_daily'); await db.setSetting('tts_max', '20000'); await db.setSetting('tts_free_daily', '100000');
+  await db.setSetting('tts_voices', JSON.stringify([{ id: FISH_IDS[0], name: 'Davronbek', lang: 'uz', gender: 'male', default: true }, { id: FISH_IDS[1], name: 'Emma', lang: 'en', gender: 'female' }, { id: UZ2, name: 'Madina', lang: 'uz', gender: 'female' }]));
+  const lv = (await call(DK, 'list_voices')).structuredContent.voices; const vid = (n) => lv.find((v) => v.name === n).id;
+  const segs = [
+    { voice: vid('Davronbek'), text: '[calm] Kech tushdi.' },
+    { voice: vid('Madina'), text: '[worried] Qayerda eding?' },
+    { voice: 'Madina', text: 'Kutib qoldim.' },            // the same voice in a row (here by name): one request
+    { voice: vid('Emma'), text: '[break]' },               // a cue-only line: carried to the next line
+    { voice: vid('Davronbek'), text: '[sighing] Kechir, ishda qoldim.' },
+  ];
+  fish.calls.length = 0;
+  let r = await call(DK, 'generate_voice', { segments: segs });
+  assert.ok(!r.isError, JSON.stringify(r));
+  const want = [[FISH_IDS[0], '[calm] Kech tushdi.'], [UZ2, '[worried] Qayerda eding? Kutib qoldim.'], [FISH_IDS[0], '[break] [sighing] Kechir, ishda qoldim.']];
+  const key = (x) => x.join('|');
+  assert.deepEqual(fish.calls.map((c) => [c.reference_id, c.text]).map(key).sort(), want.map(key).sort(), 'every line read by its own voice');
+  const o = r.structuredContent;
+  assert.equal(o.voice, 'Dialog: Davronbek, Madina'); assert.equal(o.characters, 63, 'only the spoken text counts (no names, no cues)');
+  assert.match(o.file_name, /^Dialog Davronbek, Madina - Davronbek Kech tushdi/);
+  const audio = Buffer.from(r.content.find((c) => c.type === 'audio').data, 'base64');
+  assert.ok(audio.length >= 3 * 24000, 'the three parts joined into one file');
+  const job = (await conn.query('SELECT text, voice_name, chars FROM tts_jobs WHERE user_id = $1 ORDER BY id DESC LIMIT 1', [U8]))[0];
+  assert.equal(job.text, 'Davronbek: [calm] Kech tushdi.\nMadina: [worried] Qayerda eding? Kutib qoldim.\nDavronbek: [break] [sighing] Kechir, ishda qoldim.');
+  assert.equal(job.voice_name, 'Dialog: Davronbek, Madina'); assert.equal(job.chars, 63);
+  NO_PROVIDER(r, 'dialogue');
+  // wrong input explained
+  assert.match((await call(DK, 'generate_voice', { text: 'salom', segments: segs })).content[0].text, /not both/);
+  assert.match((await call(DK, 'generate_voice', { segments: [segs[0], { voice: 'nobody', text: 'x' }] })).content[0].text, /segments\[1\]: unknown voice "nobody"/);
+  assert.match((await call(DK, 'generate_voice', { segments: [{ voice: vid('Emma') }] })).content[0].text, /segments\[0\] needs "voice"/);
+  assert.match((await call(DK, 'generate_voice', { segments: [] })).content[0].text, /non-empty list/);
+  assert.match((await call(DK, 'generate_voice', {})).content[0].text, /"segments": a voice per character/);
+  // a whole film: start_voice with segments, get_voice returns the joined file
+  fish.calls.length = 0;
+  const long = Array.from({ length: 40 }, (_, i) => ({ voice: vid(i % 2 ? 'Madina' : 'Davronbek'), text: `[${i % 2 ? 'sad' : 'calm'}] Bu ${i + 1}-qator, film tarjimasidan bir gap.` }));
+  r = await call(DK, 'start_voice', { segments: long });
+  assert.ok(!r.isError, JSON.stringify(r)); const jid = r.structuredContent.job_id;
+  let g; for (let k = 0; k < 100; k++) { g = await call(DK, 'get_voice', { job_id: jid }); if (g.structuredContent?.status !== 'running') break; await new Promise((ok) => setTimeout(ok, 30)); }
+  assert.equal(g.structuredContent.status, 'ready', JSON.stringify(g)); assert.equal(g.structuredContent.voice, 'Dialog: Davronbek, Madina');
+  assert.equal(fish.calls.length, 40); assert.equal(fish.calls.filter((c) => c.reference_id === UZ2).length, 20);
+  // the AI sees it: schema + descriptions + server instructions
+  const tl = (await rpc(DK, 'tools/list')).body.result.tools;
+  for (const n of ['generate_voice', 'start_voice']) {
+    const t = tl.find((x) => x.name === n);
+    assert.equal(t.inputSchema.properties.segments.type, 'array'); assert.deepEqual(t.inputSchema.properties.segments.items.required, ['voice', 'text']);
+    assert.equal(t.inputSchema.required, undefined, 'text or segments');
+    assert.match(t.description, /SEVERAL CHARACTERS/); assert.match(t.description, /OWN voice/);
+  }
+  assert.match(tl.find((x) => x.name === 'list_voices').description, /ONE distinct voice per character/);
+  assert.match((await rpc(DK, 'initialize', { protocolVersion: '2025-06-18' })).body.result.instructions, /SEVERAL CHARACTERS/);
+  await db.setSetting('tts_voices', saved); await db.setSetting('tts_max', savedMax); await db.setSetting('tts_free_daily', savedFree);
+}
+ok('dialogue: segments = a voice per character in one request (same voice in a row merged, cue-only lines carried, names not charged), start_voice for a film, input errors explained, the AI told in the schema / descriptions / instructions');
+
 // ---------- mandatory channel, switched off ----------
 {
   const ch = await db.addRefChannel({ kind: 'telegram', title: 'Kanal', url: 'https://t.me/kanal', chat_id: '@kanal', check_state: 'ok' });

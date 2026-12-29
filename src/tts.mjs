@@ -13,6 +13,7 @@ import { speakableChars, cueCount } from './tts-tags.mjs';
 import { id3Tag, tagTitle, MCP_NAME } from './mcp.mjs';
 import { tr } from './i18n.mjs';
 const CUE_MAX = 60;   // [emotion] cues per request
+const DIALOGUE_MAX = 5000;   // lines of one dialogue (every character its own voice)
 
 export const TTS_DEFAULTS = { on: false, model: 'auto', freeDaily: 500, price: 1000, max: 1500 };
 export const SPEEDS = [0.75, 0.9, 1, 1.15, 1.3, 1.5];
@@ -368,11 +369,15 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     while (resumeBytes + e.bytes > RESUME_MAX && resumeMem.size) resumeDrop(resumeMem.keys().next().value);
     resumeMem.set(k, e); resumeBytes += e.bytes;
   }
-  const resumeKeyOf = (text, voiceId, speed, format, kbps) => crypto.createHash('sha256').update([voiceId, speed, format, kbps, config().model, latency(), text].join('\u0001')).digest('hex');
-  async function fishPieces(text, voiceId, speed, format, onStart, { kbps = MP3_KBPS, onPiece = null } = {}) {
-    const rk = resumeKeyOf(text, voiceId, speed, format, kbps);
+  const resumeKeyOf = (units, speed, format, kbps) => crypto.createHash('sha256').update([speed, format, kbps, config().model, latency(), ...units.flatMap((u) => [u.voiceId, u.text])].join('\u0001')).digest('hex');
+  // units: [{ text, voiceId }] read one after another - one unit for a plain text; a dialogue (every character its own voice) has one
+  // per line. Every unit is cut into pieces of its own voice; all pieces run in parallel and are joined in order.
+  async function fishPieces(units, speed, format, onStart, { kbps = MP3_KBPS, onPiece = null } = {}) {
+    const text = units.map((u) => u.text).join(' ');
+    const rk = resumeKeyOf(units, speed, format, kbps);
     const saved = resumeMem.get(rk) && Date.now() - resumeMem.get(rk).at < RESUME_MS ? resumeMem.get(rk) : null;
-    const pieces = saved ? saved.pieces : splitPieces(text, pieceOpts(text));
+    const po = pieceOpts(text);
+    const pieces = saved ? saved.pieces : units.flatMap((u) => splitPieces(u.text, po).map((t) => ({ text: t, voiceId: u.voiceId })));
     const out = saved ? saved.out.slice() : new Array(pieces.length); let model = saved?.model || null; let failed = null; let started = false;
     const todo = pieces.map((_, i) => i).filter((i) => !out[i]); let next = 0; let done = pieces.length - todo.length;
     const resumed = done;
@@ -380,9 +385,9 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     const tries = pieces.length >= 10 ? 3 : 1;   // a long text: a timeout / 5xx piece is tried up to 3 more times
     onPiece?.({ done, total: pieces.length });
     const once = async (p, avoid) => {
-      const l = await slot({ voiceId, avoid });
+      const l = await slot({ voiceId: p.voiceId, avoid });
       const s = Date.now();
-      try { if (!started) { started = true; firstAt = s; onStart?.(); } return { ...(await fish(p, voiceId, speed, format, l, kbps)), lane: l, ms: Date.now() - s }; }
+      try { if (!started) { started = true; firstAt = s; onStart?.(); } return { ...(await fish(p.text, p.voiceId, speed, format, l, kbps)), lane: l, ms: Date.now() - s }; }
       catch (e) { e.lane = l; if (e.status === 429) squeeze(l); throw e; } finally { release(l); }
     };
     const worker = async () => {
@@ -405,7 +410,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
               avoid = l;
               // an extra key that cannot use this voice / is invalid / has no credit: off this lane, the piece goes to another key
               const laneFault = l && l.i > 0 && [400, 401, 402, 403, 404].includes(e.status);
-              if (laneFault) { shutLane(l, [401, 402].includes(e.status) ? null : voiceId); if (attempt < 3) continue; }
+              if (laneFault) { shutLane(l, [401, 402].includes(e.status) ? null : pieces[i].voiceId); if (attempt < 3) continue; }
               if (transient(e) && attempt < tries) { if (tries > 1) await pause(Math.min(4, attempt + 1) * backoffMs); continue; }   // timeout / 5xx: again (another key when there is one)
               throw e;
             }
@@ -423,7 +428,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
       failed.resumable = { done, total: pieces.length };
     } else resumeDrop(rk);
     // where the time went (Render logs): pieces, accounts, slots, the whole job and its slowest Fish request, 429 waits
-    console.log(`[tts] ${[...String(text)].length} chars · ${pieces.length} piece(s)${resumed ? ` (${resumed} resumed)` : ''} · ${teamList().length} account(s) / ${capacity()} slots · ${latency()} · ${((Date.now() - t0) / 1000).toFixed(1)} s (slowest Fish request ${(Math.max(0, ...took) / 1000).toFixed(1)} s)${n429 ? ` · 429 x${n429}` : ''}${failed ? ` · FAILED at ${done}/${pieces.length}` : ''}`);
+    console.log(`[tts] ${[...String(text)].length} chars · ${units.length > 1 ? `${new Set(units.map((u) => u.voiceId)).size} voices / ${units.length} lines · ` : ''}${pieces.length} piece(s)${resumed ? ` (${resumed} resumed)` : ''} · ${teamList().length} account(s) / ${capacity()} slots · ${latency()} · ${((Date.now() - t0) / 1000).toFixed(1)} s (slowest Fish request ${(Math.max(0, ...took) / 1000).toFixed(1)} s)${n429 ? ` · 429 x${n429}` : ''}${failed ? ` · FAILED at ${done}/${pieces.length}` : ''}`);
     if (failed) throw failed;
     // for the admin's speed report: waited for a free slot, the slowest single Fish request, "too many at once" answers
     const stats = { pieces: pieces.length, waitMs: Math.max(0, (firstAt || t0) - t0), slowMs: Math.max(0, ...took), n429, resumed };
@@ -477,23 +482,59 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const inFlight = new Set();   // job ids between reserve and done / fail: never swept as "interrupted"
   const sweep = (minutes = 35) => db.ttsFailStale(minutes, [...inFlight]);   // longer than the longest Fish wait (30 min)
 
+  // a dialogue's lines -> units: unknown voices refused, cue-only lines carried to the next line, lines of the same voice in a row merged
+  // (fewer, longer requests). -> { units: [{ voice, text }] } | { error: 'no_voice', index } | { error: 'segments', max } | { error: 'empty' }
+  function dialogueUnits(segments) {
+    if (segments.length > DIALOGUE_MAX) return { error: 'segments', max: DIALOGUE_MAX };
+    const vs = voices(); const units = []; let carry = '';
+    for (let i = 0; i < segments.length; i++) {
+      const sg = segments[i] || {};
+      const voice = vs.find((v) => v.id === sg.voiceId);
+      if (!voice) return { error: 'no_voice', index: i };
+      const t = `${carry}${cleanText(sg.text)}`.trim(); carry = '';
+      if (!t) continue;
+      if (!speakableChars(t)) { carry = `${t} `; continue; }
+      const last = units[units.length - 1];
+      if (last && last.voice.id === voice.id) last.text += ` ${t}`; else units.push({ voice, text: t });
+    }
+    if (carry && units.length) units[units.length - 1].text += ` ${carry.trim()}`;
+    if (!units.length) return { error: 'empty' };
+    return { units };
+  }
+  // the job's voice for a dialogue: the first speaker's id, the name lists every voice ("Dialog: Emma, Davronbek")
+  function dialogueVoice(units) {
+    const names = [...new Set(units.map((u) => u.voice.name || 'Voice'))];
+    if (names.length === 1) return units[0].voice;
+    const list = names.length > 4 ? `${names.slice(0, 4).join(', ')} +${names.length - 4}` : names.join(', ');
+    return { ...units[0].voice, name: `Dialog: ${list}`, dialogue: names.length };
+  }
+
   // Make one voice. -> { ok, job, audio, cost, freeChars, balance, quote } | { error: code, ... }
   // codes: off | empty | too_long | busy | running | insufficient | no_voice | failed
   // maxCost: the price the customer was shown; a higher real price (free allowance used up elsewhere meanwhile) is refused, not charged
-  async function generate(userId, { text, voiceId = null, speed = null, format = null, source = 'bot', maxCost = null, onReserved = null, onProgress = null } = {}) {
+  async function generate(userId, { text, voiceId = null, segments = null, speed = null, format = null, source = 'bot', maxCost = null, onReserved = null, onProgress = null } = {}) {
     if (!enabled()) return { error: 'off' };
     const c = config();
+    // a dialogue: [{ voiceId, text }] in reading order, every character with its own voice (MCP: films, audiobooks with roles)
+    let units = null;
+    if (Array.isArray(segments) && segments.length) {
+      const d = dialogueUnits(segments);
+      if (d.error) return d;
+      units = d.units;
+      text = units.map((u) => `${u.voice.name || 'Voice'}: ${u.text}`).join('\n');
+    }
     const clean = cleanText(text);
     // speakable characters only: [emotion] cues are free on the S2 / S3 models that read them; the old S1 model takes (parentheses)
     // and would read [brackets] aloud, so there everything counts
-    const chars = c.model === 's1' ? [...clean].length : charCount(clean);
+    const spoken = units ? units.map((u) => u.text).join(' ') : clean;   // a dialogue's "Name:" labels are not read aloud, not charged
+    const chars = c.model === 's1' ? [...spoken].length : charCount(spoken);
     if (!chars) return { error: 'empty' };
     if (chars > c.max) return { error: 'too_long', max: c.max, chars };
     // free cues must not carry an unlimited payload to Fish (paid by the shop): at most CUE_MAX cues and a raw text at most
     // twice the limit + 500 characters (every cue is <= 50 characters, so honest texts never hit it)
     // the cue limit grows with the text (about one cue per sentence stays allowed in a film); the raw-length cap bounds the payload
-    const cues = cueCount(clean); const cueMax = Math.max(CUE_MAX, Math.ceil(chars / 40));
-    if (cues > cueMax || [...clean].length > c.max * 2 + 500) return { error: 'cues', max: cueMax, cues };
+    const cues = cueCount(spoken); const cueMax = Math.max(CUE_MAX, Math.ceil(chars / 40));
+    if (cues > cueMax || [...spoken].length > c.max * 2 + 500) return { error: 'cues', max: cueMax, cues };
     const lockKey = source === 'mcp' ? `mcp:${userId}` : userId;
     const lockMax = source === 'mcp' ? MCP_PARALLEL : 1;
     const track = source !== 'mcp';   // the progress line belongs to the bot / Mini App generation
@@ -502,7 +543,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     running.set(lockKey, (running.get(lockKey) || 0) + 1);   // taken before the first await: two taps arriving together cannot both pass
     try {
       const pf = await prefs(userId);
-      const voice = voiceId ? voices().find((v) => v.id === voiceId) : pf.voice;
+      const voice = units ? dialogueVoice(units) : voiceId ? voices().find((v) => v.id === voiceId) : pf.voice;
       if (!voice) return { error: 'no_voice' };
       const sp = SPEEDS.includes(Number(speed)) ? Number(speed) : pf.speed;
       const fmt = FORMATS.includes(format) ? format : pf.format;
@@ -517,7 +558,7 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
         if (track) { progress.delete(userId); setProgress(userId, { stage: 'queue' }); }
         let out;
         await teamsReady();
-        try { out = await fishPieces(clean, voice.id, sp, fmt, () => { if (track) setProgress(userId, { stage: 'gen' }); }, { kbps, onPiece: (p) => { try { onProgress?.(p); } catch { /* ignore */ } } }); }
+        try { out = await fishPieces(units ? units.map((u) => ({ text: u.text, voiceId: u.voice.id })) : [{ text: clean, voiceId: voice.id }], sp, fmt, () => { if (track) setProgress(userId, { stage: 'gen' }); }, { kbps, onPiece: (p) => { try { onProgress?.(p); } catch { /* ignore */ } } }); }
         catch (e) {
           const f = await db.ttsFail(r.job.id, e.message).catch(() => null);
           console.error('[tts]', r.job.id, e.message);

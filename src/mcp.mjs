@@ -56,7 +56,23 @@ const EMOTION_GUIDE = 'EMOTIONS ARE EXPECTED - without [cues] the voice reads fl
 const flatHint = (t) => (!cueCount(t) && speakableChars(t) >= 60
   ? '\n\nNote: this text had NO [emotion] cues, so it was read flat. From the next request on, put English cues before the words, e.g. "[excited] ... [sad] ... [break] [whispering] ..." - they are free and make the voice expressive (see generate_voice).'
   : '');
-const TEXT_HINT = 'The text to read aloud WITH [emotion] cues before the words they colour, e.g. "[happy] Salom! [sad] Afsuski... [break] [excited] Lekin yaxshi xabar bor!" - cues are free and make the voice alive.';
+// films / audiobooks with roles: one voice per character in ONE request, the server joins the lines in order
+const DIALOGUE_GUIDE = 'SEVERAL CHARACTERS (film or series dubbing, an audiobook with roles, a dialogue, an interview): give EVERY character its OWN voice - '
+  + 'send "segments" instead of "text": a list of { "voice": <voice id>, "text": <that line with its [emotion] cues> } in reading order. '
+  + 'First call list_voices and cast the roles: a distinct voice for each character matching its gender (male / female / child) and language, '
+  + 'and a separate voice for the narrator; keep the SAME voice for the same character all the way through (also across several requests). '
+  + 'One audio file comes back with all lines in order; [break] / [long-break] at the start of a line makes a pause between speakers. '
+  + 'Only the spoken text counts as characters. Example: segments = [{"voice":"<narrator id>","text":"[calm] Kech tushdi."},'
+  + '{"voice":"<female id>","text":"[worried] Qayerda eding?"},{"voice":"<male id>","text":"[sighing] Kechir, ishda qoldim."}].';
+const SEGMENTS = {
+  type: 'array', minItems: 1, maxItems: 5000,
+  description: 'Instead of "text": the lines of a dialogue / film in reading order, every character with its own voice (see the tool description). Do not send "text" together with it.',
+  items: { type: 'object', properties: {
+    voice: { type: 'string', description: 'The voice id (or name) from list_voices for the character speaking this line.' },
+    text: { type: 'string', minLength: 1, description: 'The line, with [emotion] cues before the words they colour.' },
+  }, required: ['voice', 'text'], additionalProperties: false },
+};
+const TEXT_HINT = 'One voice: the text to read aloud (several characters: use "segments" instead) WITH [emotion] cues before the words they colour, e.g. "[happy] Salom! [sad] Afsuski... [break] [excited] Lekin yaxshi xabar bor!" - cues are free and make the voice alive.';
 
 const TOOLS = [
   {
@@ -64,7 +80,7 @@ const TOOLS = [
     title: 'List voices',
     description: 'Lists the youtube-plugin voices that can read a text aloud. Each voice has an id, a name, a language (uz = Uzbek, en = English, ru = Russian, other), '
       + 'a gender (male / female / child, or unknown) and sometimes a short description of how it sounds. Call this first to pick a voice for generate_voice - '
-      + 'e.g. a female Uzbek voice: language "uz" + gender "female".',
+      + 'e.g. a female Uzbek voice: language "uz" + gender "female". For a film / dialogue, cast ONE distinct voice per character (and one for the narrator) and pass them in generate_voice / start_voice "segments".',
     inputSchema: { type: 'object', properties: {
       language: { type: 'string', enum: ['uz', 'en', 'ru', 'other'], description: 'Only the voices of this language.' },
       gender: { type: 'string', enum: ['male', 'female', 'child'], description: 'Only the voices of this gender.' },
@@ -78,6 +94,7 @@ const TOOLS = [
       + 'Give the user the file, not just links: if you can write files or run commands on the user\'s computer, save the audio (or download download_url) into their Downloads folder under file_name and tell them the full path; '
       + 'otherwise present the attached audio. The file is also sent to the user\'s Telegram chat with the youtube-plugin bot. '
       + EMOTION_GUIDE + ' '
+      + DIALOGUE_GUIDE + ' '
       + 'Uses the user\'s free daily characters; long texts take up to a few minutes. '
       + 'SPEED: up to 4 generate_voice calls of one user run AT THE SAME TIME - for several texts (or a long text split into parts) send the calls in parallel instead of one after another. '
       + 'LONG texts (over ~3 000 characters: films, audiobooks): use start_voice + get_voice instead - one call this long may time out in your app.',
@@ -87,8 +104,8 @@ const TOOLS = [
         text: { type: 'string', minLength: 1, description: TEXT_HINT },
         voice: { type: 'string', description: 'Voice id or name from list_voices (pick by language / gender there). Without it the user\'s saved voice is used.' },
         format: { type: 'string', enum: ['mp3', 'wav'], description: 'mp3 (default, small) or wav (uncompressed, for editing).' },
+        segments: SEGMENTS,
       },
-      required: ['text'],
       additionalProperties: false,
     },
     annotations: { title: 'Generate voice', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -99,15 +116,16 @@ const TOOLS = [
     description: 'Starts turning a LONG text (a film translation, an audiobook - tens of thousands of characters) into speech and answers at once with a job_id; '
       + 'the server works on it (all voice channels at once, several minutes for a film). Then call get_voice with the job_id about every 20 seconds: '
       + 'it shows the parts done, and when ready it returns the audio file like generate_voice (attached when small enough, else a download link; always the best MP3 quality, 192 kbps). '
-      + 'If it stops part-way, start_voice again with the SAME text and voice: finished parts are reused. Up to 4 jobs of one user run at the same time. ' + EMOTION_GUIDE,
+      + 'If it stops part-way, start_voice again with the SAME text and voice (or the same segments): finished parts are reused. Up to 4 jobs of one user run at the same time. '
+      + 'A whole film with many characters: ONE start_voice with "segments" (a voice per character). ' + EMOTION_GUIDE + ' ' + DIALOGUE_GUIDE,
     inputSchema: {
       type: 'object',
       properties: {
         text: { type: 'string', minLength: 1, description: TEXT_HINT },
         voice: { type: 'string', description: 'Voice id or name from list_voices. Without it the user\'s saved voice is used.' },
         format: { type: 'string', enum: ['mp3', 'wav'], description: 'mp3 (default, small) or wav (uncompressed: an hour is about 170 MB).' },
+        segments: SEGMENTS,
       },
-      required: ['text'],
       additionalProperties: false,
     },
     annotations: { title: 'Start a long voice', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -148,9 +166,8 @@ export function createMcp({ db, core, limited = () => false }) {
 
   const publicVoices = () => tts.voices().map((v) => ({ id: aliasOf(v.id), name: v.name || aliasOf(v.id), language: tts.vLangOf(v), gender: tts.GENDERS.includes(v.gender) ? v.gender : 'unknown',
     ...(v.desc ? { description: v.desc } : {}), default: !!v.default, _id: v.id }));
-  function findVoice(q) {
+  function findVoice(q, all = publicVoices()) {
     const s = String(q || '').trim(); if (!s) return null;
-    const all = publicVoices();
     return all.find((v) => v.id === s) || all.find((v) => v.name.toLowerCase() === s.toLowerCase()) || null;
   }
   const abs = (p) => { const base = core.httpsUrl(); return base ? base + p : p; };
@@ -167,6 +184,7 @@ export function createMcp({ db, core, limited = () => false }) {
       case 'empty': return 'The text has nothing to read aloud (only [cues] or spaces).';
       case 'too_long': return `The text is too long: ${r.chars} characters, at most ${r.max} per request. Split it and call generate_voice for each part.`;
       case 'cues': return `Too many [emotion] cues: at most ${r.max} per text.`;
+      case 'segments': return `Too many segments: at most ${r.max} lines per request. Split the film into parts (one start_voice per part, same voices).`;
       case 'running': return `${r.max || 4} voices of this user are already being generated at once (the limit). Wait until one is ready, then send the next.`;
       case 'busy': return 'The voice service is busy. Try again in a minute.';
       default: return 'The voice could not be generated. Nothing was charged. Try again in a minute.';
@@ -260,7 +278,20 @@ export function createMcp({ db, core, limited = () => false }) {
     }
 
     if (name === 'generate_voice' || name === 'start_voice') {
-      if (typeof args.text !== 'string' || !args.text.trim()) return fail('"text" is required.');
+      // several characters: segments = [{ voice, text }] (every line its own voice) instead of text
+      let segments = null;
+      if (args.segments !== undefined && args.segments !== null) {
+        if (args.text !== undefined && args.text !== null && String(args.text).trim()) return fail('Send either "text" (one voice) or "segments" (a voice per character), not both.');
+        if (!Array.isArray(args.segments) || !args.segments.length) return fail('"segments" must be a non-empty list of { "voice": <id>, "text": <line> }.');
+        if (args.segments.length > 5000) return fail('Too many segments: at most 5000 lines per request. Split the film into parts (one start_voice per part, same voices).');
+        const all = publicVoices(); segments = [];
+        for (const [i, sg] of args.segments.entries()) {
+          if (!sg || typeof sg !== 'object' || typeof sg.text !== 'string' || typeof sg.voice !== 'string' || !sg.voice.trim()) return fail(`segments[${i}] needs "voice" (an id from list_voices) and "text".`);
+          const v = findVoice(sg.voice, all);
+          if (!v) return fail(`segments[${i}]: unknown voice "${sg.voice.slice(0, 60)}". Call list_voices for the ids.`);
+          segments.push({ voiceId: v._id, text: sg.text });
+        }
+      } else if (typeof args.text !== 'string' || !args.text.trim()) return fail('"text" is required (or "segments": a voice per character).');
       if (args.format !== undefined && !['mp3', 'wav'].includes(args.format)) return fail('"format" must be "mp3" or "wav".');
       let voiceId = null;
       if (args.voice !== undefined && args.voice !== null && String(args.voice).trim()) {
@@ -270,7 +301,7 @@ export function createMcp({ db, core, limited = () => false }) {
       }
       if (limited(`mcp-gen:${uid}`, 30, 60000)) return fail('Too many requests. Wait a minute.');
       // maxCost 0: an AI never spends the customer's money, only the free allowance
-      const opts = { text: args.text, voiceId, format: args.format || null, source: 'mcp', maxCost: 0 };
+      const opts = { text: segments ? '' : args.text, voiceId, segments, format: args.format || null, source: 'mcp', maxCost: 0 };
       if (name === 'generate_voice') {
         const r = await tts.generate(uid, opts);
         if (!r.ok) return genFail(r, user);
@@ -298,7 +329,7 @@ export function createMcp({ db, core, limited = () => false }) {
       if (f.r) return genFail(f.r, user);
       const id = String(f.job.id);
       return text(`Started: job_id ${id} (${f.job.chars} characters). It runs on the server now - call get_voice with job_id "${id}" about every 20 seconds until it is ready `
-        + `(a film takes a few minutes). You may start up to 4 jobs at the same time.${flatHint(args.text)}`, { job_id: id, status: 'running', characters: f.job.chars, check_every_seconds: 20 });
+        + `(a film takes a few minutes). You may start up to 4 jobs at the same time.${flatHint(segments ? segments.map((x) => x.text).join(' ') : args.text)}`, { job_id: id, status: 'running', characters: f.job.chars, check_every_seconds: 20 });
     }
 
     if (name === 'get_voice') {
@@ -341,7 +372,7 @@ export function createMcp({ db, core, limited = () => false }) {
           instructions: 'youtube-plugin turns text into natural speech. Use list_voices to choose a voice (Uzbek, English, Russian ...), then generate_voice with the text; '
             + 'up to 4 generate_voice calls run at the same time, so send several texts in parallel to finish sooner; '
             + 'for long texts (films, audiobooks) use start_voice and poll get_voice; '
-            + 'get_usage shows the free characters left today. ' + EMOTION_GUIDE,
+            + 'get_usage shows the free characters left today. ' + EMOTION_GUIDE + ' ' + DIALOGUE_GUIDE,
         });
         break;
       }
