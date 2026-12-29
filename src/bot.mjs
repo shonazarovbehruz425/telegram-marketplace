@@ -1526,23 +1526,31 @@ export function createBot({ db, tg, core, env }) {
   }
   const menuPace = Number(env.MENU_PACE_MS) >= 0 && env.MENU_PACE_MS !== undefined ? Number(env.MENU_PACE_MS) : 50;
 
+  // the bot's descriptions: Telegram limits how often they may be set (429 with a long wait), so only when the texts changed
+  async function syncDescriptions() {
+    const want = ['uz', 'en', 'ru'].map((l) => `${l}:${TABLES[l].bot_desc}\u0001${TABLES[l].bot_short}`).join('\u0002');
+    const sig = crypto.createHash('sha256').update(want).digest('hex').slice(0, 32);
+    if (db.getSetting('bot_desc_sig') === sig) return;
+    let ok = !!(await tgSafe('setMyDescription', { description: TABLES.uz.bot_desc })) & !!(await tgSafe('setMyShortDescription', { short_description: TABLES.uz.bot_short }));
+    for (const l of ['en', 'ru']) {
+      ok &= !!(await tgSafe('setMyDescription', { description: TABLES[l].bot_desc, language_code: l }));
+      ok &= !!(await tgSafe('setMyShortDescription', { short_description: TABLES[l].bot_short, language_code: l }));
+    }
+    if (ok) await db.setSetting('bot_desc_sig', sig);
+  }
+
   async function start({ webhook = false } = {}) {
     me = await tg.call('getMe');
-    await tgSafe('setMyDescription', { description: TABLES.uz.bot_desc });
-    await tgSafe('setMyShortDescription', { short_description: TABLES.uz.bot_short });
-    for (const l of ['en', 'ru']) {
-      await tgSafe('setMyDescription', { description: TABLES[l].bot_desc, language_code: l });
-      await tgSafe('setMyShortDescription', { short_description: TABLES[l].bot_short, language_code: l });
-    }
-    await syncProfile();
-    setInterval(() => syncProfile().catch(() => {}), 30000).unref();
-    if (webhook) {
+    if (webhook) {   // first: updates must reach this server even while the slower profile calls below wait on Telegram
       const base = core.httpsUrl();
       if (!base) throw new Error('Webhook mode needs an https PUBLIC_URL / RENDER_EXTERNAL_URL');
       const ok = await tg.call('setWebhook', { url: `${base}/tg/hook`, secret_token: webhookSecret, allowed_updates: ['message', 'callback_query', 'pre_checkout_query'], max_connections: 20 });
       console.log(`[bot] @${me.username} webhook ${ok ? 'set' : 'FAILED'} -> ${base}/tg/hook`);
-      return;
     }
+    syncDescriptions().catch((e) => console.error('[bot] descriptions', e.message));
+    await syncProfile().catch((e) => console.error('[bot] profile', e.message));
+    setInterval(() => syncProfile().catch(() => {}), 30000).unref();
+    if (webhook) return;
     await tgSafe('deleteWebhook', { drop_pending_updates: false });
     console.log(`[bot] @${me.username} polling`);
     let offset = 0;
