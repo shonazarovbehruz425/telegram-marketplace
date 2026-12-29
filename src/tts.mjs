@@ -119,10 +119,14 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
   const envModel = String(env.FISH_MODEL || '').trim().toLowerCase();   // set in Render: wins over the admin panel's choice
   const num = (k, d, lo, hi) => { const v = Number(db.getSetting(k)); return Number.isFinite(v) && db.getSetting(k) !== null && db.getSetting(k) !== '' ? Math.min(hi, Math.max(lo, v)) : d; };
 
+  // samples / logos the admin made or uploaded are stored as full links of the address the shop had THEN (e.g. the old Render one):
+  // they always point at this server's current address, so a move to another host never breaks them (bot, Mini App, admin panel)
+  const OWN_ASSET = /^https?:\/\/[^/]+(\/tts-(?:sample|cover)\/[A-Za-z0-9_-]{8,64}\.(?:mp3|m4a|ogg|wav|jpg|png|webp)(?:\?v=\d{1,16})?)$/i;
+  const ownAsset = (u) => { const m = OWN_ASSET.exec(String(u || '')); const base = core.httpsUrl?.(); return m && base ? base + m[1] : u; };
   function voices() {
     try {
       const v = JSON.parse(db.getSetting('tts_voices') || '[]');
-      return Array.isArray(v) ? v.filter((x) => x && typeof x.id === 'string' && x.id) : [];
+      return Array.isArray(v) ? v.filter((x) => x && typeof x.id === 'string' && x.id).map((x) => ({ ...x, ...(x.sample ? { sample: ownAsset(x.sample) } : {}), ...(x.cover ? { cover: ownAsset(x.cover) } : {}) })) : [];
     } catch { return []; }
   }
   function config() {

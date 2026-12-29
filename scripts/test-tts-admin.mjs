@@ -386,6 +386,13 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
   r = await A('/tts/voices', { voices: [{ id: V1, name: 'Uz yangi 1', lang: 'uz', default: true, sample: v1.sample }] });
   assert.equal(r.status, 200); assert.equal(JSON.parse(db.getSetting('tts_samples'))[V2], undefined, 'removed voice -> sample dropped');
   assert.equal((await fetch(url + `/tts-sample/${V2}.mp3`)).status, 404);
+  // moved to another host: samples / logos saved with the OLD address (e.g. Render) point at this server's address; foreign links stay
+  { const saved = db.getSetting('tts_voices');
+    await db.setSetting('tts_voices', JSON.stringify([{ id: V1, name: 'Old', lang: 'uz', sample: `https://old-app.onrender.com/tts-sample/${V1}.mp3?v=3`, cover: `https://old-app.onrender.com/tts-cover/${V1}.webp?v=2` }, { id: V2, name: 'Fish', lang: 'en', sample: 'https://platform.r2.fish.audio/task/x.mp3' }]));
+    const [o, f] = core.tts.voices();
+    assert.equal(o.sample, `https://shop.example.test/tts-sample/${V1}.mp3?v=3`, 'sample: the current address'); assert.equal(o.cover, `https://shop.example.test/tts-cover/${V1}.webp?v=2`);
+    assert.equal(f.sample, 'https://platform.r2.fish.audio/task/x.mp3', 'a foreign link is left alone');
+    await db.setSetting('tts_voices', saved); }
   // clear
   r = await A(`/tts/voices/${V1}/sample/clear`, {});
   assert.equal(r.status, 200); assert.equal(r.body.config.voices.find((v) => v.id === V1).sample, '');
