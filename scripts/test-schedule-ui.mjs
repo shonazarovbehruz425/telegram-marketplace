@@ -81,7 +81,7 @@ ok('SCH-UI-3: result text, hourly note, payload per kind');
 assert.match(html, /<button data-v="sched">/, 'sidebar entry');
 assert.match(html, /<div id="sced" class="ed" hidden><\/div>/, 'editor overlay');
 assert.match(src, /^\s+sched: \['⏰ Avtomatik xabar', /m, 'title');
-assert.match(src, /sched: schedPage \}\[v\]\)\(el\)/, 'show() map');
+assert.match(src, /sched: schedPage[,}]/, 'show() map');
 assert.match(src, /if \(v !== 'sched'\) scStop\(\);/, 'the refresh timer stops when leaving the page');
 for (const k of ['inactive_3', 'inactive_7', 'inactive_30']) assert.ok(A.BC_SEG[k], `BC_SEG.${k}`);
 assert.match(A.BC_SEG.inactive_3, /3 kundan beri kirmaganlar/);

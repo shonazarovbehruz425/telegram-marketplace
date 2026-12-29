@@ -36,6 +36,7 @@ const avatar = (r, cls = '') => `<span class="av ${cls}" style="background:hsl($
 const who = (r) => `<div class="who">${avatar({ ...r, telegram_id: r.telegram_id ?? r.user_id })}<div><b>${esc(fullName(r))}</b><span>${r.username ? '@' + esc(r.username) : 'ID ' + (r.telegram_id ?? r.user_id)}</span></div></div>`;
 
 const TITLES = {
+  server: ['Server', "Sozlamalar (ENV): kalitlar, ma'lumotlar bazasi, to'lov - o'zgartirish va qayta ishga tushirish"],
   dash: ['Dashboard', "Do'kon holati bir qarashda"], users: ['Mijozlar', 'Qidiring, balans bering, plagin sovg\'a qiling'],
   orders: ['Buyurtmalar', 'Cheklarni tekshiring va to\'lovlarni boshqaring'], analytics: ['Analitika', "Mijozlar qayerga kirib, nimani bosib, qayerdan chiqib ketayotgani"], promos: ['Promokodlar', "Stars yoki so'm sovg'a qiluvchi kodlar"], payments: ["To'lovlar tarixi", "Barcha to'lovlar, Stars to'ldirishlar, bonuslar va qaytarishlar"], products: ['Mahsulotlar', 'Plaginlar, dasturlar va AI obunalari: narx, zaxira va ko\'rinish'],
   broadcast: ['Xabar yuborish', 'Barcha mijozlarga bir vaqtda'], settings: ['Sozlamalar', "To'lov usullari va karta rekvizitlari"], click: ['Click', "Avtomatik to'lov: holat, statistika, kabinet manzillari"], reseller: ['AI reseller', "Yetkazuvchidan avtomatik sotiladigan AI obunalari (+ustama)"], referral: ['Referal dasturi', "Do'st taklif qilganlarga Stars va majburiy kanallar"],
@@ -171,9 +172,66 @@ async function show(v) {
   $('#title').textContent = TITLES[v][0]; $('#subtitle').textContent = TITLES[v][1];
   const el = $('#view');
   el.innerHTML = skeleton(110, 3);
-  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast, click: clickPage, referral, reseller: resellerPage, tts: ttsPage, sched: schedPage }[v])(el); }
+  try { await ({ dash, analytics, users, orders, payments, promos, products, settings, broadcast, click: clickPage, referral, reseller: resellerPage, tts: ttsPage, sched: schedPage, server: serverPage }[v])(el); }
   catch (e) { if (e.message !== 'Sessiya tugadi') el.innerHTML = `<div class="card empty">${ic('x')}<b>Xatolik</b><span>${esc(e.message)}</span></div>`; }
   el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
+}
+
+// ---------- Server (ENV): the server's .env, secrets masked; every change needs the admin password again ----------
+let envPass = { v: '', at: 0 };   // remembered 10 minutes in this tab only
+const envPw = () => (envPass.v && Date.now() - envPass.at < 10 * 60e3 ? envPass.v : '');
+async function serverPage(el) {
+  const d = await api('/server/env');
+  const row = (k) => `<tr><td><code>${esc(k.name)}</code>${k.required ? ' <span class="tag warn">majburiy</span>' : ''}${k.danger ? ' <span class="tag bad" title="Ehtiyot bo\'ling">⚠</span>' : ''}<div class="muted" style="font-size:12px">${esc(k.help)}</div></td>
+    <td>${k.fromProcess ? '<span class="tag info" title="Qiymat tizim muhitidan keladi (masalan Render): panel uni o\'zgartira olmaydi">tizim muhitidan</span>' : k.set ? `<span class="ok">✓</span> <code>${esc(k.shown)}</code>` : '<span class="muted">yo\'q</span>'}${k.pending ? ' <span class="tag acc" title="Qayta ishga tushirilganda kuchga kiradi">kutilmoqda</span>' : ''}</td>
+    <td style="width:1%"><div style="display:flex;gap:6px;justify-content:flex-end;white-space:nowrap"><button class="btn sm" data-envset="${esc(k.name)}"${k.fromProcess ? ' disabled' : ''}>${ic('edit')}${k.set ? "O'zgartirish" : 'Kiritish'}</button>${k.set && !k.required && !k.fromProcess ? `<button class="icon-btn sm" data-envdel="${esc(k.name)}" title="O'chirish">${ic('trash')}</button>` : ''}</div></td></tr>`;
+  el.innerHTML = `<div class="card"><div class="card-h"><h3>${ic('key')}Server sozlamalari (ENV)</h3>
+      <div>${d.managed ? '<span class="tag ok" title="systemd: qayta ishga tushirish shu yerdan">avtomatik qayta ishga tushadi</span>' : '<span class="tag warn">qo\'lda qayta ishga tushiriladi</span>'}</div></div>
+      <p class="muted" style="margin:0 0 10px;font-size:13px">Qiymatlar serverdagi <code>${esc(d.file)}</code> faylida saqlanadi. Maxfiy kalitlar to'liq ko'rsatilmaydi (oxirgi 4 belgi). Har bir o'zgarish admin parolini so'raydi va <b>qayta ishga tushirilganda</b> kuchga kiradi.</p>
+      ${d.pending.length ? `<div class="dm-note warn">${ic('alert')}<span><b>${d.pending.length} ta o'zgarish</b> qayta ishga tushirishni kutmoqda: ${d.pending.map((n) => `<code>${esc(n)}</code>`).join(', ')}</span></div>` : ''}
+      <div class="row-act" style="margin-top:10px"><button class="btn primary" id="envRestart"${d.managed ? '' : ' disabled'}>${ic('refresh')}Qayta ishga tushirish</button></div></div>
+    ${d.groups.map(([g, label]) => `<div class="card" style="margin-top:16px"><div class="card-h"><h3>${esc(label)}</h3></div><div class="tbl"><div class="tbl-scroll"><table><tbody>${d.keys.filter((k) => k.group === g).map(row).join('')}</tbody></table></div></div></div>`).join('')}`;
+  const redraw = () => serverPage(el);
+  el.querySelectorAll('[data-envset]').forEach((b) => b.addEventListener('click', () => envDialog(d.keys.find((k) => k.name === b.dataset.envset), redraw)));
+  el.querySelectorAll('[data-envdel]').forEach((b) => b.addEventListener('click', () => envDialog(d.keys.find((k) => k.name === b.dataset.envdel), redraw, true)));
+  $('#envRestart').addEventListener('click', () => envDialog(null, redraw, false, true));
+}
+// one dialog for: set a value / delete it / restart - with the admin password (remembered 10 minutes)
+function envDialog(k, redraw, del = false, restart = false) {
+  const title = restart ? 'Serverni qayta ishga tushirish' : del ? `${k.name} ni o'chirish` : `${k.name}`;
+  $('#pmcard').innerHTML = `<form id="envForm" novalidate><h3>${esc(title)}</h3>
+    ${restart ? '<p class="muted">Server 10-20 soniya ishlamaydi, keyin saqlangan sozlamalar bilan ishga tushadi.</p>' : del ? '<p class="muted">Bu sozlama serverdan olib tashlanadi.</p>'
+      : `<p class="muted" style="margin-top:0">${esc(k.help)}${k.set ? ` · hozir: <code>${esc(k.shown)}</code>` : ''}</p>${k.danger ? `<div class="dm-note warn">${ic('alert')}<span>Ehtiyot bo'ling: bu kalit o'zgarsa, eski shifrlangan zaxira ochilmay qoladi.</span></div>` : ''}
+      <label class="field"><span>Yangi qiymat</span><input name="value" type="${k.secret ? 'password' : 'text'}" autocomplete="off" spellcheck="false" required></label>`}
+    <label class="field"${envPw() ? ' hidden' : ''}><span>Admin paroli <em class="muted">(tasdiqlash uchun)</em></span><input name="password" type="password" autocomplete="current-password" value="${esc(envPw())}"></label>
+    <div id="envErr" class="form-err" hidden></div>
+    <div class="dlg-act" style="margin-top:16px"><button type="button" class="btn" data-pm-close>Bekor qilish</button><button class="btn ${del || restart ? 'danger' : 'primary'}">${ic(restart ? 'refresh' : del ? 'trash' : 'check')}${restart ? 'Qayta ishga tushirish' : del ? "O'chirish" : 'Saqlash'}</button></div></form>`;
+  $('#pmodal').hidden = false;
+  const f = $('#envForm'); (f.value || f.password)?.focus();
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('#envErr'); err.hidden = true;
+    const pw = f.password.value; const btn = f.querySelector('button.btn:not([data-pm-close])'); btn.disabled = true;
+    try {
+      if (restart) {
+        await api('/server/restart', { password: pw });
+        envPass = { v: pw, at: Date.now() }; $('#pmodal').hidden = true;
+        toast('Server qayta ishga tushmoqda…');
+        $('#view').innerHTML = `<div class="card empty">${ic('refresh')}<b>Qayta ishga tushmoqda…</b><span>Sahifa o'zi yangilanadi</span></div>`;
+        const t0 = Date.now(); await new Promise((r) => setTimeout(r, 4000));
+        for (;;) { try { const r = await fetch(`${BASE}/api/server/env`, { credentials: 'same-origin' }); if (r.ok || r.status === 401) break; } catch { /* still down */ } if (Date.now() - t0 > 90000) break; await new Promise((r) => setTimeout(r, 2000)); }
+        location.reload(); return;
+      }
+      const body = del ? { password: pw, unset: [k.name] } : { password: pw, set: { [k.name]: f.value.value } };
+      await api('/server/env', body);
+      envPass = { v: pw, at: Date.now() };
+      $('#pmodal').hidden = true; toast(del ? "O'chirildi - qayta ishga tushiring" : 'Saqlandi - qayta ishga tushiring'); redraw();
+    } catch (e2) {
+      if (e2.message === 'Sessiya tugadi') return;
+      if (e2.field === 'password') { envPass = { v: '', at: 0 }; f.password.closest('label').hidden = false; f.password.value = ''; }
+      err.textContent = e2.message; err.hidden = false; btn.disabled = false;
+    }
+  });
 }
 
 // ---------- shared components ----------

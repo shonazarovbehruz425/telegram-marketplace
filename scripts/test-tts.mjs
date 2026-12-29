@@ -396,8 +396,8 @@ ok('speed: short text one request (latency balanced / admin normal); long text c
   r = await t4.generate(UK, { text: long, format: 'mp3' });
   assert.equal(r.error, 'failed'); deny = null;
   await db.setSetting('tts_max', '1500');
-  const srv = fs.readFileSync(path.join(root, 'src', 'server.mjs'), 'utf8');
-  assert.ok(srv.includes("'FISH_API_KEYS'") && srv.includes('`FISH_API_KEY_${i + 2}`'), 'Render env names pass the server whitelist');
+  const { ENV_PROCESS_NAMES } = await import('../src/envfile.mjs');
+  assert.ok(ENV_PROCESS_NAMES.has('FISH_API_KEYS') && ENV_PROCESS_NAMES.has('FISH_API_KEY_2') && ENV_PROCESS_NAMES.has('FISH_API_KEY_10'), 'Render env names pass the server whitelist');
 }
 ok('several Fish keys: pieces spread over FISH_API_KEY / _2.. / FISH_API_KEYS, private voice falls back to the main key');
 

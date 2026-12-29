@@ -13,6 +13,7 @@ import { FORMATS } from './format.mjs';
 import { isSection, SECTION_DELIVERIES, STOCK_MODES, isStockDelivery, cleanItemFields, parseStockText, STOCK_MAX_ENTRIES } from './sections.mjs';
 import { MODELS as TTS_MODEL_IDS } from './tts.mjs';
 import { validateSchedule, nextRun, nextRuns, latestSlot } from './schedule.mjs';
+import { ENV_KEYS, ENV_GROUPS, ENV_REQUIRED, envCheck, envKnown, envMask, readEnvFile, writeEnvFile } from './envfile.mjs';
 
 const BASE = '/telegram-plugin';
 const SESSION_TTL = 12 * 3600;
@@ -23,7 +24,7 @@ const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const safeEq = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
 const int = (v) => (Number.isInteger(Number(v)) && String(v).trim() !== '' ? Number(v) : NaN);
 
-export function createAdmin({ db, core, tg, env, root }) {
+export function createAdmin({ db, core, tg, env, root, envFile = path.join(root, '.env'), restart = () => setTimeout(() => process.exit(0), 600) }) {
   const login = (env.ADMIN_LOGIN || '').trim();
   const password = env.ADMIN_PASSWORD || '';
   const enabled = login.length >= 3 && password.length >= 10;
@@ -590,6 +591,24 @@ export function createAdmin({ db, core, tg, env, root }) {
     return { voices: out };
   }
 
+  // ---------- Server (ENV): the .env file this server reads (secrets masked: the last 4 characters at most) ----------
+  // a change asks for the admin password again (a stolen session alone cannot read or replace keys), takes effect after a restart
+  async function passOk(p, ip) {
+    if (locked(ip) || globalLocked()) return false;
+    if (typeof p === 'string' && safeEq(p, password)) { fails.delete(ip); return true; }
+    failed(ip); await new Promise((r) => setTimeout(r, 600)); return false;
+  }
+  function envState() {
+    const file = readEnvFile(envFile);
+    const keys = ENV_KEYS.map((k) => {
+      const fv = file[k.name] ?? ''; const pv = process.env[k.name];
+      const fromProcess = pv !== undefined && pv !== '';
+      return { name: k.name, group: k.group, help: k.help, secret: !!k.secret, danger: !!k.danger, required: ENV_REQUIRED.includes(k.name),
+        set: !!fv, shown: envMask(k.name, fv), fromProcess, pending: !fromProcess && (fv || '') !== (env[k.name] || '') };
+    });
+    return { groups: ENV_GROUPS, keys, managed: env.SERVICE_MANAGED === '1', pending: keys.filter((k) => k.pending).map((k) => k.name), file: path.basename(envFile) };
+  }
+
   // ---------- API ----------
   async function api(req, res, url) {
     const route = `${req.method} ${url.pathname.slice(BASE.length + 4)}`; // strip "/telegram-plugin/api"
@@ -611,6 +630,39 @@ export function createAdmin({ db, core, tg, env, root }) {
     if (req.method !== 'GET' && req.headers['x-admin'] !== '1') return json(res, 403, { error: 'csrf' });
 
     if (route === 'POST /logout') return json(res, 200, { ok: true }, { 'Set-Cookie': `tp_admin=; HttpOnly; SameSite=Strict; Path=${BASE}; Max-Age=0` });
+    if (route === 'GET /server/env') return json(res, 200, envState());
+    if (route === 'POST /server/env') {   // { password, set: { NAME: value }, unset: [NAME] } - all checked before anything is written
+      const b = await readJson(req);
+      if (!(await passOk(b.password, ip))) return json(res, 403, { error: "Admin paroli noto'g'ri", field: 'password' });
+      const changes = {};
+      for (const [k, v] of Object.entries(b.set && typeof b.set === 'object' ? b.set : {})) {
+        const err = envCheck(k, String(v ?? '').trim()); if (err) return json(res, 400, { error: `${k}: ${err}`, field: k });
+        changes[k] = String(v).trim();
+      }
+      for (const k of Array.isArray(b.unset) ? b.unset : []) {
+        if (!envKnown(k)) return json(res, 400, { error: `${k}: noma'lum`, field: k });
+        if (ENV_REQUIRED.includes(k)) return json(res, 400, { error: `${k} majburiy - o'chirib bo'lmaydi (yangi qiymat kiriting)`, field: k });
+        changes[k] = null;
+      }
+      if (!Object.keys(changes).length) return json(res, 400, { error: "Hech narsa o'zgarmadi" });
+      writeEnvFile(envFile, changes);
+      const names = Object.keys(changes);
+      console.log('[env] changed from the admin panel:', names.join(', '));   // names only, never values
+      core.notifyAdmins?.(`⚙️ <b>Server sozlamalari o'zgartirildi</b> (admin panel): ${names.map((n) => `<code>${n}</code>`).join(', ')}\nQayta ishga tushirilganda kuchga kiradi.`)?.catch?.(() => {});
+      return json(res, 200, envState());
+    }
+    if (route === 'POST /server/restart') {   // { password }: systemd starts the process again with the saved .env
+      const b = await readJson(req);
+      if (!(await passOk(b.password, ip))) return json(res, 403, { error: "Admin paroli noto'g'ri", field: 'password' });
+      if (env.SERVICE_MANAGED !== '1') return json(res, 409, { error: "Bu server avtomatik qayta ishga tushmaydi (systemd emas) - qo'lda qayta ishga tushiring" });
+      const file = readEnvFile(envFile);
+      const miss = ENV_REQUIRED.filter((n) => !process.env[n] && (!file[n] || envCheck(n, file[n])));
+      if (miss.length) return json(res, 409, { error: `Avval kiriting: ${miss.join(', ')}` });
+      console.log('[env] restart requested from the admin panel');
+      json(res, 200, { ok: true, restarting: true });
+      restart();
+      return;
+    }
     if (route === 'GET /me') return json(res, 200, { ok: true, publicUrl: core.publicUrl(), appUrl: core.httpsUrl(), botUser: await botUser(), storage: core.storage.mode, ephemeral: core.storage.mode === 'local' && !!env.RENDER, stockKey: { configured: db.sealer.configured, weak: db.sealer.weak, ...(await db.stockHealth()) } });
     // seals stock that was added before STOCK_KEY existed (counts only in the answer and the log, never values)
     if (route === 'POST /stock/seal') {

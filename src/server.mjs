@@ -13,6 +13,8 @@ import { createHttp } from './http.mjs';
 import { r2FromEnv } from './s3.mjs';
 import { createStorage } from './storage.mjs';
 import { createAdmin } from './admin.mjs';
+import { readEnvFile, ENV_PROCESS_NAMES, ENV_REQUIRED, envCheck } from './envfile.mjs';
+import { createSetupServer, setupToken } from './setup.mjs';
 
 // Outgoing connections (Telegram, Fish Audio, R2...): Node tries IPv6 and IPv4 addresses one after another ("happy eyeballs") with
 // only 250 ms per attempt, so on a slow cloud network EVERY attempt can time out (ETIMEDOUT) even though IPv4 works. IPv4 first, 2 s each.
@@ -21,24 +23,29 @@ net.setDefaultAutoSelectFamilyAttemptTimeout(2000);
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function loadEnv(file) {
-  const out = {};
-  if (!fs.existsSync(file)) return out;
-  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/.exec(line);
-    if (m && !line.trim().startsWith('#')) out[m[1]] = m[2].replace(/^["']|["']$/g, '');
-  }
-  return out;
-}
+// settings: the .env file (on the VPS the only source: Admin panel -> Server edits it) + the same names from the process environment
+// (platforms like Render set them there; those win)
+const envFile = path.join(root, '.env');
+const env = { ...readEnvFile(envFile), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_PROCESS_NAMES.has(k))) };
+const dataDir = path.join(root, 'data');
+fs.mkdirSync(dataDir, { recursive: true });
 
-const env = { ...loadEnv(path.join(root, '.env')), ...Object.fromEntries(Object.entries(process.env).filter(([k]) => ['BOT_TOKEN', 'PORT', 'PUBLIC_URL', 'ADMIN_IDS', 'DEV_AUTH', 'RENDER', 'RENDER_EXTERNAL_URL', 'WEBHOOK', 'DATABASE_URL', 'NO_BOT', 'ADMIN_LOGIN', 'ADMIN_PASSWORD', 'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'STOCK_KEY', 'CLICK_SERVICE_ID', 'CLICK_MERCHANT_ID', 'CLICK_SECRET_KEY', 'CLICK_MERCHANT_USER_ID', 'CLICK_SPIC', 'CLICK_PACKAGE_CODE', 'CLICK_VAT_PERCENT', 'CLICK_TIN', 'CLICK_PINFL', 'CLICK_RETURN_URL', 'RESELLER_API_KEY', 'RESELLER_API_URL', 'GOOGLE_TRANSLATE_KEY', 'AZURE_TRANSLATOR_KEY', 'AZURE_TRANSLATOR_REGION', 'MYMEMORY_EMAIL', 'FISH_API_KEY', 'FISH_API_KEYS', ...Array.from({ length: 9 }, (_, i) => `FISH_API_KEY_${i + 2}`), 'FISH_MODEL'].includes(k))) };
-if (!/^\d+:[\w-]{30,}$/.test(env.BOT_TOKEN || '')) { console.error('BOT_TOKEN missing/invalid in .env'); process.exit(1); }
+// a new server without its settings: set-up mode - one token-protected page to paste / type them (src/setup.mjs), nothing else
+const missing = ENV_REQUIRED.filter((n) => !env[n] || envCheck(n, env[n]));
+if (missing.length) {
+  const token = setupToken(dataDir);
+  const port = Number(env.PORT || 8787);
+  createSetupServer({ envFile, token, managed: env.SERVICE_MANAGED === '1' }).listen(port, '0.0.0.0', () => {
+    console.log(`[setup] settings missing (${missing.join(', ')}): set-up mode on :${port}`);
+    console.log(`[setup] open: ${(env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, '')}/telegram-plugin/setup?t=${token}`);
+  });
+  await new Promise(() => {});   // the set-up server runs until it restarts the process with the settings saved
+}
+try { fs.rmSync(path.join(dataDir, 'setup-token'), { force: true }); } catch { /* none */ }   // set up: the one-time link is gone
 
 process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
 process.on('uncaughtException', (e) => console.error('[uncaughtException]', e));
 
-const dataDir = path.join(root, 'data');
-fs.mkdirSync(dataDir, { recursive: true });
 const r2 = r2FromEnv(env);
 const conn = await connect(env.DATABASE_URL, { root, schemaFile: path.join(root, 'db', 'schema.sql') });
 const db = await createDb(conn, { stockKey: env.STOCK_KEY });   // STOCK_KEY seals account / link / key stock at rest (AES-256-GCM)
@@ -70,7 +77,7 @@ if (setup && !core.adminIds().length) {
   console.log(`[admin] No admin yet. Send this to your bot to become admin:  /claim ${setup}`);
 }
 
-const admin = createAdmin({ db, core, tg, env, root });
+const admin = createAdmin({ db, core, tg, env, root, envFile });
 const server = createHttp({ db, core, bot, env, root, admin });
 const port = Number(env.PORT || 8787);
 server.listen(port, '0.0.0.0', () => console.log(`[http] listening on :${port}  products: ${core.products().length}`));
