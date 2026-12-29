@@ -1498,7 +1498,31 @@ export function createBot({ db, tg, core, env }) {
       const r = await tgSafe('setChatMenuButton', { menu_button: { type: 'web_app', text: TABLES.uz.menu_btn, web_app: { url: base } } });
       if (r) lastMenuUrl = base;
     }
+    moveMenuButtons(base);
   }
+  // The shop moved to another address (e.g. a new server): every chat whose OWN menu button was set at /start / the language pick still
+  // opens the old one (a chat's button wins over the default). In the background, ~20 chats a second, each in its language; the
+  // setting menu_url remembers the address so it runs once per move (a restart half-way simply runs it again).
+  let menuMove = null;
+  function moveMenuButtons(base) {
+    if (menuMove || !base || db.getSetting('menu_url') === base) return menuMove;
+    menuMove = (async () => {
+      const users = await db.menuTargets(); let ok = 0;
+      for (const u of users) {
+        if (core.httpsUrl() !== base) return;   // moved again meanwhile: the next sync starts over with the newer address
+        const body = { chat_id: u.telegram_id, menu_button: { type: 'web_app', text: tr(u.lang).menu_btn, web_app: { url: base } } };
+        for (let a = 0; a < 3; a++) {
+          try { await tg.call('setChatMenuButton', body); ok++; break; }
+          catch (e) { if (!/too many requests|retry after/i.test(e.message || '')) break; await new Promise((r) => setTimeout(r, 3000 * (a + 1))); }   // blocked / deleted chats: skipped quietly
+        }
+        await new Promise((r) => setTimeout(r, menuPace));
+      }
+      await db.setSetting('menu_url', base);
+      console.log(`[menu] ${ok}/${users.length} chat menu buttons now open ${base}`);
+    })().catch((e) => console.error('[menu]', e.message)).finally(() => { menuMove = null; });
+    return menuMove;
+  }
+  const menuPace = Number(env.MENU_PACE_MS) >= 0 && env.MENU_PACE_MS !== undefined ? Number(env.MENU_PACE_MS) : 50;
 
   async function start({ webhook = false } = {}) {
     me = await tg.call('getMe');
@@ -1540,5 +1564,5 @@ export function createBot({ db, tg, core, env }) {
     return u;
   }
 
-  return { start, init, handle, webhookSecret, profileView, refLink, changeLang, get me() { return me; } };
+  return { start, init, handle, webhookSecret, profileView, refLink, changeLang, moveMenuButtons, get me() { return me; } };
 }

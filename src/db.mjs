@@ -603,6 +603,8 @@ export async function createDb(conn, opts = {}) {
       }
     },
     setBlocked: (id, v) => query('UPDATE users SET is_blocked = $2 WHERE telegram_id = $1', [id, v]),
+    // every reachable chat with its language, the most recently active first (menu buttons pointed at a new address)
+    menuTargets: async () => query('SELECT telegram_id, lang FROM users WHERE NOT is_blocked ORDER BY last_seen DESC NULLS LAST'),
     allUserIds: async () => (await query('SELECT telegram_id FROM users WHERE NOT is_blocked')).map((r) => r.telegram_id),
     // audience: all | buyers (>=1 paid order) | nobuyers | lang_uz|en|ru | inactive_3|7|30 (not seen for N days: last_seen moves on every
     // bot update and every Mini App visit - see touchUser - so these are the people a re-engagement message is for)

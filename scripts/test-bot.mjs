@@ -6,6 +6,7 @@ import { connect } from '../src/pgconn.mjs';
 import { createDb } from '../src/db.mjs';
 import { createCore } from '../src/core.mjs';
 import { createBot } from '../src/bot.mjs';
+import { TABLES } from '../src/i18n.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
@@ -28,7 +29,7 @@ const tg = {
     return { message_id: 1 };
   },
 };
-const env = { BOT_TOKEN: '1:test', ADMIN_IDS: '9001', PUBLIC_URL: 'https://example.test' };
+const env = { BOT_TOKEN: '1:test', ADMIN_IDS: '9001', PUBLIC_URL: 'https://example.test', MENU_PACE_MS: '0' };
 const core = createCore({ db, tg, env, root });
 await core.init();
 const bot = createBot({ db, tg, core, env });
@@ -679,6 +680,25 @@ ok('blocked user ignored');
   const note = (await db.balanceHistory(6100, 10)).find((h) => h.delta === 120000);
   assert.equal(note.note, 'Click orqali', 'the "karta" keyword is not part of the note');
   ok('admin credits count as income only when marked "karta"');
+}
+
+// ---------- the shop moved to a new address: every chat's own menu button is pointed at it, once per address ----------
+{
+  await db.setSetting('menu_url', 'https://old.onrender.example');
+  const blocked = (await conn.query('SELECT telegram_id FROM users WHERE is_blocked')).map((r) => Number(r.telegram_id));
+  const en = (await conn.query(`SELECT telegram_id FROM users WHERE lang = 'en' AND NOT is_blocked LIMIT 1`))[0];
+  log.length = 0;
+  await bot.moveMenuButtons('https://example.test');
+  const set = log.filter((l) => l.method === 'setChatMenuButton' && l.params.chat_id);
+  const users = await db.menuTargets();
+  assert.equal(set.length, users.length, 'every reachable chat'); assert.ok(set.length >= 5);
+  assert.ok(set.every((l) => l.params.menu_button.type === 'web_app' && l.params.menu_button.web_app.url === 'https://example.test'), 'the new address');
+  assert.ok(!set.some((l) => blocked.includes(Number(l.params.chat_id))), 'blocked customers skipped');
+  if (en) assert.equal(set.find((l) => Number(l.params.chat_id) === Number(en.telegram_id)).params.menu_button.text, TABLES.en.menu_btn, 'in the customer\'s language');
+  assert.equal(db.getSetting('menu_url'), 'https://example.test');
+  log.length = 0; await bot.moveMenuButtons('https://example.test');
+  assert.equal(log.filter((l) => l.method === 'setChatMenuButton').length, 0, 'once per address');
+  ok('the shop moved: every chat\'s own menu button opens the new address (its language, blocked skipped), once per address');
 }
 
 // every HTML message must have balanced Telegram-supported tags, and captions must fit 1024 chars
