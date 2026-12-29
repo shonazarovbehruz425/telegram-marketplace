@@ -16,6 +16,7 @@ import { createAdmin } from '../src/admin.mjs';
 import { createStorage } from '../src/storage.mjs';
 import { CUE_RE, tagCatalog } from '../src/tts-tags.mjs';
 import { charCount, cleanText } from '../src/tts.mjs';
+import { voiceAlias as AL } from '../src/mcp.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const conn = await connect('pglite::memory:', { root, schemaFile: path.join(root, 'db', 'schema.sql') });
@@ -99,23 +100,49 @@ assert.equal(st.body.tts.on, true, '/api/state tts.on follows the settings');
 r = await U(U1, '/api/tts');
 assert.equal(r.status, 200);
 assert.equal(r.body.on, true);
-assert.deepEqual(r.body.voices.map((v) => v.id), ['v-uz', 'v-ru']);
+assert.deepEqual(r.body.voices.map((v) => v.id), [AL('v-uz'), AL('v-ru')], 'voices go out under an alias, never the provider id');
 assert.deepEqual(Object.keys(r.body.voices[0]).sort(), ['cover', 'default', 'id', 'lang', 'name', 'sample']);
-assert.equal(r.body.voices[0].sample, 'https://cdn.example.test/aziz.mp3'); assert.equal(r.body.voices[1].sample, '', 'only https sample links reach the page');
+assert.match(r.body.voices[0].sample, new RegExp(`^/tts-vs/${AL('v-uz')}\\?v=[0-9a-f]{8}$`), 'a sample through this server'); assert.equal(r.body.voices[1].sample, '', 'only https sample links');
 assert.equal(r.body.voices[1].default, true);
-assert.equal(r.body.voices[0].cover, 'https://cdn.example.test/aziz.jpg', 'a Fish / CDN https picture is passed as it is');
-// a logo uploaded in the admin panel is served by this server: handed out as a same-origin path, whatever host PUBLIC_URL had when it was stored
+assert.match(r.body.voices[0].cover, new RegExp(`^/tts-vc/${AL('v-uz')}\\?v=[0-9a-f]{8}$`), 'a logo through this server');
+{ const raw = JSON.stringify(r.body); assert.ok(!raw.includes('cdn.example.test') && !raw.includes('"v-uz"') && !raw.includes('"v-ru"'), 'no provider address / id anywhere in the answer'); }
+// own stored logos / samples keep working through the alias route too; plain http links are dropped
 {
   const keep = db.getSetting('tts_voices');
-  const covers = ['https://old-name.onrender.com/tts-cover/v-uz-logo1.webp?v=1798442551794', 'http://localhost:9/tts-cover/v-uz-logo1.png', 'http://evil.example.test/x.png', 'https://a.test/tts-cover/../../etc.png', 'https://a.test/tts-cover/v-uz-logo1.webp?v=1"onerror=x'];
+  const covers = ['https://old-name.onrender.com/tts-cover/v-uz-logo1.webp?v=1798442551794', 'http://localhost:9/tts-cover/v-uz-logo1.png', 'http://evil.example.test/x.png', 'https://a.test/x.png'];
   await db.setSetting('tts_voices', JSON.stringify(covers.map((cover, i) => ({ id: `v-c${i}xxxxx`, name: 'C' + i, lang: 'uz', cover }))));
   const got = (await U(U1, '/api/tts')).body.voices.map((v) => v.cover);
-  assert.deepEqual(got, ['/tts-cover/v-uz-logo1.webp?v=1798442551794', '/tts-cover/v-uz-logo1.png', '', covers[3], covers[4]], 'own logos -> path; plain http dropped; anything not exactly an own logo stays a foreign https link (escaped by the page)');
+  assert.ok(/^\/tts-vc\/v_/.test(got[0]) && /^\/tts-vc\/v_/.test(got[1]) && got[2] === '' && /^\/tts-vc\/v_/.test(got[3]), JSON.stringify(got));
   await db.setSetting('tts_voices', keep);
 }
+// the alias routes: the provider's sample / logo fetched by THIS server once (cached), byte ranges for iOS; nothing else is proxied
+{
+  const realFetch = globalThis.fetch; let ext = 0;
+  const SAMPLE = Buffer.alloc(5000, 9), LOGO = Buffer.from('fake-jpeg-bytes');
+  globalThis.fetch = async (u, o) => {
+    const s = String(u);
+    if (s === 'https://cdn.example.test/aziz.mp3') { ext++; return new Response(SAMPLE, { status: 200, headers: { 'content-type': 'audio/mpeg' } }); }
+    if (s === 'https://cdn.example.test/aziz.jpg') { ext++; return new Response(LOGO, { status: 200, headers: { 'content-type': 'image/jpeg' } }); }
+    return realFetch(u, o);
+  };
+  try {
+    const sp = new URL(url + r.body.voices[0].sample);
+    let a = await raw(sp.pathname + sp.search);
+    assert.equal(a.status, 200); assert.equal(a.headers.get('content-type'), 'audio/mpeg'); assert.ok(Buffer.from(await a.arrayBuffer()).equals(SAMPLE));
+    a = await raw(sp.pathname, { range: 'bytes=0-99' }); assert.equal(a.status, 206); assert.equal(a.headers.get('content-range'), 'bytes 0-99/5000'); await a.arrayBuffer();
+    assert.equal(ext, 1, 'fetched once, then served from memory');
+    const cp = new URL(url + r.body.voices[0].cover);
+    a = await raw(cp.pathname + cp.search); assert.equal(a.status, 200); assert.equal(a.headers.get('content-type'), 'image/jpeg'); assert.ok(Buffer.from(await a.arrayBuffer()).equals(LOGO));
+    assert.equal((await raw(`/tts-vs/${AL('v-ru')}`)).status, 404, 'a javascript: "sample" is never fetched');
+    assert.equal((await raw('/tts-vs/v_0123456789')).status, 404, 'unknown alias');
+    assert.equal((await raw('/tts-vs/../../.env')).status, 404);
+    assert.equal(ext, 2);
+  } finally { globalThis.fetch = realFetch; }
+}
 const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+assert.ok(!/fish/i.test(appJs) && !/fish/i.test(fs.readFileSync(path.join(root, 'public', 'style.css'), 'utf8')) && !/fish/i.test(fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8')) && !/fish/i.test(fs.readFileSync(path.join(root, 'public', 'i18n.js'), 'utf8')), 'the page source never names the voice provider');
 assert.match(appJs, /<img src="\$\{esc\(v\.cover\)\}" alt="" decoding="async"/, 'voice logos load eagerly (a lazy image inside a hidden tab may never start)');
-assert.equal(r.body.voice, 'v-ru', 'no preference yet -> the default voice'); assert.equal(r.body.speed, 1);
+assert.equal(r.body.voice, AL('v-ru'), 'no preference yet -> the default voice'); assert.equal(r.body.speed, 1);
 assert.equal(r.body.vlang, 'ru', 'no English voice: the shown language is the default voice\'s');
 assert.deepEqual(r.body.vlangs, [{ code: 'uz', count: 1 }, { code: 'ru', count: 1 }], 'only languages that have voices, in order en, uz, ru, other');
 assert.deepEqual(r.body.speeds, [0.75, 0.9, 1, 1.15, 1.3, 1.5]);
@@ -145,12 +172,12 @@ r = await U(U1, '/api/tts/prefs', { speed: 'fast' }); assert.equal(r.status, 400
 r = await U(U1, '/api/tts/prefs', {}); assert.equal(r.status, 400);
 r = await U(U1, '/api/tts/prefs', { format: 'ogg' }); assert.equal(r.status, 400); assert.equal(r.body.code, 'format');
 r = await U(U1, '/api/tts/prefs', { format: 'WAV' }); assert.equal(r.status, 400, 'format is exact: lower-case only');
-r = await U(U1, '/api/tts/prefs', { voice: 'v-uz', format: 'ogg' }); assert.equal(r.status, 400, 'a bad format refuses the whole update');
-assert.equal((await U(U1, '/api/tts')).body.voice, 'v-ru', 'nothing saved from a refused update');
-r = await U(U1, '/api/tts/prefs', { voice: 'v-uz', speed: 1.15 }); assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, voice: 'v-uz', speed: 1.15, format: 'mp3' });
-r = await U(U1, '/api/tts/prefs', { speed: 0.9 }); assert.equal(r.body.voice, 'v-uz', 'voice kept when only the speed changes'); assert.equal(r.body.speed, 0.9);
-r = await U(U1, '/api/tts/prefs', { format: 'wav' }); assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, voice: 'v-uz', speed: 0.9, format: 'wav' });
-r = await U(U1, '/api/tts'); assert.equal(r.body.voice, 'v-uz'); assert.equal(r.body.speed, 0.9); assert.equal(r.body.format, 'wav', 'format persisted');
+r = await U(U1, '/api/tts/prefs', { voice: AL('v-uz'), format: 'ogg' }); assert.equal(r.status, 400, 'a bad format refuses the whole update');
+assert.equal((await U(U1, '/api/tts')).body.voice, AL('v-ru'), 'nothing saved from a refused update');
+r = await U(U1, '/api/tts/prefs', { voice: AL('v-uz'), speed: 1.15 }); assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, voice: AL('v-uz'), speed: 1.15, format: 'mp3' });
+r = await U(U1, '/api/tts/prefs', { speed: 0.9 }); assert.equal(r.body.voice, AL('v-uz'), 'voice kept when only the speed changes'); assert.equal(r.body.speed, 0.9);
+r = await U(U1, '/api/tts/prefs', { format: 'wav' }); assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, voice: AL('v-uz'), speed: 0.9, format: 'wav' });
+r = await U(U1, '/api/tts'); assert.equal(r.body.voice, AL('v-uz')); assert.equal(r.body.speed, 0.9); assert.equal(r.body.format, 'wav', 'format persisted');
 assert.equal((await db.getTtsPrefs(U1)).tts_format, 'wav');
 r = await U(U1, '/api/tts/prefs', { format: 'mp3' }); assert.equal(r.body.format, 'mp3'); assert.equal(r.body.speed, 0.9, 'speed kept when only the format changes');
 ok('GET /api/tts: cue catalog (uz) with the quick chips; the Mini App cue regex + character count match the server');
@@ -187,7 +214,7 @@ assert.equal(r.body.history[0].format, 'mp3'); assert.match(r.body.history[0].ur
 ok('POST /api/tts: free characters first, Fish Audio called with voice + speed + mp3 @192, MP3 file sent via sendAudio (title/performer/duration), file_id kept, history with format');
 
 // explicit voice / speed in the request win; an unknown voice is refused
-r = await U(U1, '/api/tts', { text: 'abc', voice: 'v-ru', speed: 1.5 });
+r = await U(U1, '/api/tts', { text: 'abc', voice: AL('v-ru'), speed: 1.5 });
 assert.equal(r.status, 200); assert.equal(r.body.job.voice, 'Olga <b>'); assert.equal(fish.calls.at(-1).prosody.speed, 1.5);
 r = await U(U1, '/api/tts', { text: 'abc', voice: 'ghost' });
 assert.equal(r.status, 400); assert.equal(r.body.code, 'no_voice');
@@ -245,7 +272,7 @@ const U3 = 7103;
 await db.touchUser({ id: U3, first_name: 'T' + U3, username: 'u' + U3, language_code: 'uz' });
 await db.creditBalance(U3, 1000, 'admin', 'test');   // past the 20 free characters
 mark = calls.length; const fishW = fish.calls.length;
-r = await U(U3, '/api/tts', { text: 'Salom do‘stlar, bugun', voice: 'v-uz', format: 'wav' });
+r = await U(U3, '/api/tts', { text: 'Salom do‘stlar, bugun', voice: AL('v-uz'), format: 'wav' });
 assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.sent, true);
 assert.equal(fish.calls.length, fishW + 1); assert.equal(fish.calls.at(-1).format, 'wav', 'Fish Audio asked for WAV');
 assert.equal(fish.calls.at(-1).mp3_bitrate, undefined, 'no mp3_bitrate for WAV');
@@ -349,36 +376,36 @@ ok('history per customer, newest first; POST /api/tts rate-limited');
   r = await U(U5, '/api/tts');
   assert.equal(r.body.vlang, 'en', 'no saved choice -> English (the owner\'s default), even though the "Asosiy" voice is Uzbek');
   assert.deepEqual(r.body.vlangs, [{ code: 'en', count: 2 }, { code: 'uz', count: 2 }, { code: 'ru', count: 1 }, { code: 'other', count: 1 }]);
-  assert.equal(r.body.voice, 'v-en-1', '...and an English voice (its first one: none of them is "Asosiy")');
+  assert.equal(r.body.voice, AL('v-en-1'), '...and an English voice (its first one: none of them is "Asosiy")');
   assert.ok(!('all' in Object.fromEntries(r.body.vlangs.map((x) => [x.code, 1]))), 'no "all" language');
   // switching: the voice follows to the language's "Asosiy" voice, else its first one
   r = await U(U5, '/api/tts/prefs', { vlang: 'uz' });
-  assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, vlang: 'uz', voice: 'v-uz-1', speed: 1, format: 'mp3' });
-  r = await U(U5, '/api/tts'); assert.equal(r.body.vlang, 'uz', 'persisted'); assert.equal(r.body.voice, 'v-uz-1');
+  assert.equal(r.status, 200); assert.deepEqual(r.body, { ok: true, vlang: 'uz', voice: AL('v-uz-1'), speed: 1, format: 'mp3' });
+  r = await U(U5, '/api/tts'); assert.equal(r.body.vlang, 'uz', 'persisted'); assert.equal(r.body.voice, AL('v-uz-1'));
   assert.deepEqual([(await db.getTtsPrefs(U5)).tts_vlang, (await db.getTtsPrefs(U5)).tts_voice], ['uz', 'v-uz-1']);
   // a voice of the shown language picked, then the same language again -> the voice stays
-  r = await U(U5, '/api/tts/prefs', { voice: 'v-uz-2', speed: 1.15 }); assert.equal(r.body.voice, 'v-uz-2');
-  r = await U(U5, '/api/tts/prefs', { vlang: 'uz' }); assert.deepEqual(r.body, { ok: true, vlang: 'uz', voice: 'v-uz-2', speed: 1.15, format: 'mp3' }, 'already in the language: kept (speed kept too)');
-  r = await U(U5, '/api/tts/prefs', { vlang: 'ru' }); assert.equal(r.body.voice, 'v-ru-1');
-  r = await U(U5, '/api/tts/prefs', { vlang: 'other' }); assert.deepEqual([r.body.vlang, r.body.voice], ['other', 'v-xx-1'], '"Boshqa" = voices without a language');
-  r = await U(U5, '/api/tts/prefs', { vlang: 'en' }); assert.deepEqual([r.body.vlang, r.body.voice], ['en', 'v-en-1']);
+  r = await U(U5, '/api/tts/prefs', { voice: AL('v-uz-2'), speed: 1.15 }); assert.equal(r.body.voice, AL('v-uz-2'), 'the alias is understood');
+  r = await U(U5, '/api/tts/prefs', { vlang: 'uz' }); assert.deepEqual(r.body, { ok: true, vlang: 'uz', voice: AL('v-uz-2'), speed: 1.15, format: 'mp3' }, 'already in the language: kept (speed kept too)');
+  r = await U(U5, '/api/tts/prefs', { vlang: 'ru' }); assert.equal(r.body.voice, AL('v-ru-1'));
+  r = await U(U5, '/api/tts/prefs', { vlang: 'other' }); assert.deepEqual([r.body.vlang, r.body.voice], ['other', AL('v-xx-1')], '"Boshqa" = voices without a language');
+  r = await U(U5, '/api/tts/prefs', { vlang: 'en' }); assert.deepEqual([r.body.vlang, r.body.voice], ['en', AL('v-en-1')]);
   // unknown languages refused, nothing changes
   for (const bad of ['all', 'de', '', 'EN', 'en ', 5, { x: 1 }]) {
     r = await U(U5, '/api/tts/prefs', { vlang: bad }); assert.equal(r.status, 400, `vlang ${JSON.stringify(bad)} -> 400`); assert.equal(r.body.code, 'vlang');
   }
-  r = await U(U5, '/api/tts'); assert.deepEqual([r.body.vlang, r.body.voice], ['en', 'v-en-1'], 'nothing saved by refused switches');
+  r = await U(U5, '/api/tts'); assert.deepEqual([r.body.vlang, r.body.voice], ['en', AL('v-en-1')], 'nothing saved by refused switches');
   // one customer's language is not another's
   assert.equal((await U(U6, '/api/tts')).body.vlang, 'en');
   await U(U6, '/api/tts/prefs', { vlang: 'ru' });
   assert.deepEqual([(await U(U5, '/api/tts')).body.vlang, (await U(U6, '/api/tts')).body.vlang], ['en', 'ru']);
   // the admin removes the Russian voices: that customer falls back to English (its voice too); a language with no voices cannot be chosen
   await db.setSetting('tts_voices', JSON.stringify([{ id: 'v-uz-1', name: 'Aziz', lang: 'uz', default: true }, { id: 'v-en-1', name: 'Anna', lang: 'en' }]));
-  r = await U(U6, '/api/tts'); assert.deepEqual([r.body.vlang, r.body.voice], ['en', 'v-en-1']);
+  r = await U(U6, '/api/tts'); assert.deepEqual([r.body.vlang, r.body.voice], ['en', AL('v-en-1')]);
   assert.deepEqual(r.body.vlangs, [{ code: 'en', count: 1 }, { code: 'uz', count: 1 }]);
   assert.equal((await U(U6, '/api/tts/prefs', { vlang: 'ru' })).status, 400);
   // one language only: one entry (the Mini App shows no chips)
   await db.setSetting('tts_voices', JSON.stringify([{ id: 'v-uz-1', name: 'Aziz', lang: 'uz', default: true }]));
-  r = await U(U6, '/api/tts'); assert.deepEqual([r.body.vlang, r.body.vlangs, r.body.voice], ['uz', [{ code: 'uz', count: 1 }], 'v-uz-1']);
+  r = await U(U6, '/api/tts'); assert.deepEqual([r.body.vlang, r.body.vlangs, r.body.voice], ['uz', [{ code: 'uz', count: 1 }], AL('v-uz-1')]);
   // the Mini App: the language comes from the server, no "all" chip, no device-only choice; a tap POSTs it and applies the returned voice
   const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
   const i18n = fs.readFileSync(path.join(root, 'public', 'i18n.js'), 'utf8');

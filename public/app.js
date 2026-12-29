@@ -726,7 +726,7 @@ function faqHtml() {
   <p class="build-tag">${_t('version')} ${esc(document.querySelector('meta[name=build]')?.content || '')} · autoplay: ${esc(apInfo.state)}${apInfo.err ? ` (${esc(apInfo.err)})` : ''}</p></section>`;
 }
 
-// ---------- text to voice ("Ovoz" tab; Fish Audio on the server) ----------
+// ---------- text to voice ("Ovoz" tab; generated on the server) ----------
 // The composer prices the text on the device from the quote (db.ttsReserve charges atomically, so the server stays the authority).
 // ONE <audio> plays everything on the page (the result, history rows, voice samples): two voices never talk at once, and every
 // element with data-ap="<key>" mirrors that player (playing / waiting / --p progress) - re-rendered HTML picks the state up again.
@@ -949,7 +949,7 @@ function ttsInput(ta) {
   clearTimeout(ttsDraftT); ttsDraftT = setTimeout(() => { try { sessionStorage.setItem('ttsDraft', T.text.slice(0, 20000)); } catch {} }, 400);   // a draft survives closing the app by mistake
 }
 // ---------- [emotion] cues: a one-line chip strip over the textarea + a picker sheet (no layout space taken) ----------
-// Fish reads "[happy]", "[whispering]", "[laughing]", "[break]"... placed where they should be heard; the catalog (emoji + name in the
+// The voice reads "[happy]", "[whispering]", "[laughing]", "[break]"... placed where they should be heard; the catalog (emoji + name in the
 // customer's language) comes with GET /api/tts (src/tts-tags.mjs). The strip offers the few that sound most different; the rest live in the sheet.
 const CUE_QUICK = ['happy', 'excited', 'sad', 'whispering', 'laughing', 'sighing', 'break', 'angry'];
 const cueAll = () => (T.tags || []).flatMap((g) => g.tags || []);
@@ -1101,8 +1101,8 @@ function ttsPaintSide(fresh = false) {
   if (fresh) { const r = $('#ttsRes'); if (r) { restart(r, 'tts-pop'); if (matchMedia('(max-width:899px)').matches) setTimeout(() => r.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' }), 80); } }
   apSync();
 }
-// while Fish works: the stage (queue / generating / sending) from the server, polled every 2 s, and the seconds since the tap
-// counted here (one Fish request: there is no real percent, so none is shown)
+// while the voice is made: the stage (queue / generating / sending) from the server, polled every 2 s, and the seconds since the tap
+// counted here (there is no real percent, so none is shown)
 let ttsProgT = 0, ttsSecT = 0, ttsStage = null, ttsT0 = 0;
 function ttsProgPaint() {
   const t = $('#ttsGoT'), pe = $('#ttsGoP'); if (!t) return;

@@ -41,6 +41,7 @@ const NO_CHARS = {
 const RELAY = '\n\n(Tell the user this message as it is, in their language.)';
 // a voice's public id: short, stable, unrelated to the provider's id
 const aliasOf = (id) => `v_${crypto.createHash('sha256').update(`ytp-voice:${id}`).digest('base64url').slice(0, 10)}`;
+export const voiceAlias = aliasOf;   // the same public voice id in the Mini App / website (src/http.mjs): the provider's id never leaves
 
 const TOOLS = [
   {

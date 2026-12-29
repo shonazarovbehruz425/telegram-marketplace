@@ -383,6 +383,11 @@ const V1 = 'abcdef0123456789abcdef0123456789', V2 = 'fedcba9876543210fedcba98765
   const mp3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(600, 1)]);
   assert.equal((await put(V2, mp3)).status, 200);
   const s2 = JSON.parse(db.getSetting('tts_samples'))[V2]; assert.equal(s2.ext, 'mp3');
+  // the Mini App plays the same stored file under the voice's alias (the provider's voice id is not in the address)
+  { const { voiceAlias } = await import('../src/mcp.mjs');
+    const own = Buffer.from(await (await fetch(url + `/tts-sample/${V2}.mp3`)).arrayBuffer());
+    const viaAlias = await fetch(url + `/tts-vs/${voiceAlias(V2)}`); assert.equal(viaAlias.status, 200);
+    assert.ok(Buffer.from(await viaAlias.arrayBuffer()).equals(own), 'alias route = the stored sample'); }
   r = await A('/tts/voices', { voices: [{ id: V1, name: 'Uz yangi 1', lang: 'uz', default: true, sample: v1.sample }] });
   assert.equal(r.status, 200); assert.equal(JSON.parse(db.getSetting('tts_samples'))[V2], undefined, 'removed voice -> sample dropped');
   assert.equal((await fetch(url + `/tts-sample/${V2}.mp3`)).status, 404);

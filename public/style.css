@@ -811,7 +811,7 @@ html.tg-fs .vp.pfs .vp-x{top:calc(12px + var(--tg-safe-area-inset-top,0px) + var
 @media (min-width:900px){.watch .pwrap.float .player{right:calc(max(0px,(100vw - 960px) / 2) + 14px);--mini-w:260px}.watch .pwrap.float.vert .player{--mini-w:140px}}
 
 /* =====================================================================
-   "Ovoz" tab: text -> voice (Fish Audio). The dock grows to 4 columns only while the feature is on.
+   "Ovoz" tab: text -> voice. The dock grows to 4 columns only while the feature is on.
    ===================================================================== */
 .dock{grid-template-columns:repeat(var(--n,3),minmax(0,1fr))}
 .dock-ind{width:calc((100% - 12px - (var(--n,3) - 1) * 4px) / var(--n,3))}
@@ -1094,7 +1094,7 @@ html.lite .tvl.on,html.lite .tv-row.tv-swap .tv{animation:none}
 .cue-g .emo{width:34px;height:34px;filter:drop-shadow(0 4px 5px rgba(0,0,0,.32));transition:transform .22s cubic-bezier(.22,1,.36,1)}
 @media (hover:hover){.cue-g:hover .emo{transform:scale(1.14) rotate(-4deg)}.cue-c:hover .emo{transform:scale(1.12) rotate(-4deg)}}
 .cue-tabs button .emo{width:22px;height:22px;filter:drop-shadow(0 1.5px 2px rgba(0,0,0,.25))}
-/* real generation progress (server-side from Fish's stream): a filling bar + the percent; the sliding bar stays only while unknown */
+/* real generation progress (server-side): a filling bar + the percent; the sliding bar stays only while unknown */
 .tts-go .tg-bar{position:absolute;left:0;bottom:0;height:4px;width:var(--p,0%);background:var(--yellow);transition:width .6s cubic-bezier(.2,.8,.3,1);display:none}
 .tts-go.busy.prog .tg-bar{display:block}
 .tts-go.busy.prog::after{display:none}

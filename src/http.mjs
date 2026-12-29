@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { tr, isLang } from './i18n.mjs';
 import { esc, fmt } from './util.mjs';
 import { tagCatalog } from './tts-tags.mjs';
-import { createMcp, id3Tag, tagTitle, MCP_NAME, newMcpKey, mcpKeyHash } from './mcp.mjs';
+import { createMcp, id3Tag, tagTitle, MCP_NAME, newMcpKey, mcpKeyHash, voiceAlias } from './mcp.mjs';
 import { WS_COOKIE, WS_DAYS } from './weblogin.mjs';
 
 // what the Mini App may report (anything else is ignored)
@@ -128,6 +128,59 @@ export function createHttp({ db, core, bot, env, root, admin }) {
   setInterval(() => { const now = Date.now(); for (const [k, b] of buckets) if (now - b.t > 120000) buckets.delete(k); }, 60000).unref();
   const mcp = createMcp({ db, core, limited });
   const mcpBase = () => { const b = core.httpsUrl(); return b ? `${b}/mcp` : ''; };
+  // ---- white label for the Mini App / website: voices go out under a short alias (v_...), their samples / logos through THIS server
+  // (/tts-vs/<alias>, /tts-vc/<alias>), so nothing in the browser (ids, addresses, files) names the voice provider ----
+  const aliasMap = () => { const m = new Map(); for (const v of core.tts.voices()) m.set(voiceAlias(v.id), v); return m; };
+  // an alias (or, from an app opened before this change, the real id) -> the voice id, else null
+  const voiceFrom = (x) => { if (x === null || x === undefined || x === '') return null; const s = String(x); const v = aliasMap().get(s) || core.tts.voices().find((y) => y.id === s); return v ? v.id : undefined; };
+  const assetVer = (u) => crypto.createHash('sha1').update(String(u || '')).digest('hex').slice(0, 8);
+  const servable = (u) => /^https:\/\//i.test(u || '') || /^https?:\/\/[^/]+\/tts-(?:sample|cover)\/[A-Za-z0-9_-]{8,64}\.\w{3,4}(\?v=\d{1,16})?$/i.test(u || '');   // https, or our own stored file
+  const sampleLink = (v) => (servable(v.sample) ? `/tts-vs/${voiceAlias(v.id)}?v=${assetVer(v.sample)}` : '');
+  const coverLink = (v) => (servable(v.cover) ? `/tts-vc/${voiceAlias(v.id)}?v=${assetVer(v.cover)}` : '');
+  // fetched once from wherever the admin's link points (bounded, 24 h), then served from memory with byte ranges
+  const extMem = new Map(); let extBytes = 0; const extLoad = new Map();
+  const EXT_MAX_ONE = 12 * 1048576, EXT_MAX = 64 * 1048576, EXT_TTL = 24 * 3600e3;
+  async function extAsset(u) {
+    const hit = extMem.get(u);
+    if (hit && Date.now() - hit.at < EXT_TTL) { extMem.delete(u); extMem.set(u, hit); return hit; }
+    if (extLoad.has(u)) return extLoad.get(u);
+    const p = (async () => {
+      const r = await fetch(u, { signal: AbortSignal.timeout(15000), redirect: 'follow' }).catch(() => null);
+      if (!r?.ok) return null;
+      const len = Number(r.headers.get('content-length') || 0); if (len > EXT_MAX_ONE) return null;
+      const buf = Buffer.from(await r.arrayBuffer()); if (!buf.length || buf.length > EXT_MAX_ONE) return null;
+      const type = String(r.headers.get('content-type') || '').split(';')[0].trim();
+      const e = { buf, type: /^(audio|image)\//.test(type) ? type : (/\.(png)(\?|$)/i.test(u) ? 'image/png' : /\.(jpe?g)(\?|$)/i.test(u) ? 'image/jpeg' : /\.(webp)(\?|$)/i.test(u) ? 'image/webp' : 'audio/mpeg'), at: Date.now() };
+      if (hit) { extBytes -= hit.buf.length; extMem.delete(u); }
+      extMem.set(u, e); extBytes += buf.length;
+      while (extBytes > EXT_MAX && extMem.size > 1) { const [k, v] = extMem.entries().next().value; extMem.delete(k); extBytes -= v.buf.length; }
+      return e;
+    })().finally(() => extLoad.delete(u));
+    extLoad.set(u, p);
+    return p;
+  }
+  function sendBytes(req, res, buf, type, cache = 'public, max-age=86400') {
+    const size = buf.length; let start = 0, end = size - 1, status = 200;
+    const h = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': cache, 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' };
+    const rg = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (rg && (rg[1] || rg[2])) {   // iOS / Safari will not play audio without byte ranges
+      if (rg[1]) { start = Number(rg[1]); end = rg[2] ? Math.min(Number(rg[2]), size - 1) : size - 1; } else start = Math.max(0, size - Number(rg[2]));
+      if (start > end || start >= size) return res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end();
+      status = 206; h['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    }
+    h['Content-Length'] = end - start + 1;
+    res.writeHead(status, h);
+    return res.end(req.method === 'HEAD' ? undefined : buf.subarray(start, end + 1));
+  }
+  // one voice's own stored sample / logo (admin panel) by the voice id -> bytes, else null
+  async function storedAsset(kind, id) {
+    let all = {}; try { all = JSON.parse(db.getSetting(kind === 'cover' ? 'tts_covers' : 'tts_samples') || '{}') || {}; } catch { /* none */ }
+    const meta = all[id]; if (!meta) return null;
+    let buf = sampleMem.get(meta.key);
+    if (!buf) { buf = await core.storage.getBuffer(meta.key).catch(() => null); if (!buf) return null; if (buf.length <= 3 * 1048576) sampleMem.set(meta.key, buf); }
+    return { buf, type: { mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav', jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[meta.ext] || 'application/octet-stream' };
+  }
+
   async function mcpState(uid) {
     const k = await db.mcpKeyInfo(uid);
     return { on: !!mcpBase() && core.tts.enabled(), has: !!k, uses: k?.uses || 0, created: Number(k?.created) || 0, used: Number(k?.used) || 0, base: mcpBase() };
@@ -317,14 +370,13 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       const tts = core.tts; const c = tts.config();
       // a logo uploaded in the admin panel is served by this very server: hand it out as a same-origin path, so a PUBLIC_URL that differs from
       // the address the Mini App was opened on (old Render URL, custom domain, http vs https) cannot break the picture
-      const coverOf = (u) => { const s = String(u || ''); const own = /^https?:\/\/[^/]+(\/tts-cover\/[A-Za-z0-9_-]{8,64}\.(?:jpg|png|webp)(?:\?v=\d{1,16})?)$/i.exec(s); return own ? own[1] : /^https:\/\//i.test(s) ? s : ''; };
       const [pf, quote, balance, hist] = await Promise.all([tts.prefs(user.id), ttsQuote(user.id), balanceOf(user.id), db.ttsHistory(user.id, 12)]);
       return jsonZ(req, res, 200, {
         on: tts.enabled(),
-        voices: c.voices.map((v) => ({ id: v.id, name: v.name || '', lang: v.lang || '', sample: /^https:\/\//i.test(v.sample || '') ? v.sample : '', cover: coverOf(v.cover), default: !!v.default })),
+        voices: c.voices.map((v) => ({ id: voiceAlias(v.id), name: v.name || '', lang: v.lang || '', sample: sampleLink(v), cover: coverLink(v), default: !!v.default })),
         tags: tagCatalog(row.lang || 'uz'),   // [emotion] cues for the composer, in the customer's language
         vlang: pf.vlang, vlangs: tts.voiceLangs(),   // voices of one language at a time (no "all"), default English
-        voice: pf.voice?.id || null, speed: c.speedOk ? pf.speed : 1, speeds: c.speedOk ? tts.SPEEDS : [], speedOk: c.speedOk, format: pf.format, formats: tts.FORMATS, quote, balance,
+        voice: pf.voice ? voiceAlias(pf.voice.id) : null, speed: c.speedOk ? pf.speed : 1, speeds: c.speedOk ? tts.SPEEDS : [], speedOk: c.speedOk, format: pf.format, formats: tts.FORMATS, quote, balance,
         history: hist.map((j) => ttsItem(j, user.id)),
       });
     }
@@ -346,7 +398,9 @@ export function createHttp({ db, core, bot, env, root, admin }) {
     if (url.pathname === '/api/tts') {
       // a generation costs a Fish Audio call: a few per minute is plenty for a person (the per-customer lock in tts.generate stops double taps)
       if (limited(`tts${user.id}`, 12, 60000)) return json(res, 429, { error: t.e_many });
-      const r = await core.tts.generate(user.id, { text: typeof body.text === 'string' ? body.text : '', voiceId: typeof body.voice === 'string' && body.voice ? body.voice : null, speed: body.speed ?? null, format: core.tts.FORMATS.includes(body.format) ? body.format : null, source: 'app',
+      const vid = voiceFrom(body.voice);
+      if (vid === undefined) return json(res, 400, { error: t.e_tts_voice, code: 'no_voice' });
+      const r = await core.tts.generate(user.id, { text: typeof body.text === 'string' ? body.text : '', voiceId: vid, speed: body.speed ?? null, format: core.tts.FORMATS.includes(body.format) ? body.format : null, source: 'app',
         maxCost: Number.isFinite(Number(body.cost)) && body.cost !== null && body.cost !== '' ? Math.max(0, Number(body.cost)) : null });   // the price the app showed
       if (!r.ok) {
         return json(res, TTS_STATUS[r.error] || 502, { error: core.tts.errorText(t, r), code: r.error, ...(r.balance !== undefined ? { balance: r.balance } : {}),
@@ -366,14 +420,15 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       });
     }
     if (url.pathname === '/api/tts/prefs') {
-      const voice = body.voice === undefined || body.voice === null ? null : String(body.voice);
+      const voice = voiceFrom(body.voice);   // the alias the app knows -> the voice id (undefined = unknown)
+      if (voice === undefined) return json(res, 400, { error: t.e_tts_voice, code: 'no_voice' });
       const speed = body.speed === undefined || body.speed === null ? null : Number(body.speed);
       const format = body.format === undefined || body.format === null ? null : String(body.format);
       if (format !== null && !core.tts.FORMATS.includes(format)) return json(res, 400, { error: 'format', code: 'format' });
       if (body.vlang !== undefined && body.vlang !== null) {   // the voice language: the voice follows when it is not in it
         const pf = await core.tts.setVLang(user.id, String(body.vlang));
         if (!pf) return json(res, 400, { error: 'vlang', code: 'vlang' });
-        return json(res, 200, { ok: true, vlang: pf.vlang, voice: pf.voice?.id || null, speed: pf.speed, format: pf.format });
+        return json(res, 200, { ok: true, vlang: pf.vlang, voice: pf.voice ? voiceAlias(pf.voice.id) : null, speed: pf.speed, format: pf.format });
       }
       if (voice !== null && !core.tts.voices().some((v) => v.id === voice)) return json(res, 400, { error: t.e_tts_voice, code: 'no_voice' });
       if (speed !== null && !core.tts.SPEEDS.includes(speed)) return json(res, 400, { error: 'speed', code: 'speed' });
@@ -382,7 +437,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
       const vlang = voice !== null ? core.tts.vLangOf(core.tts.voices().find((v) => v.id === voice)) : null;
       await db.setTtsPrefs(user.id, { voice, speed, format, vlang });
       const pf = await core.tts.prefs(user.id);
-      return json(res, 200, { ok: true, voice: pf.voice?.id || null, speed: pf.speed, format: pf.format });
+      return json(res, 200, { ok: true, voice: pf.voice ? voiceAlias(pf.voice.id) : null, speed: pf.speed, format: pf.format });
     }
 
     if (url.pathname === '/api/track') {   // usage statistics from the Mini App (batched)
@@ -562,6 +617,21 @@ export function createHttp({ db, core, bot, env, root, admin }) {
         const loc = core.storage.locate(key, { type: 'video/mp4', stable: true });
         if (loc.file) return serveFile(req, res, loc.file, { type: 'video/mp4', cache: IMMUTABLE });
         return res.writeHead(302, { Location: loc.redirect, 'Cache-Control': 'public, max-age=3600' }).end();
+      }
+
+      // the Mini App's voice samples / logos by alias: the admin's own stored file, or the linked one fetched by this server once -
+      // only for voices in the list (never an open proxy), the provider's address never reaches the browser
+      m = /^\/tts-v([sc])\/(v_[A-Za-z0-9_-]{10})$/.exec(url.pathname);
+      if (m && (req.method === 'GET' || req.method === 'HEAD')) {
+        const nf = () => res.writeHead(404, { 'Cache-Control': 'no-store' }).end('Not found');
+        const v = aliasMap().get(m[2]); if (!v) return nf();
+        const kind = m[1] === 's' ? 'sample' : 'cover'; const link = v[kind];
+        if (!link) return nf();
+        if (limited(`tva:${clientIp(req)}`, 240)) return res.writeHead(429, { 'Cache-Control': 'no-store' }).end('Too many requests');
+        const own = /\/tts-(?:sample|cover)\//.test(link);
+        const a = own ? await storedAsset(kind, v.id) : /^https:\/\//i.test(link) ? await extAsset(link) : null;
+        if (!a) return nf();
+        return sendBytes(req, res, a.buf, a.type);
       }
 
       // a voice sample stored by the admin (Ovoz -> Namuna): public (the bot hands the link to Telegram), cached in memory, byte ranges for iOS
