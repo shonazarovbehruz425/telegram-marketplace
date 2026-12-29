@@ -349,7 +349,8 @@ export function createMcp({ db, core, limited = () => false }) {
     if (req.method !== 'POST') { send(res, 405, rpcErr(null, -32000, 'Use POST (this server has no event stream)'), { Allow: 'POST, OPTIONS' }); return true; }
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1] || '';
     const key = m[1] || bearer;
-    if (limited(`mcp-ip:${req.headers['x-forwarded-for'] || req.socket.remoteAddress}`, 300, 60000)) { send(res, 429, rpcErr(null, -32000, 'Too many requests')); return true; }
+    const xs = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);   // the last entry: set by our proxy, not the client
+    if (limited(`mcp-ip:${xs[xs.length - 1] || req.socket.remoteAddress}`, 300, 60000)) { send(res, 429, rpcErr(null, -32000, 'Too many requests')); return true; }
     const user = KEY_RE.test(key) ? await db.mcpKeyUser(mcpKeyHash(key)) : null;
     if (!user || user.is_blocked) {
       send(res, 401, rpcErr(null, -32001, 'Invalid or missing youtube-plugin key. Get your personal key in the youtube-plugin Telegram bot with the /mcp command.'), { 'WWW-Authenticate': `Bearer realm="${MCP_NAME}"` });

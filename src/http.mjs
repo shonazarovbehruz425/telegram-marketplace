@@ -137,7 +137,9 @@ export function createHttp({ db, core, bot, env, root, admin }) {
   const cookieOf = (req, name) => { for (const p of String(req.headers.cookie || '').split(';')) { const i = p.indexOf('='); if (i > 0 && p.slice(0, i).trim() === name) return decodeURIComponent(p.slice(i + 1).trim()); } return ''; };
   const httpsReq = (req) => req.headers['x-forwarded-proto'] === 'https' || !!req.socket.encrypted;
   const wsCookie = (req, v, maxAge) => `${WS_COOKIE}=${v}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${httpsReq(req) ? '; Secure' : ''}`;
-  const clientIp = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  // the visitor's address as OUR proxy saw it (Caddy / Render): the LAST X-Forwarded-For entry - everything left of it is whatever the
+  // client sent and may be faked freely (a limit keyed on it could be dodged by changing the header)
+  const clientIp = (req) => { const xs = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean); return xs[xs.length - 1] || req.socket.remoteAddress || 'ip'; };
   async function webAuth(req, res, url) {
     if (req.method !== 'POST') return json(res, 405, { error: 'POST' });
     if (req.headers['x-web'] !== '1') return json(res, 403, { error: 'forbidden' });   // our own page only (a custom header needs CORS, which is not offered)
@@ -641,7 +643,7 @@ export function createHttp({ db, core, bot, env, root, admin }) {
 
       m = /^\/dl\/([\w-]{20,64})$/.exec(url.pathname);
       if (m && (req.method === 'GET' || req.method === 'HEAD')) {
-        if (limited(`dl:${req.socket.remoteAddress}`, 60)) return res.writeHead(429).end('Too many requests');
+        if (limited(`dl:${clientIp(req)}`, 60)) return res.writeHead(429).end('Too many requests');   // per visitor: behind the proxy the socket address is the same for everyone
         const d = await db.getDownload(m[1]);
         const o = d && await db.getOrder(d.order_id);
         const p = d && core.product(d.product_id);

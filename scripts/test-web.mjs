@@ -181,6 +181,10 @@ ok('sign out here (cookie cleared), "🚪 sign out everywhere" in the bot ends e
   let last;
   for (let i = 0; i < 25; i++) last = await post('/auth/tg/start', null, { 'x-forwarded-for': '203.0.113.9' });
   assert.equal(last.status, 429, 'at most 20 sign-in requests per 10 minutes from one address');
+  // a faked first entry does not help: the address is the LAST one (what our proxy appended)
+  last = await post('/auth/tg/start', null, { 'x-forwarded-for': `10.9.9.${Math.floor(Math.random() * 200)}, 203.0.113.9` });
+  assert.equal(last.status, 429, 'changing the client-written part of X-Forwarded-For does not dodge the limit');
+  assert.equal((await post('/auth/tg/start', null, { 'x-forwarded-for': '203.0.113.9, 198.51.100.7' })).status, 200, 'another real visitor is not blocked');
   const { TABLES } = await import('../src/i18n.mjs');
   for (const l of ['uz', 'en', 'ru']) for (const k of ['wl_ask', 'btn_wl_ok', 'btn_wl_no', 'btn_wl_out', 'wl_ok', 'wl_no', 'wl_old', 'wl_out']) assert.ok(TABLES[l][k], `${l}.${k}`);
   const appJs = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
