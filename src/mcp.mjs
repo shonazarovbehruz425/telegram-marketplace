@@ -7,6 +7,7 @@
 // White label: nothing that leaves here names the provider or its model; voices are known by their shop names / short aliases.
 import crypto from 'node:crypto';
 import { tr } from './i18n.mjs';
+import { TAG_GROUPS, cueCount, speakableChars } from './tts-tags.mjs';
 
 export const MCP_NAME = 'youtube-plugin';
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -43,6 +44,20 @@ const RELAY = '\n\n(Tell the user this message as it is, in their language.)';
 const aliasOf = (id) => `v_${crypto.createHash('sha256').update(`ytp-voice:${id}`).digest('base64url').slice(0, 10)}`;
 export const voiceAlias = aliasOf;   // the same public voice id in the Mini App / website (src/http.mjs): the provider's id never leaves
 
+// how to make the voice expressive: AIs send flat text unless they are told plainly that cues are expected, free and how to place them
+const CUE_LIST = TAG_GROUPS.map((g) => `${g.name.en}: ${g.tags.map((t) => `[${t[0]}]`).join(' ')}`).join('; ');
+const EMOTION_GUIDE = 'EMOTIONS ARE EXPECTED - without [cues] the voice reads flat and monotone, so ALWAYS direct the delivery with cues unless the user asks for a neutral read. '
+  + 'A cue is an English word or short phrase in square brackets, put right BEFORE the words it colours; it is not read aloud and costs NOTHING (cues are not counted as characters). '
+  + 'Cues are always English, also inside Uzbek or Russian text. Read the meaning of every sentence and give most sentences a fitting cue - about one cue per 1-2 sentences, change it when the mood changes; '
+  + 'mix in sounds and pauses where a person would make them. Cues: ' + CUE_LIST + '. '
+  + 'Free-form English also works, e.g. [whispering nervously], [laughing softly], [angry and shouting]. Up to about one cue per 40 characters (at least 60 per text). '
+  + 'Example (Uzbek): "[excited] Salom, do\'stlar! [happy] Bugun sizga ajoyib yangilik bor. [break] [whispering] Lekin bu hozircha sir... [laughing] Ha-ha! [calm] Keling, boshlaymiz."';
+// a text of a few sentences sent without a single cue: remind the AI right in the result (it reads results, not always descriptions)
+const flatHint = (t) => (!cueCount(t) && speakableChars(t) >= 60
+  ? '\n\nNote: this text had NO [emotion] cues, so it was read flat. From the next request on, put English cues before the words, e.g. "[excited] ... [sad] ... [break] [whispering] ..." - they are free and make the voice expressive (see generate_voice).'
+  : '');
+const TEXT_HINT = 'The text to read aloud WITH [emotion] cues before the words they colour, e.g. "[happy] Salom! [sad] Afsuski... [break] [excited] Lekin yaxshi xabar bor!" - cues are free and make the voice alive.';
+
 const TOOLS = [
   {
     name: 'list_voices',
@@ -62,14 +77,14 @@ const TOOLS = [
     description: 'Turns a text into speech with a youtube-plugin voice. The result carries the AUDIO FILE ITSELF (audio content, plus a file link for clients that take one) and the file name. '
       + 'Give the user the file, not just links: if you can write files or run commands on the user\'s computer, save the audio (or download download_url) into their Downloads folder under file_name and tell them the full path; '
       + 'otherwise present the attached audio. The file is also sent to the user\'s Telegram chat with the youtube-plugin bot. '
-      + 'Emotions: put a cue in square brackets before the words it applies to, e.g. "[happy] Hello! [whispering] This is a secret." Common cues: [happy] [excited] [sad] [calm] [angry] [whispering] [laughing] [break]. '
+      + EMOTION_GUIDE + ' '
       + 'Uses the user\'s free daily characters; long texts take up to a few minutes. '
       + 'SPEED: up to 4 generate_voice calls of one user run AT THE SAME TIME - for several texts (or a long text split into parts) send the calls in parallel instead of one after another. '
       + 'LONG texts (over ~3 000 characters: films, audiobooks): use start_voice + get_voice instead - one call this long may time out in your app.',
     inputSchema: {
       type: 'object',
       properties: {
-        text: { type: 'string', minLength: 1, description: 'The text to read aloud (with optional [emotion] cues).' },
+        text: { type: 'string', minLength: 1, description: TEXT_HINT },
         voice: { type: 'string', description: 'Voice id or name from list_voices (pick by language / gender there). Without it the user\'s saved voice is used.' },
         format: { type: 'string', enum: ['mp3', 'wav'], description: 'mp3 (default, small) or wav (uncompressed, for editing).' },
       },
@@ -84,11 +99,11 @@ const TOOLS = [
     description: 'Starts turning a LONG text (a film translation, an audiobook - tens of thousands of characters) into speech and answers at once with a job_id; '
       + 'the server works on it (all voice channels at once, several minutes for a film). Then call get_voice with the job_id about every 20 seconds: '
       + 'it shows the parts done, and when ready it returns the audio file like generate_voice (attached when small enough, else a download link; always the best MP3 quality, 192 kbps). '
-      + 'If it stops part-way, start_voice again with the SAME text and voice: finished parts are reused. Up to 4 jobs of one user run at the same time. Same [emotion] cues as generate_voice.',
+      + 'If it stops part-way, start_voice again with the SAME text and voice: finished parts are reused. Up to 4 jobs of one user run at the same time. ' + EMOTION_GUIDE,
     inputSchema: {
       type: 'object',
       properties: {
-        text: { type: 'string', minLength: 1, description: 'The text to read aloud (with optional [emotion] cues).' },
+        text: { type: 'string', minLength: 1, description: TEXT_HINT },
         voice: { type: 'string', description: 'Voice id or name from list_voices. Without it the user\'s saved voice is used.' },
         format: { type: 'string', enum: ['mp3', 'wav'], description: 'mp3 (default, small) or wav (uncompressed: an hour is about 170 MB).' },
       },
@@ -189,7 +204,7 @@ export function createMcp({ db, core, limited = () => false }) {
     const out = {
       ...(d.jobId ? { job_id: d.jobId, status: 'ready' } : {}),
       url: abs(path), download_url: abs(`${path}&dl=1`), format, duration_seconds: Math.round((Number(job.duration) || 0) * 10) / 10,
-      characters: job.chars, voice: d.voiceName || aliasOf(d.voiceKey), voice_id: aliasOf(d.voiceKey), link_valid_days: 7, sent_to_telegram: d.sent === 'link' ? 'download_link' : !!d.sent,
+      characters: job.chars, emotion_cues: cueCount(job.text || ''), voice: d.voiceName || aliasOf(d.voiceKey), voice_id: aliasOf(d.voiceKey), link_valid_days: 7, sent_to_telegram: d.sent === 'link' ? 'download_link' : !!d.sent,
       ...(await usage(uid)),
     };
     const dsec = Math.round(out.duration_seconds);
@@ -214,7 +229,7 @@ export function createMcp({ db, core, limited = () => false }) {
       + `Deliver the FILE to the user, not just links: if you can write files or run commands on the user's computer, save it to their Downloads folder as "${fileName}" (download: ${out.download_url}) and tell them the full path; otherwise ${inline ? 'present the attached audio' : 'give them the download link'}.\n`
       + `Play: ${out.url}\nDownload: ${out.download_url}\n`
       + (d.sent === 'link' ? "It is over 50 MB (Telegram's limit for bots), so the user's Telegram chat got a website download button instead of the file. " : d.sent ? "The file was also sent to the user's Telegram chat. " : realSize > 49 * 1048576 ? 'It is too big for Telegram (over 50 MB) - use the download link. ' : '')
-      + `The links work for 7 days.${ranOut}`;
+      + `The links work for 7 days.${flatHint(job.text || '')}${ranOut}`;
     const res = text(say, out);
     if (inline) res.content.push({ type: 'audio', data: bytes.toString('base64'), mimeType: mime });
     if (proto >= '2025-06-18') res.content.push({ type: 'resource_link', uri: out.download_url, name: fileName, title: fileName, mimeType: mime, size: realSize, description: `youtube-plugin voice (${out.voice})` });
@@ -283,7 +298,7 @@ export function createMcp({ db, core, limited = () => false }) {
       if (f.r) return genFail(f.r, user);
       const id = String(f.job.id);
       return text(`Started: job_id ${id} (${f.job.chars} characters). It runs on the server now - call get_voice with job_id "${id}" about every 20 seconds until it is ready `
-        + '(a film takes a few minutes). You may start up to 4 jobs at the same time.', { job_id: id, status: 'running', characters: f.job.chars, check_every_seconds: 20 });
+        + `(a film takes a few minutes). You may start up to 4 jobs at the same time.${flatHint(args.text)}`, { job_id: id, status: 'running', characters: f.job.chars, check_every_seconds: 20 });
     }
 
     if (name === 'get_voice') {
@@ -326,7 +341,7 @@ export function createMcp({ db, core, limited = () => false }) {
           instructions: 'youtube-plugin turns text into natural speech. Use list_voices to choose a voice (Uzbek, English, Russian ...), then generate_voice with the text; '
             + 'up to 4 generate_voice calls run at the same time, so send several texts in parallel to finish sooner; '
             + 'for long texts (films, audiobooks) use start_voice and poll get_voice; '
-            + 'put [emotion] cues like [happy] or [whispering] before words to change how they are read. get_usage shows the free characters left today.',
+            + 'get_usage shows the free characters left today. ' + EMOTION_GUIDE,
         });
         break;
       }

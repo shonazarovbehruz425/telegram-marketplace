@@ -148,6 +148,7 @@ assert.match(out.url, /^https:\/\/shop\.example\.test\/tts\/\d+\.mp3\?u=7301&e=\
 assert.equal(out.voice, 'Emma'); assert.equal(out.voice_id, vEn.id); assert.equal(out.characters, 12); assert.equal(out.free_characters_left_today, 88);
 assert.ok(calls.some((c) => c.method === 'sendAudio' && c.params.chat_id === U1), 'the file also lands in the bot chat');
 NO_PROVIDER(res, 'generate_voice');
+assert.equal(out.emotion_cues, 1); assert.doesNotMatch(res.content[0].text, /NO \[emotion\] cues/, 'a text with cues gets no reminder');
 const job = (await conn.query(`SELECT * FROM tts_jobs WHERE user_id = $1 ORDER BY id DESC LIMIT 1`, [U1]))[0];
 assert.equal(job.source, 'mcp'); assert.equal(Number(job.cost_uzs), 0);
 // the FILE itself in the answer (audio content), the same bytes as the download link; the AI is told to save it for the user
@@ -284,8 +285,19 @@ ok('Mini App profile: GET /api/mcp state, POST /api/mcp/key (URL once + a copy i
   const tl = (await rpc(KEY, 'tools/list')).body.result.tools.find((t) => t.name === 'generate_voice');
   assert.match(tl.description, /up to 4 generate_voice calls of one user run AT THE SAME TIME/);
   assert.match((await rpc(KEY, 'initialize', { protocolVersion: '2025-06-18' })).body.result.instructions, /send several texts in parallel/);
+  // emotions: the AI is told plainly that cues are expected, free, English, with the whole list; a flat text gets a reminder in the result
+  const tools = (await rpc(KEY, 'tools/list')).body.result.tools;
+  for (const n of ['generate_voice', 'start_voice']) {
+    const t = tools.find((x) => x.name === n);
+    assert.match(t.description, /EMOTIONS ARE EXPECTED/); assert.match(t.description, /costs NOTHING/); assert.match(t.description, /\[whispering\].*\[laughing\].*\[long-break\]/);
+    assert.match(t.inputSchema.properties.text.description, /WITH \[emotion\] cues/);
+  }
+  assert.match((await rpc(KEY, 'initialize', { protocolVersion: '2025-06-18' })).body.result.instructions, /EMOTIONS ARE EXPECTED/);
+  const flat = await call(KEY, 'generate_voice', { text: 'Bu matnda birorta ham emotsiya yo\'q, shuning uchun ovoz bir tekis o\'qiladi.', voice: vEn.id });
+  assert.ok(!flat.isError, JSON.stringify(flat)); assert.equal(flat.structuredContent.emotion_cues, 0);
+  assert.match(flat.content[0].text, /had NO \[emotion\] cues/);
 }
-ok('speed: 4 generate_voice calls of one customer run at the same time (a 5th is told to wait), the app is not blocked, the AI is told to send in parallel');
+ok('speed: 4 generate_voice calls of one customer run at the same time (a 5th is told to wait), the app is not blocked, the AI is told to send in parallel; emotion cues explained (list, free, English) and a flat text reminded');
 
 // ---------- films: start_voice + get_voice, all slots, resume after a failure, big files in storage, lower bitrate ----------
 {

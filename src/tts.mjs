@@ -491,8 +491,9 @@ export function createTts({ env, db, core, tg, fetchImpl = (...a) => fetch(...a)
     if (chars > c.max) return { error: 'too_long', max: c.max, chars };
     // free cues must not carry an unlimited payload to Fish (paid by the shop): at most CUE_MAX cues and a raw text at most
     // twice the limit + 500 characters (every cue is <= 50 characters, so honest texts never hit it)
-    const cues = cueCount(clean);
-    if (cues > CUE_MAX || [...clean].length > c.max * 2 + 500) return { error: 'cues', max: CUE_MAX, cues };
+    // the cue limit grows with the text (about one cue per sentence stays allowed in a film); the raw-length cap bounds the payload
+    const cues = cueCount(clean); const cueMax = Math.max(CUE_MAX, Math.ceil(chars / 40));
+    if (cues > cueMax || [...clean].length > c.max * 2 + 500) return { error: 'cues', max: cueMax, cues };
     const lockKey = source === 'mcp' ? `mcp:${userId}` : userId;
     const lockMax = source === 'mcp' ? MCP_PARALLEL : 1;
     const track = source !== 'mcp';   // the progress line belongs to the bot / Mini App generation
